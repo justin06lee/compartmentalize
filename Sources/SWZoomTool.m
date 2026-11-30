@@ -20,7 +20,6 @@
 #import "SWZoomTool.h"
 #import "SWPaintView.h"
 #import "SWDocument.h"
-#import "SWScalingScrollView.h"
 
 @implementation SWZoomTool
 

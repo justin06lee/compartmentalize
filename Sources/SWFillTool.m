@@ -20,6 +20,8 @@
 #import "SWFillTool.h"
 #import "SWSelectionBuilder.h"
 #import "SWDocument.h"
+#import "SWPaintView.h"
+#import "SWLayer.h"
 
 
 @interface SWFillTool (Private)
@@ -54,6 +56,15 @@
 		
 		// Which color are we using?
 		fillColor = [(flags & NSAlternateKeyMask) ? backColor : frontColor colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+		
+		// On an infinite canvas, open space goes on forever: filling it would
+		// paint a hard-edged rectangle the size of the bitmap
+		if (!SWImageRegionIsEnclosed(mainImage, point))
+		{
+			NSBeep();
+			[[document paintView] showToast:NSLocalizedString(@"That area goes on forever. Fill inside a closed shape.", nil)];
+			return nil;
+		}
 		
 		// Check to make sure if we should even bother trying to fill - 
 		// if it's the same color, there's nothing to do

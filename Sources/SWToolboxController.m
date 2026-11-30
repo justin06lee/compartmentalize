@@ -24,8 +24,11 @@
 #import "SWDocument.h"
 
 // Heights for the panel, based on what is shown
-#define LARGE_HEIGHT 467
-#define SMALL_HEIGHT 367
+#define LARGE_HEIGHT (467 + extraHeight)
+#define SMALL_HEIGHT (367 + extraHeight)
+
+// Room added to the palette for the Dream tool's row
+static CGFloat extraHeight = 0;
 
 @implementation SWToolboxController
 
@@ -90,6 +93,15 @@
 // Alert the observers that something's going on
 - (void)awakeFromNib
 {	
+	// The palette was a "textured" panel, which modern macOS paints black
+	// under Paintbrush's black line-art icons: make it a plain, light panel
+	NSWindow *panel = [self window];
+	[panel setStyleMask:[panel styleMask] & ~NSWindowStyleMaskTexturedBackground];
+	[panel setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+	[panel setBackgroundColor:[NSColor windowBackgroundColor]];
+	
+	[self addDreamToolButton];
+	
 	// Mah toolbox!  MINE!
 	toolbox = [[SWToolbox alloc] initWithDocument:nil];
 	
@@ -100,6 +112,65 @@
 	[self setFillStyle:STROKE_ONLY];
 	[self setSelectionTransparency:NO];
 	[self changeCurrentTool:toolMatrix];	
+}
+
+
+// Paintbrush's palette is a 2-column matrix laid out in Interface Builder; the
+// Dream tool gets a new row at the bottom of it, and everything below the
+// matrix moves down to make room.
+- (void)addDreamToolButton
+{
+	NSView *content = [[self window] contentView];
+	NSRect oldMatrixFrame = [toolMatrix frame];
+	NSButtonCell *prototype = [toolMatrix cellAtRow:0 column:0];
+	NSInteger row = [toolMatrix numberOfRows];
+	
+	[toolMatrix addRow];
+	NSButtonCell *dream = [[prototype copy] autorelease];
+	[dream setTitle:@"Dream"];
+	[dream setImage:[SWDreamTool toolImage]];
+	[dream setImagePosition:NSImageOnly];
+	[dream setState:NSControlStateValueOff];
+	[toolMatrix putCell:dream atRow:row column:0];
+	[toolMatrix setToolTip:NSLocalizedString(@"Dream: click inside a closed shape to turn it into a box you can dive into", nil)
+				   forCell:dream];
+	
+	NSButtonCell *blank = [[prototype copy] autorelease];
+	[blank setTitle:@""];
+	[blank setImage:nil];
+	[blank setEnabled:NO];
+	[blank setTransparent:YES];
+	[toolMatrix putCell:blank atRow:row column:1];
+	
+	extraHeight = [toolMatrix cellSize].height + [toolMatrix intercellSpacing].height;
+	
+	// Grow the window downwards, keeping the top where it is
+	BOOL autoresizes = [content autoresizesSubviews];
+	[content setAutoresizesSubviews:NO];
+	NSRect windowFrame = [[self window] frame];
+	windowFrame.origin.y -= extraHeight;
+	windowFrame.size.height += extraHeight;
+	[[self window] setFrame:windowFrame display:NO];
+	
+	// Content is not flipped: views keep their distance from the top, the
+	// matrix stretches down by one row, and views below it move down
+	for (NSView *subview in [content subviews])
+	{
+		NSRect f = [subview frame];
+		if (subview == toolMatrix)
+		{
+			f.origin.y = NSMinY(oldMatrixFrame);
+			f.size.height = NSHeight(oldMatrixFrame) + extraHeight;
+		}
+		else if (NSMaxY(f) <= NSMinY(oldMatrixFrame) + 1)
+			; // below the matrix: same distance from the bottom, i.e. pushed down
+		else
+			f.origin.y += extraHeight;
+		[subview setFrame:f];
+	}
+	[toolMatrix sizeToCells];
+	[content setAutoresizesSubviews:autoresizes];
+	[toolMatrix setNeedsDisplay:YES];
 }
 
 
@@ -221,9 +292,15 @@
 // If "Paste" or "Select All" is chosen, we should switch to the scissors tool
 - (void)switchToScissors:(id)sender
 {
+	[self selectToolNamed:@"Selection"];
+}
+
+
+- (void)selectToolNamed:(NSString *)name
+{
 	for (NSCell *cell in [toolMatrix cells])
 	{
-		if ([[cell title] isEqualToString:@"Selection"])
+		if ([[cell title] isEqualToString:name])
 		{
 			[toolMatrix selectCell:cell];
 			[self changeCurrentTool:toolMatrix];

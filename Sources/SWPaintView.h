@@ -1,23 +1,25 @@
 /**
  * Paintbrush
  * Copyright (C) 2007-2019  Michael Schreiber
- * 
+ * Compartmentalize changes Copyright (C) 2026  the Compartmentalize authors
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
- * 
+ *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- * 
+ *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
 
 #import <Cocoa/Cocoa.h>
+#import "SWLayer.h"
 
 @class SWToolboxController;
 @class SWToolbox;
@@ -25,40 +27,93 @@
 @class SWDocument;
 @class SWImageDataSource;
 
-@interface SWPaintView : NSView 
+#define kSWMinScale 0.1
+#define kSWMaxScale 32.0
+
+// An infinite canvas. Shows one SWLayer at a time, pans (space-drag, scroll,
+// middle-drag) and zooms (pinch, ⌘-scroll, the zoom tool) without bounds,
+// and animates diving into and out of dream boxes.
+@interface SWPaintView : NSView
 {
 	// Have a connection to the SWDocument instance that owns this view
 	IBOutlet SWDocument *document;
-	
-	// The data source: light of our life
+
+	SWLayer *layer;
 	SWImageDataSource *dataSource;
-	
-	NSPoint currentPoint;
-	NSColor *frontColor;
-	NSColor *backColor;
-	NSData *undoData;
-	NSBezierPath *expPath;
 	SWToolboxController *toolboxController;
 	SWToolbox *toolbox;
 
+	NSPoint currentPoint;
 	BOOL isPayingAttention;
-	
-	NSColor *backgroundColor;
-	
+
+	// Where we're looking: world point at the centre of the view, and zoom
+	SWViewState view;
+
+	// Panning
+	BOOL spaceDown;
+	BOOL commandDown;
+	BOOL isPanning;
+	NSPoint panStartMouse;
+	NSPoint panStartCenter;
+
+	// The dream box under the pointer, when it would be clickable
+	SWPortal *hoveredPortal;
+
+	// Transient message at the bottom of the canvas
+	NSString *toastText;
+	NSTimer *toastTimer;
+
+	// Diving in/out animation
+	NSTimer *transitionTimer;
+	CFTimeInterval transitionStart;
+	CGFloat transitionProgress;
+	BOOL transitionEntering;
+	CGImageRef transitionParentImage;
+	CGImageRef transitionChildImage;
+	SWViewState transitionFrom, transitionTo;
+	NSRect transitionParentRect;	// parent world rect covered by the parent snapshot
+	NSRect transitionChildRect;		// parent world rect covered by the child snapshot
+	SWPortal *transitionPortal;
+	void (^transitionCompletion)(void);
+
 	// Grid related
 	BOOL showsGrid;
 	CGFloat gridSpacing;
 	NSColor *gridColor;
 }
 
-- (void)preparePaintViewWithDataSource:(SWImageDataSource *)ds
-							   toolbox:(SWToolbox *)tb;
-- (NSRect)calculateWindowBounds:(NSRect)frameRect;
+- (void)setCanvasLayer:(SWLayer *)aLayer toolbox:(SWToolbox *)tb;
+- (SWLayer *)canvasLayer;
+
+// Viewing
+- (SWViewState)viewState;
+- (void)setViewState:(SWViewState)state;
+- (SWViewState)viewStateFittingWorldRect:(NSRect)rect;
+- (NSRect)visibleWorldRect;
+- (NSRect)visibleImageRect;
+- (CGFloat)scaleFactor;
+- (void)zoomBy:(CGFloat)factor aroundWorldPoint:(NSPoint)point;
+- (void)setScaleFactor:(CGFloat)scale;
+- (NSPoint)worldPointFromImagePoint:(NSPoint)p;
+- (BOOL)isTransitioning;
+
+// The infinite canvas: grow the bitmap so it covers the screen around a point
+- (void)prepareCanvasAroundWorldPoint:(NSPoint)p;
+
+// Diving: animate from the parent canvas into a box's child canvas (or back)
+- (void)transitionWithParent:(SWLayer *)parentLayer
+				 parentState:(SWViewState)parentState
+					  portal:(SWPortal *)portal
+					   child:(SWLayer *)childLayer
+				  childState:(SWViewState)childState
+					entering:(BOOL)entering
+				  completion:(void (^)(void))completion;
+
+- (void)showToast:(NSString *)text;
 - (void)setBackgroundColor:(NSColor *)color;
 - (void)clearOverlay;
-
-// Getting info
-//- (NSPoint)currentMouseLocation;
+- (void)refreshImage:(id)sender;
+- (void)cursorUpdate:(NSEvent *)event;
 
 // Grid related
 - (void)setShowsGrid:(BOOL)shouldShowGrid;
@@ -67,8 +122,5 @@
 - (BOOL)showsGrid;
 - (CGFloat)gridSpacing;
 - (NSColor *)gridColor;
-- (NSBezierPath *)gridInRect:(NSRect)rect;
 
 @end
-
-//void DrawGridWithSettingsInRect(CGFloat spacing, NSColor *color, NSRect rect, NSPoint gridOrigin);

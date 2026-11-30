@@ -60,6 +60,7 @@ typedef enum {
 // Other stuff
 - (void)updateInfo;
 - (void)switchToScissors:(id)sender;
+- (void)selectToolNamed:(NSString *)name;
 - (IBAction)flipColors:(id)sender;
 
 @property (assign) NSInteger lineWidthDisplay;

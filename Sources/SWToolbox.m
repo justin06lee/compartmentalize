@@ -113,7 +113,7 @@
 	return [NSArray arrayWithObjects:[SWBrushTool class], [SWEraserTool class], [SWSelectionTool class], 
 			[SWAirbrushTool class], [SWFillTool class], [SWBombTool class], [SWLineTool class], 
 			[SWCurveTool class], [SWRectangleTool class], [SWEllipseTool class], [SWRoundedRectangleTool class], 
-			[SWTextTool class], [SWEyeDropperTool class], [SWZoomTool class], nil];
+			[SWTextTool class], [SWEyeDropperTool class], [SWZoomTool class], [SWDreamTool class], nil];
 }
 
 

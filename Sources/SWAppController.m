@@ -87,6 +87,108 @@ NSString * const kSWUndoKey = @"UndoLevels";
 }
 
 
+// Paintbrush's menus, reshaped for an infinite, nested canvas
+- (void)applicationDidFinishLaunching:(NSNotification *)aNotification
+{
+	NSMenu *mainMenu = [NSApp mainMenu];
+	
+	// Things that don't apply any more: fixed-size image operations, printing,
+	// Paintbrush's update/donation/forum links, text-editing leftovers
+	NSArray *unwanted = [NSArray arrayWithObjects:@"Check for Updates...", @"Donate!", @"Page Setup…", @"Print…",
+						 @"Paste and Match Style", @"Find", @"Spelling", @"Paintbrush Help", @"Paintbrush Forums",
+						 @"Contact Us", @"Image", nil];
+	[self removeItemsTitled:unwanted fromMenu:mainMenu];
+	[self renameAppInMenu:mainMenu];
+	
+	// Today's zoom shortcuts rather than Paintbrush's ⌘> and ⌘<
+	NSMenu *viewMenu = [[mainMenu itemWithTitle:@"View"] submenu];
+	[[viewMenu itemWithTitle:@"Zoom In"] setKeyEquivalent:@"="];
+	[[viewMenu itemWithTitle:@"Zoom Out"] setKeyEquivalent:@"-"];
+	
+	// File ▸ Export
+	NSMenu *fileMenu = [[mainMenu itemWithTitle:@"File"] submenu];
+	NSInteger revertIndex = [fileMenu indexOfItemWithTitle:@"Revert"];
+	NSMenuItem *export = [[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Export Canvas as PNG…", nil)
+													 action:@selector(exportLayerAsImage:)
+											  keyEquivalent:@"e"] autorelease];
+	[export setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
+	[fileMenu insertItem:export atIndex:(revertIndex >= 0 ? revertIndex + 1 : [fileMenu numberOfItems])];
+	
+	// Canvas: getting around the tree of dream boxes
+	NSMenu *canvasMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Canvas", nil)] autorelease];
+	NSString *up = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
+	NSMenuItem *item = [canvasMenu addItemWithTitle:NSLocalizedString(@"Go Up a Level", nil)
+											 action:@selector(goUpOneLevel:)
+									  keyEquivalent:up];
+	[item setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
+	item = [canvasMenu addItemWithTitle:NSLocalizedString(@"Go to Top Level", nil)
+								 action:@selector(goToTopLevel:)
+						  keyEquivalent:up];
+	[item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
+	[canvasMenu addItem:[NSMenuItem separatorItem]];
+	item = [canvasMenu addItemWithTitle:NSLocalizedString(@"Dream Tool", nil)
+								 action:@selector(selectDreamTool:)
+						  keyEquivalent:@""];
+	[item setTarget:self];
+	
+	NSMenuItem *canvasItem = [[[NSMenuItem alloc] initWithTitle:[canvasMenu title] action:NULL keyEquivalent:@""] autorelease];
+	[canvasItem setSubmenu:canvasMenu];
+	NSInteger viewIndex = [mainMenu indexOfItemWithTitle:@"View"];
+	[mainMenu insertItem:canvasItem atIndex:(viewIndex >= 0 ? viewIndex + 1 : [mainMenu numberOfItems] - 1)];
+	
+	// Always start with something to draw on, even when window restoration
+	// brought nothing back
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		NSDocumentController *dc = [NSDocumentController sharedDocumentController];
+		if ([[dc documents] count] == 0)
+			[dc openUntitledDocumentAndDisplay:YES error:NULL];
+	});
+}
+
+
+// "About Paintbrush", "Quit Paintbrush"... are ours now
+- (void)renameAppInMenu:(NSMenu *)menu
+{
+	for (NSMenuItem *item in [menu itemArray])
+	{
+		if ([[item title] rangeOfString:@"Paintbrush"].location != NSNotFound)
+			[item setTitle:[[item title] stringByReplacingOccurrencesOfString:@"Paintbrush" withString:@"Compartmentalize"]];
+		if ([item submenu])
+			[self renameAppInMenu:[item submenu]];
+	}
+}
+
+
+- (void)removeItemsTitled:(NSArray *)titles fromMenu:(NSMenu *)menu
+{
+	for (NSMenuItem *item in [[[menu itemArray] copy] autorelease])
+	{
+		if ([titles containsObject:[item title]])
+			[menu removeItem:item];
+		else if ([item submenu])
+			[self removeItemsTitled:titles fromMenu:[item submenu]];
+	}
+	
+	// No doubled-up, leading or trailing separators
+	BOOL lastWasSeparator = YES;
+	for (NSMenuItem *item in [[[menu itemArray] copy] autorelease])
+	{
+		if ([item isSeparatorItem] && lastWasSeparator)
+			[menu removeItem:item];
+		else
+			lastWasSeparator = [item isSeparatorItem];
+	}
+	if ([menu numberOfItems] && [[menu itemAtIndex:[menu numberOfItems] - 1] isSeparatorItem])
+		[menu removeItemAtIndex:[menu numberOfItems] - 1];
+}
+
+
+- (IBAction)selectDreamTool:(id)sender
+{
+	[[SWToolboxController sharedToolboxPanelController] selectToolNamed:@"Dream"];
+}
+
+
 // Makes the toolbox panel appear and disappear
 - (IBAction)showToolboxPanel:(id)sender
 {

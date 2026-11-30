@@ -1,17 +1,18 @@
 /**
  * Paintbrush
  * Copyright (C) 2007-2019  Michael Schreiber
- * 
+ * Compartmentalize changes Copyright (C) 2026  the Compartmentalize authors
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
- * 
+ *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- * 
+ *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
@@ -19,50 +20,61 @@
 
 #import "SWDocument.h"
 #import "SWPaintView.h"
-#import "SWScalingScrollView.h"
-#import "SWCenteringClipView.h"
 #import "SWToolbox.h"
 #import "SWToolboxController.h"
 #import "SWTextToolWindowController.h"
-#import "SWSizeWindowController.h"
-#import "SWResizeWindowController.h"
 #import "SWToolList.h"
 #import "SWAppController.h"
-#import "SWSavePanelAccessoryViewController.h"
-#import "SWPrintPanelAccessoryViewController.h"
 #import "SWImageDataSource.h"
+#import "SWLayer.h"
+#import "SWCanvasBar.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+NSString * const kSWCanvasDocumentType = @"com.justin06lee.compartmentalize.canvas";
+
+static NSString * const kSWFileFormatName = @"compartmentalize";
+static const NSInteger kSWFileFormatVersion = 1;
+
+// Height of the strip along the bottom of the window
+#define kSWCanvasBarHeight 28.0
+
+
+@interface SWDocument (Private)
+- (void)showLayer:(SWLayer *)layer state:(SWViewState)state;
+- (SWViewState)initialViewStateForLayer:(SWLayer *)layer;
+- (void)addPortal:(SWPortal *)p toLayer:(SWLayer *)l;
+- (void)removePortal:(SWPortal *)p fromLayer:(SWLayer *)l;
+- (void)forEachLayer:(void (^)(SWLayer *))block;
+@end
+
 
 @implementation SWDocument
 
 // Synthesize our properties here
 @synthesize toolbox;
 @synthesize paintView;
+@synthesize currentLayer;
 
 // TODO: Nasty hack
 static BOOL kSWDocumentWillShowSheet = YES;
 
 - (id)init
 {
-    if (self = [super init]) 
-	{				
+    if (self = [super init])
+	{
 		// Observers for the toolbox
 		nc = [NSNotificationCenter defaultCenter];
 		[nc addObserver:self
 			   selector:@selector(showTextSheet:)
 				   name:@"SWText"
 				 object:nil];
-		[nc addObserver:self 
-			   selector:@selector(undoLevelChanged:) 
-				   name:kSWUndoKey 
+		[nc addObserver:self
+			   selector:@selector(undoLevelChanged:)
+				   name:kSWUndoKey
 				 object:nil];
-		
-		// Set levels of undos based on user defaults
-		NSNumber *undo = [[NSUserDefaults standardUserDefaults] objectForKey:kSWUndoKey];
-		[[self undoManager] setLevelsOfUndo:[undo integerValue]];
-		
+
 		// Create my window's particular tools
 		toolbox = [[SWToolbox alloc] initWithDocument:self];
-		
 	}
     return self;
 }
@@ -70,17 +82,41 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 // Housekeeping
 - (void)dealloc
-{	
+{
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
-	[sizeController release];
-	[clipView release];
-	[currentFileType release];
+	[self setUndoManager:nil];
 	[textController release];
-	[savePanelAccessoryViewController removeObserver:self forKeyPath:kSWCurrentFileType];
-	[savePanelAccessoryViewController release];
+	[canvasBar release];
 	[toolbox release];
 	[dataSource release];
+	[currentLayer release];
+	[rootLayer release];
 	[super dealloc];
+}
+
+
+// Undo invocations retain the document; let them go so it can be freed
+- (void)close
+{
+	[self forEachLayer:^(SWLayer *l) { [[l undoManager] removeAllActions]; }];
+	[super close];
+}
+
+
+- (void)forEachLayer:(void (^)(SWLayer *))block
+{
+	if (!rootLayer)
+		return;
+	NSMutableArray *queue = [NSMutableArray arrayWithObject:rootLayer];
+	while ([queue count])
+	{
+		SWLayer *l = [queue objectAtIndex:0];
+		[queue removeObjectAtIndex:0];
+		block(l);
+		for (SWPortal *p in [l portals])
+			if ([p child])
+				[queue addObject:[p child]];
+	}
 }
 
 
@@ -94,182 +130,110 @@ static BOOL kSWDocumentWillShowSheet = YES;
 {
     [super windowControllerDidLoadNib:aController];
 
-	// We can make the app more responsive by loading these guys at launch
-	if (!sizeController)
-		sizeController = [[SWSizeWindowController alloc] initWithWindowNibName:@"SizeWindow"];
-	
-	if (!resizeController)
-		resizeController = [[SWResizeWindowController alloc] initWithWindowNibName:@"ResizePanel"];
-
 	toolboxController = [SWToolboxController sharedToolboxPanelController];
-	
-	clipView = [[SWCenteringClipView alloc] initWithFrame:[[scrollView contentView] frame]];
-	//[clipView setBackgroundColor:[NSColor windowBackgroundColor]];
-	
-	// The Scroll View contains the clip view, which is the superclass of the paint view (whew!)
-	[scrollView setContentView:(NSClipView *)clipView];
-	[clipView setDocumentView:paintView];
-	[scrollView setScaleFactor:1.0 adjustPopup:YES];
-	
-	// Get and set the background image of the clip view
-	NSImage *bgImage = [NSImage imageNamed:@"bgImage"];
-	if (bgImage)
-		[clipView setBgImagePattern:bgImage];
-		
-	// If the user opened an image
-	if (dataSource) 
-		[self setUpPaintView];
-	else
+
+	// Paintbrush kept the canvas in a scroll view; an infinite canvas doesn't
+	// scroll, it pans. Lift the paint view out and give it the whole window,
+	// with the breadcrumb bar along the bottom.
+	NSWindow *window = [aController window];
+	NSView *content = [window contentView];
+	[paintView retain];
+	[paintView removeFromSuperview];
+	[scrollView removeFromSuperview];
+	scrollView = nil;
+
+	[window setContentSize:NSMakeSize(1000, 700)];
+	[window setContentMinSize:NSMakeSize(420, 300)];
+	[window center];
+	[window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+
+	NSRect bounds = [content bounds];
+	canvasBar = [[SWCanvasBar alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(bounds), kSWCanvasBarHeight)];
+	[canvasBar setAutoresizingMask:NSViewWidthSizable | NSViewMaxYMargin];
+	[canvasBar setTarget:self];
+	[content addSubview:canvasBar];
+
+	[paintView setFrame:NSMakeRect(0, kSWCanvasBarHeight, NSWidth(bounds), NSHeight(bounds) - kSWCanvasBarHeight)];
+	[paintView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+	[content addSubview:paintView];
+	[paintView release];
+
+	// A new document: a fresh infinite canvas (or the clipboard's image)
+	if (!rootLayer)
 	{
-		// When we create a new document
-		if (kSWDocumentWillShowSheet) 
-		{
-			[[aController window] orderFront:self];
-			[self raiseSizeSheet:aController];
-		}
-		else 
+		SWImageDataSource *ds = nil;
+		if (!kSWDocumentWillShowSheet)
 		{
 			[SWDocument setWillShowSheet:YES];
-			dataSource = [[SWImageDataSource alloc] initWithPasteboard];
-			[self setUpPaintView];
+			ds = [[SWImageDataSource alloc] initWithPasteboard];
 		}
+		if (!ds)
+			ds = [[SWImageDataSource alloc] initWithWorldRect:[paintView bounds]];
+		rootLayer = [[SWLayer alloc] initWithDataSource:ds];
+		[ds release];
 	}
-	
-	[paintView setBackgroundColor:[NSColor clearColor]];
+
+	[self showLayer:rootLayer state:[self initialViewStateForLayer:rootLayer]];
+	[window makeFirstResponder:paintView];
 }
 
 
-- (void)setUpPaintView
+- (SWViewState)initialViewStateForLayer:(SWLayer *)layer
 {
-	[paintView preparePaintViewWithDataSource:dataSource
-									  toolbox:toolbox];
-	
-	// Use external method to determine the window bounds
-	NSRect viewRect = [paintView frame];
-	NSRect tempRect = [paintView calculateWindowBounds:viewRect];
-	
-	// Apply the changes to the new document
-	[[paintView window] setFrame:tempRect display:YES animate:YES];
-}
+	if ([layer hasViewState])
+		return [layer viewState];
 
-
-- (NSString *)pathForImageBackgrounds
-{
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-    
-	NSString *folder = @"~/Library/Application Support/Paintbrush/Background Images/";
-	folder = [folder stringByExpandingTildeInPath];
-	
-	if ([fileManager fileExistsAtPath: folder] == NO)
+	// Top-left of the bitmap in the top-left of the window, unless it's an
+	// image too big to see, which gets fitted
+	NSRect frame = [[layer dataSource] worldFrame];
+	NSSize viewSize = [paintView bounds].size;
+	SWViewState state;
+	state.scale = 1.0;
+	if (NSWidth(frame) > viewSize.width || NSHeight(frame) > viewSize.height)
 	{
-		[fileManager createDirectoryAtPath: folder attributes: nil];
+		state = [paintView viewStateFittingWorldRect:NSInsetRect(frame, -24, -24)];
+		state.scale = MIN(1.0, state.scale);
 	}
-    
-	NSString *fileName = @"bgImage.png";
-	return [folder stringByAppendingPathComponent:fileName];   
-}
-
-#pragma mark Sheets - Size and Text
-
-////////////////////////////////////////////////////////////////////////////////
-//////////		Sheets - Size and Text
-////////////////////////////////////////////////////////////////////////////////
-
-
-// Called when a new document is made
-- (IBAction)raiseSizeSheet:(id)sender
-{
-    [NSApp beginSheet:[sizeController window]
-	   modalForWindow:[super windowForSheet]
-		modalDelegate:self
-	   didEndSelector:@selector(sizeSheetDidEnd:returnCode:contextInfo:)
-		  contextInfo:NULL];
-}
-
-
-// After the sheet ends, this takes over. If the user clicked "OK", a new
-// PaintView is initialized. Otherwise, the window closes.
-- (void)sizeSheetDidEnd:(NSWindow *)sheet
-			 returnCode:(NSInteger)returnCode
-			contextInfo:(void *)contextInfo
-{
-	if (returnCode == NSOKButton) 
+	else
 	{
-		NSSize openingSize;
-		openingSize.width = [sizeController width];
-		openingSize.height = [sizeController height];
-		
-		// You better be nil at this point!
-		NSAssert(dataSource == nil, @"We can't already have a DataSource when creating a document!");
-
-		// Create the data source
-		dataSource = [[SWImageDataSource alloc] initWithSize:openingSize];
-
-		// Initial creation
-		[self setUpPaintView];
-	} 
-	else if (returnCode == NSCancelButton)
-	{
-		// Close the document - they obviously don't want to play
-		[[super windowForSheet] close];
+		state.center = NSMakePoint(NSMinX(frame) + viewSize.width / 2, NSMinY(frame) + viewSize.height / 2);
 	}
+	return state;
 }
 
 
-// Called when the user resizes the canvas/image
-- (IBAction)raiseResizeSheet:(id)sender
+- (void)showLayer:(SWLayer *)layer state:(SWViewState)state
 {
-	// Sender tag: 1 == image, 0 == canvas
-	if ([[sender class] isEqualTo: [NSMenuItem class]])
-		[resizeController setScales:[sender tag]];
-	
-	// Get, and then set, the current document size
-	NSSize currSize = [dataSource size];
-	[resizeController setCurrentSize:currSize];
-	
-    [NSApp beginSheet:[resizeController window]
-	   modalForWindow:[super windowForSheet]
-		modalDelegate:self
-	   didEndSelector:@selector(resizeSheetDidEnd:returnCode:contextInfo:)
-		  contextInfo:NULL];
+	[toolbox tieUpLooseEndsForCurrentTool];
+
+	[layer retain];
+	[currentLayer release];
+	currentLayer = layer;
+
+	[dataSource release];
+	dataSource = [[layer dataSource] retain];
+
+	// Each canvas keeps its own undo history
+	[self setUndoManager:[layer undoManager]];
+
+	[paintView setCanvasLayer:layer toolbox:toolbox];
+	[paintView setViewState:state];
+	[canvasBar setPath:[layer pathFromRoot]];
+	[self viewStateDidChange];
 }
 
 
-// After the sheet ends, this takes over. If the user clicked "OK", a new
-// PaintView is initialized. Otherwise, the window closes.
-- (void)resizeSheetDidEnd:(NSWindow *)sheet
-			   returnCode:(NSInteger)returnCode
-			  contextInfo:(void *)contextInfo
+- (void)viewStateDidChange
 {
-	if (returnCode == NSOKButton) 
-	{
-		NSSize newSize;
-		newSize.width = [resizeController width];
-		newSize.height = [resizeController height];
-		
-		// Nothing to do if the size isn't changing!
-		if ([dataSource size].width != newSize.width || [dataSource size].height != newSize.height) 
-		{
-			// This is also important!
-			[toolbox tieUpLooseEndsForCurrentTool];
-
-			[self handleUndoWithImageData:nil frame:NSZeroRect];
-			
-			[dataSource resizeToSize:newSize scaleImage:[resizeController scales]];
-			[paintView setFrame:NSMakeRect(0.0, 0.0, newSize.width, newSize.height)]; // Forces a redraw
-			
-			// We should also redraw the clip view
-			[clipView setNeedsDisplay:YES];
-		}
-	}
+	[canvasBar setZoom:[paintView scaleFactor]];
 }
 
 
-// Keep the current document's undo manager up to date
+// Keep every canvas's undo manager up to date
 - (void)undoLevelChanged:(NSNotification *)n
 {
-	NSNumber *number = [n object];
-	[[self undoManager] setLevelsOfUndo:[number integerValue]];
+	NSInteger levels = [[n object] integerValue];
+	[self forEachLayer:^(SWLayer *l) { [[l undoManager] setLevelsOfUndo:levels]; }];
 }
 
 
@@ -278,20 +242,19 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	if ([[super windowForSheet] isKeyWindow]) {
 		if (!textController)
 			textController = [[SWTextToolWindowController alloc] initWithDocument:self];
-		
+
 		// Orders the font manager to the front
 		[NSApp beginSheet:[textController window]
 		   modalForWindow:[super windowForSheet]
 			modalDelegate:self
 		   didEndSelector:@selector(textSheetDidEnd:string:)
 			  contextInfo:NULL];
-		
+
 		[[NSFontManager sharedFontManager] orderFrontFontPanel:self];
-		
-		// Assigns the current front color (according to the sharedColorPanel) 
+
+		// Assigns the current front color (according to the sharedColorPanel)
 		// to the frontColor reference
 		[[NSColorPanel sharedColorPanel] setColor:[n object]];
-		
 	}
 }
 
@@ -304,14 +267,183 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-#pragma mark Menu actions (Open, Save, Cut, Print, et cetera)
+#pragma mark Dream layering
 
-////////////////////////////////////////////////////////////////////////////////
-//////////		Menu actions (Open, Save, Cut, Print, et cetera)
-////////////////////////////////////////////////////////////////////////////////
+- (void)dreamClickAtImagePoint:(NSPoint)point removing:(BOOL)removing
+{
+	NSPoint world = [paintView worldPointFromImagePoint:point];
+	SWPortal *portal = [currentLayer portalAtWorldPoint:world];
+
+	if (portal)
+	{
+		if (removing)
+		{
+			[self removePortal:portal fromLayer:currentLayer];
+			[paintView showToast:[NSString stringWithFormat:
+								  NSLocalizedString(@"%@ is a plain shape again (⌘Z to undo)", nil), [portal name]]];
+		}
+		else
+			[self enterPortal:portal];
+		return;
+	}
+
+	if (removing)
+		return;
+
+	NSString *reason = nil;
+	SWPortal *p = [SWPortal portalFromDataSource:dataSource
+									atImagePoint:point
+									viewportSize:[paintView bounds].size
+										  reason:&reason];
+	if (!p)
+	{
+		NSBeep();
+		[paintView showToast:reason];
+		return;
+	}
+
+	[p setName:[currentLayer nextPortalName]];
+	[self addPortal:p toLayer:currentLayer];
+	[paintView showToast:[NSString stringWithFormat:
+						  NSLocalizedString(@"%@ is dreaming. Click it again to dive in.", nil), [p name]]];
+}
 
 
-// Override to ensure that the user's file type is set
+- (void)addPortal:(SWPortal *)p toLayer:(SWLayer *)l
+{
+	NSUndoManager *undo = [l undoManager];
+	[[undo prepareWithInvocationTarget:self] removePortal:p fromLayer:l];
+	[undo setActionName:NSLocalizedString(@"Dream Box", @"Undo name for making a dream box")];
+	[l addPortal:p];
+	[paintView setNeedsDisplay:YES];
+}
+
+
+- (void)removePortal:(SWPortal *)p fromLayer:(SWLayer *)l
+{
+	NSUndoManager *undo = [l undoManager];
+	[[undo prepareWithInvocationTarget:self] addPortal:p toLayer:l];
+	[undo setActionName:NSLocalizedString(@"Dream Box", @"Undo name for making a dream box")];
+	[l removePortal:p];
+	[paintView setNeedsDisplay:YES];
+	[paintView cursorUpdate:nil];
+}
+
+
+- (void)enterPortal:(SWPortal *)portal
+{
+	if ([paintView isTransitioning] || !portal)
+		return;
+
+	[toolbox tieUpLooseEndsForCurrentTool];
+
+	SWLayer *parent = currentLayer;
+	[parent setViewState:[paintView viewState]];
+	[parent setHasViewState:YES];
+
+	// First visit: the box becomes a whole new infinite canvas
+	if (![portal child])
+	{
+		SWImageDataSource *ds = [[SWImageDataSource alloc] initWithWorldRect:NSInsetRect([portal homeRect], -256, -256)];
+		SWLayer *child = [[SWLayer alloc] initWithDataSource:ds];
+		[portal setChild:child];
+		[child setParent:parent];
+		[child setPortal:portal];
+		[child release];
+		[ds release];
+	}
+
+	SWLayer *child = [portal child];
+	SWViewState childState = [paintView viewStateFittingWorldRect:[portal homeRect]];
+	SWViewState parentState = [parent viewState];
+
+	[paintView transitionWithParent:parent
+						parentState:parentState
+							 portal:portal
+							  child:child
+						 childState:childState
+						   entering:YES
+						 completion:^{
+							 [self showLayer:child state:childState];
+						 }];
+}
+
+
+- (IBAction)goUpOneLevel:(id)sender
+{
+	SWLayer *child = currentLayer;
+	SWLayer *parent = [child parent];
+	SWPortal *portal = [child portal];
+	if (!parent || !portal || [paintView isTransitioning])
+	{
+		NSBeep();
+		return;
+	}
+
+	[toolbox tieUpLooseEndsForCurrentTool];
+
+	SWViewState childState = [paintView viewState];
+	[child setViewState:childState];
+	[child setHasViewState:YES];
+	[portal invalidateThumbnail];
+
+	SWViewState parentState = [parent hasViewState] ? [parent viewState]
+		: [paintView viewStateFittingWorldRect:NSInsetRect([portal bounds], -NSWidth([portal bounds]), -NSHeight([portal bounds]))];
+
+	[paintView transitionWithParent:parent
+						parentState:parentState
+							 portal:portal
+							  child:child
+						 childState:childState
+						   entering:NO
+						 completion:^{
+							 [self showLayer:parent state:parentState];
+						 }];
+}
+
+
+- (IBAction)goToTopLevel:(id)sender
+{
+	[self jumpToLayer:rootLayer];
+}
+
+
+- (void)jumpToLayer:(SWLayer *)target
+{
+	if (!target || target == currentLayer || [paintView isTransitioning])
+		return;
+
+	if (target == [currentLayer parent])
+	{
+		[self goUpOneLevel:nil];
+		return;
+	}
+
+	// Several levels at once: everything we pass through may look different now
+	[currentLayer setViewState:[paintView viewState]];
+	[currentLayer setHasViewState:YES];
+	for (SWLayer *l = currentLayer; l && l != target; l = [l parent])
+		[[l portal] invalidateThumbnail];
+
+	[self showLayer:target state:[self initialViewStateForLayer:target]];
+}
+
+
+#pragma mark Saving and opening
+
++ (BOOL)autosavesInPlace
+{
+	return NO;
+}
+
+
+// Images can be opened, but documents are always saved as nested canvases
+- (NSArray *)writableTypesForSaveOperation:(NSSaveOperationType)saveOperation
+{
+	return [NSArray arrayWithObject:kSWCanvasDocumentType];
+}
+
+
 - (IBAction)saveDocument:(id)sender
 {
 	[toolbox tieUpLooseEndsForCurrentTool];
@@ -319,259 +451,155 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-// Overridden so that we can reload the image after saving
-- (BOOL) saveToURL:(NSURL *)absURL 
-			ofType:(NSString *)type 
-  forSaveOperation:(NSSaveOperationType)saveOp 
-			 error:(NSError **)outError
+- (NSData *)dataOfType:(NSString *)typeName error:(NSError **)outError
 {
-    BOOL status = [super saveToURL:absURL ofType:type forSaveOperation:saveOp error:outError];
-	
-    if (status==YES && (saveOp==NSSaveOperation || saveOp==NSSaveAsOperation))
-    {
-		NSURL* url = [self fileURL];
-		
-		// reload the image (this could fail)
-		status = [self readFromURL:url ofType:type error:outError];
-		
-		// re-initialize the UI
-		[paintView setNeedsDisplay:YES];
-		
-//		// Tell the info panel that the url changed
-//		[ImageInfoPanel setURL:url];
-    }
-	
-	return status;
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[currentLayer setViewState:[paintView viewState]];
+	[currentLayer setHasViewState:YES];
+
+	NSDictionary *file = [NSDictionary dictionaryWithObjectsAndKeys:
+						  kSWFileFormatName, @"format",
+						  [NSNumber numberWithInteger:kSWFileFormatVersion], @"version",
+						  [rootLayer archive], @"root", nil];
+	return [NSPropertyListSerialization dataWithPropertyList:file
+													  format:NSPropertyListBinaryFormat_v1_0
+													 options:0
+													   error:outError];
 }
 
 
-// Saving data: returns the correctly-formatted image data
-- (NSData *)dataOfType:(NSString *)aType error:(NSError **)anError
+- (BOOL)readFromData:(NSData *)data ofType:(NSString *)typeName error:(NSError **)outError
 {
-	NSBitmapImageRep *bitmap = [dataSource mainImage];
-//	NSBitmapImageRep *bitmap = [SWImageTools createMonochromeImage:[paintView mainImage]];
+	SWLayer *layer = nil;
 
-	[SWImageTools flipImageVertical:bitmap];
-		
-	NSData *data = nil;
-	NSBitmapImageFileType fileType = NSPNGFileType;
-	
-	if ([aType isEqualToString:@"bmp"])
-		fileType = NSBMPFileType;
-	else if ([aType isEqualToString:@"png"])
-		fileType = NSPNGFileType;
-	else if ([aType isEqualToString:@"jpg"])
-		fileType = NSJPEGFileType;
-	else if ([aType isEqualToString:@"gif"])
-		fileType = NSGIFFileType;
-	else if ([aType isEqualToString:@"tif"])
-		fileType = NSTIFFFileType;
+	if ([typeName isEqualToString:kSWCanvasDocumentType])
+	{
+		NSDictionary *file = [NSPropertyListSerialization propertyListWithData:data
+																	   options:NSPropertyListImmutable
+																		format:NULL
+																		 error:outError];
+		if ([file isKindOfClass:[NSDictionary class]] &&
+			[[file objectForKey:@"format"] isEqual:kSWFileFormatName] &&
+			[[file objectForKey:@"version"] integerValue] <= kSWFileFormatVersion)
+		{
+			layer = [SWLayer layerWithArchive:[file objectForKey:@"root"]];
+		}
+	}
 	else
-		DebugLog(@"Error: unknown filetype!");
-	
-	// We need to retrieve the data stored in the save panel, and pack them into a dictionary
-	NSTIFFCompression tiffCompression = (fileType == NSJPEGFileType ? NSTIFFCompressionJPEG : NSTIFFCompressionNone);
-	CGFloat compressionFactor = [savePanelAccessoryViewController imageQuality];
-	//BOOL alpha = [savePanelAccessoryViewController isAlphaEnabled];
-	NSDictionary *propDict = [NSDictionary dictionaryWithObjectsAndKeys:
-							  [NSNumber numberWithInteger:tiffCompression], NSImageCompressionMethod,
-							  [NSNumber numberWithFloat:compressionFactor], NSImageCompressionFactor, 
-							  nil];
-	
-	// Convert the image into the data that we need to return
-	data = [bitmap representationUsingType:fileType 
-								properties:propDict];
-	
-	// Remember to re-flip the image after it's been saved!
-	[SWImageTools flipImageVertical:bitmap];
-
-	return data;
-}
-
-
-// By overwriting this, we can ask files saved by Paintbrush to open with Paintbrush
-// in the future when double-clicked
-- (NSDictionary *)fileAttributesToWriteToURL:(NSURL *)absoluteURL
-									  ofType:(NSString *)typeName
-							forSaveOperation:(NSSaveOperationType)saveOperation
-						 originalContentsURL:(NSURL *)absoluteOriginalContentsURL
-									   error:(NSError **)outError
-{
-    NSMutableDictionary *fileAttributes = [[super fileAttributesToWriteToURL:absoluteURL
-																	  ofType:typeName 
-															forSaveOperation:saveOperation
-														 originalContentsURL:absoluteOriginalContentsURL
-																	   error:outError] mutableCopy];
-	
-	// 'Pbsh' has been registered with Apple as our personal four-letter integer
-	// NOTE: This attribute is actively ignored as of 10.6.  If we ever require that OS, go
-	// ahead and remove this.
-    [fileAttributes setObject:[NSNumber numberWithUnsignedInt:'Pbsh']
-					   forKey:NSFileHFSCreatorCode];
-    return [fileAttributes autorelease];
-}
-
-
-// Customizing our save panel to provide a few more options for the user
-- (BOOL)prepareSavePanel:(NSSavePanel *)savePanel
-{
-	if (!savePanelAccessoryViewController) {
-		savePanelAccessoryViewController = [[SWSavePanelAccessoryViewController alloc] initWithNibName:@"SavePanelAccessoryView"
-																								bundle:nil];
-		[savePanelAccessoryViewController addObserver:self 
-										   forKeyPath:kSWCurrentFileType 
-											  options:NSKeyValueObservingOptionNew 
-											  context:NULL];
+	{
+		// A plain image becomes the corner of a fresh infinite canvas
+		SWImageDataSource *ds = [[SWImageDataSource alloc] initWithData:data];
+		if (ds)
+			layer = [[[SWLayer alloc] initWithDataSource:ds] autorelease];
+		[ds release];
 	}
 
-	// Update the filetype based on the user defaults (after converting from human readable form)
-	NSString *savedValue = [[NSUserDefaults standardUserDefaults] valueForKey:@"FileType"];
-	[currentFileType release];
-	currentFileType = [[SWImageTools convertFileType:savedValue] retain];
-	
-	// Make sure that it's loaded its view
-	[savePanelAccessoryViewController loadView];
-	NSView *accessoryView = [savePanelAccessoryViewController viewForFileType:savedValue];
-	if (accessoryView) {
-		[savePanel setAccessoryView:accessoryView];
+	if (!layer)
+	{
+		if (outError)
+			*outError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadCorruptFileError userInfo:nil];
+		return NO;
 	}
-	
-	// Make sure the correct file extension is being used
-	[savePanel setAllowedFileTypes:[NSArray arrayWithObject:currentFileType]];
-	
+
+	[rootLayer release];
+	rootLayer = [layer retain];
+
+	// Reverting: show the new tree right away
+	if ([paintView window])
+		[self showLayer:rootLayer state:[self initialViewStateForLayer:rootLayer]];
 	return YES;
 }
 
 
-// We need to override this because our save panel has its own format popup
-- (NSString *)fileTypeFromLastRunSavePanel
+// Writes the current canvas's drawing (not the boxes' tint) as a PNG, cropped
+// to whatever has been drawn
+- (IBAction)exportLayerAsImage:(id)sender
 {
-    return currentFileType;
-}
+	[toolbox tieUpLooseEndsForCurrentTool];
 
-
-// Whenever the currently-selected filetype changes, this will trigger
-- (void)observeValueForKeyPath:(NSString *)keyPath 
-					  ofObject:(id)object 
-						change:(NSDictionary *)change 
-					   context:(void *)context
-{
-	NSString *newFileType = [change valueForKey:NSKeyValueChangeNewKey];
-	if (newFileType) 
+	NSRect content = [dataSource contentBounds];
+	if (NSIsEmptyRect(content))
 	{
-		[currentFileType release];
-		currentFileType = [newFileType retain];
-		NSSavePanel *savePanel = (NSSavePanel *)[[savePanelAccessoryViewController view] window];
-		[savePanel setAllowedFileTypes:[NSArray arrayWithObject:currentFileType]];
+		NSBeep();
+		[paintView showToast:NSLocalizedString(@"Nothing drawn on this canvas yet", nil)];
+		return;
 	}
+	content = NSIntersectionRect(NSInsetRect(content, -16, -16),
+								 NSMakeRect(0, 0, [dataSource size].width, [dataSource size].height));
+
+	NSSavePanel *panel = [NSSavePanel savePanel];
+	[panel setAllowedContentTypes:[NSArray arrayWithObject:UTTypePNG]];
+	NSString *base = [[self displayName] stringByDeletingPathExtension];
+	if ([currentLayer parent])
+		base = [NSString stringWithFormat:@"%@ - %@", base, [currentLayer displayName]];
+	[panel setNameFieldStringValue:[base stringByAppendingPathExtension:@"png"]];
+
+	[panel beginSheetModalForWindow:[self windowForSheet] completionHandler:^(NSModalResponse result) {
+		if (result != NSModalResponseOK)
+			return;
+
+		NSBitmapImageRep *out = nil;
+		[SWImageTools initImageRep:&out withSize:content.size];
+		[SWImageTools drawToImage:out
+						fromImage:[dataSource mainImage]
+						  atPoint:NSMakePoint(-NSMinX(content), -NSMinY(content))
+				  withComposition:NO];
+		[SWImageTools flipImageVertical:out];
+		NSData *png = [out representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+		[out release];
+
+		NSError *error = nil;
+		if (![png writeToURL:[panel URL] options:NSDataWritingAtomic error:&error])
+			[self presentError:error];
+	}];
 }
 
-
-// Opening an image
-- (BOOL)readFromURL:(NSURL *)URL ofType:(NSString *)aType error:(NSError **)anError
-{
-#pragma unused(aType, anError)
-	if (dataSource == nil)
-	{
-		// Create the data source
-		dataSource = [[SWImageDataSource alloc] initWithURL:URL];
-	} 
-	else
-	{
-		// We are reloading an image, so we need to just update the data source
-		[dataSource initWithURL:URL];
-	}
-
-	return (dataSource != nil);
-}
-
-
-// Printing: Cocoa makes it easy!
-- (void)printDocument:(id)sender
-{
-    NSPrintOperation *op = [NSPrintOperation printOperationWithView:paintView
-														  printInfo:[self printInfo]];
-	
-	SWPrintPanelAccessoryViewController *ppavc = [[[SWPrintPanelAccessoryViewController alloc]
-												   initWithNibName:@"PrintPanelAccessoryView" bundle:nil] autorelease];
-	[[op printPanel] addAccessoryController:ppavc];
-    [op runOperationModalForWindow:[super windowForSheet]
-						  delegate:self
-					didRunSelector:NULL
-					   contextInfo:NULL];
-}
 
 #pragma mark Handling undo
 
-////////////////////////////////////////////////////////////////////////////////
-//////////		Handling undo
-////////////////////////////////////////////////////////////////////////////////
-
-
-// Undo canvas resizing
+// Tools call this with nil right before they change the pixels; undo and redo
+// call it back with the snapshot to restore.
 - (void)handleUndoWithImageData:(NSData *)mainImageData frame:(NSRect)frame
 {
 	NSUndoManager *undo = [self undoManager];
-	NSRect currentFrame = NSZeroRect;
-	currentFrame.size = [dataSource size];
-	NSData *mainImageDataCurrent = [dataSource copyMainImageData];
-	[[undo prepareWithInvocationTarget:self] handleUndoWithImageData:mainImageDataCurrent frame:currentFrame];
-	
-	// Without resize, set the string to drawing
-	if (NSEqualSizes(frame.size, NSZeroSize) || NSEqualSizes(frame.size, [dataSource size]))
-		[undo setActionName:NSLocalizedString(@"Drawing", @"The standard undo command string for drawings")];
-	else
-	{
-		// It doesn't matter here if we scale or not, since we'll be replacing the image in a moment
-		[dataSource resizeToSize:frame.size scaleImage:NO];
-		[paintView setFrame:frame];
-		[clipView setNeedsDisplay:YES];
-		[undo setActionName:NSLocalizedString(@"Resize", @"The undo command string image resizings")];
-	}
-	
+	NSData *current = [[dataSource copyMainImageData] autorelease];
+	[[undo prepareWithInvocationTarget:self] handleUndoWithImageData:current frame:[dataSource worldFrame]];
+
 	if (mainImageData == nil)
 	{
-		// No data was passed, so retrieve it from the data source
-		NSData *mainImageData = [dataSource copyMainImageData];
-		[[undo prepareWithInvocationTarget:self] handleUndoWithImageData:mainImageData frame:frame];
+		[undo setActionName:NSLocalizedString(@"Drawing", @"The standard undo command string for drawings")];
+		return;
 	}
-	
-	[dataSource restoreMainImageFromData:mainImageData];
-	
-	// Only clear the overlay during an undo -- NEVER during the initial setup
-	if ([undo isUndoing])
-		[paintView clearOverlay];
-	
-	// But force a redraw either way
+
+	[dataSource restoreMainImageFromData:mainImageData worldFrame:frame];
+	[SWImageTools clearImage:[dataSource bufferImage]];
 	[paintView setNeedsDisplay:YES];
 }
 
 
+#pragma mark Clipboard
+
 // Called whenever Copy or Cut are called (copies the overlay image to the pasteboard)
-// TODO: Relieve some of this method's dependencies on the Selection tool
 - (void)writeImageToPasteboard:(NSPasteboard *)pb
 {
-	NSAssert([[toolbox currentTool] isKindOfClass:[SWSelectionTool class]], 
-			 @"How are we copying without a SWSelectionTool as the active tool?");
 	if ([[toolbox currentTool] isKindOfClass:[SWSelectionTool class]])
 	{
 		SWSelectionTool *currentTool = (SWSelectionTool *)[toolbox currentTool];
-		
-		NSBitmapImageRep *selectedImage = [currentTool selectedImage];		
-		
+
+		NSBitmapImageRep *selectedImage = [currentTool selectedImage];
+
 		// Make sure we flip the image before we put it in the pasteboard
 		[SWImageTools flipImageVertical:selectedImage];
-		
+
 		[pb declareTypes:[NSArray arrayWithObject:NSTIFFPboardType] owner:self];
 		[pb setData:[selectedImage TIFFRepresentation] forType:NSTIFFPboardType];
-		
+
 		// Now flip it again
 		[SWImageTools flipImageVertical:selectedImage];
 	}
 }
 
 
-// Cut: same as copy, but clears the overlay
 - (IBAction)cut:(id)sender
 {
 	[self copy:sender];
@@ -579,95 +607,93 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-// Copy
 - (IBAction)copy:(id)sender
 {
 	[self writeImageToPasteboard:[NSPasteboard generalPasteboard]];
 }
 
 
-// Paste
 - (IBAction)paste:(id)sender
 {
+	NSData *data = [SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]];
+	if (!data)
+		return;
+
+	// The pasted image lands in the top-left of the window
+	NSRect visible = [paintView visibleWorldRect];
+	[paintView prepareCanvasAroundWorldPoint:NSMakePoint(NSMidX(visible), NSMidY(visible))];
+
 	// Prepare for a paste by allowing an undo
 	[self handleUndoWithImageData:nil frame:NSZeroRect];
 	[toolboxController switchToScissors:nil];
-	
-	NSData *data = [SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]];
-	if (data)
-	{
-		[paintView cursorUpdate:nil];
-		NSBitmapImageRep *temp = [[NSBitmapImageRep alloc] initWithData:data];
 
-		NSPoint origin = [[paintView superview] bounds].origin;
-		if (origin.x < 0) origin.x = 0;
-		if (origin.y < 0) origin.y = 0;
+	[paintView cursorUpdate:nil];
+	NSBitmapImageRep *temp = [[NSBitmapImageRep alloc] initWithData:data];
 
-		NSRect rect = NSZeroRect;
-		rect.origin = origin;
+	NSRect visibleImage = [paintView visibleImageRect];
+	NSRect rect = NSZeroRect;
+	rect.origin = NSMakePoint(MAX(0, ceil(NSMinX(visibleImage)) + 16), MAX(0, ceil(NSMinY(visibleImage)) + 16));
+	rect.size = NSMakeSize(ceil([temp size].width), ceil([temp size].height));
 
-		// Use ceiling because pixels can be fractions, but the tool assumes integer values								 
-		rect.size = NSMakeSize(ceil([temp size].width), ceil([temp size].height));
-		
-		[dataSource restoreBufferImageFromData:data];
-		
-		// As always, flip the image to be viewed in our flipped view
-		[SWImageTools flipImageVertical:[dataSource bufferImage]];
+	[dataSource restoreBufferImageFromData:data];
 
-		[(SWSelectionTool *)[toolbox currentTool] setClippingRect:rect
-														 forImage:[dataSource bufferImage]
-													withMainImage:[dataSource mainImage]];
-		[temp release];
-		[paintView setNeedsDisplay:YES];
-	}
+	// As always, flip the image to be viewed in our flipped view
+	[SWImageTools flipImageVertical:[dataSource bufferImage]];
+
+	[(SWSelectionTool *)[toolbox currentTool] setClippingRect:rect
+													 forImage:[dataSource bufferImage]
+												withMainImage:[dataSource mainImage]];
+	[temp release];
+	[paintView setNeedsDisplay:YES];
 }
 
 
-// Select all
+// Select all: everything on screen
 - (IBAction)selectAll:(id)sender
 {
+	NSRect visible = [paintView visibleWorldRect];
+	[paintView prepareCanvasAroundWorldPoint:NSMakePoint(NSMidX(visible), NSMidY(visible))];
 	[toolboxController switchToScissors:nil];
-	
-	[[toolbox currentTool] setSavedPoint:NSZeroPoint];
-	[[toolbox currentTool] performDrawAtPoint:NSMakePoint([paintView bounds].size.width, [paintView bounds].size.height)
-								withMainImage:[dataSource mainImage] 
-								  bufferImage:[dataSource bufferImage] 
+
+	NSRect r = NSIntersectionRect(NSIntegralRect([paintView visibleImageRect]),
+								  NSMakeRect(0, 0, [dataSource size].width, [dataSource size].height));
+	[[toolbox currentTool] setSavedPoint:r.origin];
+	[[toolbox currentTool] performDrawAtPoint:NSMakePoint(NSMaxX(r) - 1, NSMaxY(r) - 1)
+								withMainImage:[dataSource mainImage]
+								  bufferImage:[dataSource bufferImage]
 								   mouseEvent:MOUSE_UP];
-	
+
 	[paintView cursorUpdate:nil];
 	[paintView setNeedsDisplay:YES];
 }
 
 
+#pragma mark Zooming
+
+- (NSPoint)zoomCenterForSender:(id)sender
+{
+	if ([sender isKindOfClass:[SWTool class]])
+		return [paintView worldPointFromImagePoint:[(SWTool *)sender savedPoint]];
+	NSRect visible = [paintView visibleWorldRect];
+	return NSMakePoint(NSMidX(visible), NSMidY(visible));
+}
+
+
 - (IBAction)zoomIn:(id)sender
 {
-	if ([sender isKindOfClass:[SWTool class]]) {
-		// Came from the zoom tool, so get its point
-		NSPoint point = [(SWTool *)sender savedPoint];
-		[scrollView setScaleFactor:([scrollView scaleFactor] * 2) atPoint:point adjustPopup:YES];
-	} else {
-		// Came from somewhere else (probably an NSMenuItem)
-		[scrollView setScaleFactor:([scrollView scaleFactor] * 2) adjustPopup:YES];
-	}
+	[paintView zoomBy:2.0 aroundWorldPoint:[self zoomCenterForSender:sender]];
 }
 
 
 - (IBAction)zoomOut:(id)sender
 {
-	if ([sender isKindOfClass:[SWTool class]]) {
-		// Came from the zoom tool, so get its point
-		NSPoint point = [(SWTool *)sender savedPoint];
-		[scrollView setScaleFactor:([scrollView scaleFactor] / 2) atPoint:point adjustPopup:YES];
-	} else {
-		// Came from somewhere else (probably an NSMenuItem)
-		[scrollView setScaleFactor:([scrollView scaleFactor] / 2) adjustPopup:YES];
-	}
+	[paintView zoomBy:0.5 aroundWorldPoint:[self zoomCenterForSender:sender]];
 }
 
 
 - (IBAction)actualSize:(id)sender
 {
-	[scrollView setScaleFactor:1 adjustPopup:YES];
+	[paintView setScaleFactor:1.0];
 }
 
 
@@ -679,39 +705,27 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 
 // Decides which menu items to enable, and which to disable (and when)
-//- (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 - (BOOL)validateUserInterfaceItem:(id < NSValidatedUserInterfaceItem >)anItem
 {
 	SEL action = [anItem action];
-	if ((action == @selector(copy:)) || 
-		(action == @selector(cut:)) || 
-		(action == @selector(crop:))) 
+	if ((action == @selector(copy:)) || (action == @selector(cut:)))
 	{
-		return ([[[toolbox currentTool] class] isEqualTo:[SWSelectionTool class]] && 
+		return ([[[toolbox currentTool] class] isEqualTo:[SWSelectionTool class]] &&
 				[(SWSelectionTool *)[toolbox currentTool] isSelected]);
-	} 
-	else if (action == @selector(paste:)) 
-	{
-		NSArray *array = [[NSPasteboard generalPasteboard] types];
-		BOOL paste = NO;
-		id object;
-		for (object in array) 
-		{
-			if ([object isEqualToString:NSTIFFPboardType] || [object isEqualToString:NSPICTPboardType])
-				paste = YES;
-		}
-		return paste;
 	}
+	else if (action == @selector(paste:))
+		return [SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]] != nil;
 	else if (action == @selector(zoomIn:))
-		return [scrollView scaleFactor] < 16;
+		return [paintView scaleFactor] < kSWMaxScale;
 	else if (action == @selector(zoomOut:))
-		return [scrollView scaleFactor] > 0.25;
+		return [paintView scaleFactor] > kSWMinScale;
 	else if (action == @selector(showGrid:))
-		return [scrollView scaleFactor] > 2.0;
-	else if (action == @selector(newFromClipboard:))
-		return YES;
-	else
-		return YES;
+		return [paintView scaleFactor] > 2.0;
+	else if (action == @selector(goUpOneLevel:) || action == @selector(goToTopLevel:))
+		return [currentLayer parent] != nil && ![paintView isTransitioning];
+	else if (action == @selector(printDocument:) || action == @selector(runPageLayout:))
+		return NO;
+	return [super validateUserInterfaceItem:anItem];
 }
 
 
@@ -722,75 +736,17 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-#pragma mark Handling notifications from the toolbox, application controller
+#pragma mark The breadcrumb bar
 
-////////////////////////////////////////////////////////////////////////////////
-//////////		Handling notifications from the toolbox, application controller
-////////////////////////////////////////////////////////////////////////////////
-
-
-- (IBAction)flipHorizontal:(id)sender
+- (void)canvasBar:(SWCanvasBar *)bar didSelectLayer:(SWLayer *)layer
 {
-	if ([[super windowForSheet] isKeyWindow])
-	{
-		[self handleUndoWithImageData:nil frame:NSZeroRect];
-		NSBitmapImageRep *image = [dataSource mainImage];
-		[SWImageTools flipImageHorizontal:image];
-		[paintView setNeedsDisplay:YES];
-	}
+	[self jumpToLayer:layer];
 }
 
 
-- (IBAction)flipVertical:(id)sender
+- (void)canvasBarDidClickZoom:(SWCanvasBar *)bar
 {
-	if ([[super windowForSheet] isKeyWindow]) 
-	{
-		[self handleUndoWithImageData:nil frame:NSZeroRect];
-		NSBitmapImageRep *image = [dataSource mainImage];
-		[SWImageTools flipImageVertical:image];
-		[paintView setNeedsDisplay:YES];
-	}
+	[self actualSize:bar];
 }
-
-
-// Used to shrink the image background while also isolating a specific
-// section of the image to save
-- (IBAction)crop:(id)sender
-{
-	// First we need to make a temporary copy of what's selected by the selection tool
-	if ([[toolbox currentTool] isKindOfClass:[SWSelectionTool class]])
-	{
-		NSRect rect = [(SWSelectionTool *)[toolbox currentTool] clippingRect];
-		
-		NSBitmapImageRep *croppedImage = [[(SWSelectionTool *)[toolbox currentTool] selectedImage] retain];
-		
-		// This is also important!
-		[toolbox tieUpLooseEndsForCurrentTool];
-		
-		[self handleUndoWithImageData:nil frame:NSZeroRect];
-				
-		// Pretend we are a resize
-		[dataSource resizeToSize:rect.size scaleImage:NO];
-		
-		// Set the image
-		[dataSource restoreMainImageFromData:[croppedImage TIFFRepresentation]];
-		
-		// Redraw the Paint view and the clip view
-		[paintView setFrame:NSMakeRect(0.0, 0.0, rect.size.width, rect.size.height)];
-		[clipView setNeedsDisplay:YES];
-		
-		[croppedImage release];
-	}
-}
-
-
-// We offload the heavy lifting to an external class
-- (IBAction)invertColors:(id)sender
-{
-	[self handleUndoWithImageData:nil frame:NSZeroRect];
-	[SWImageTools invertImage:[dataSource mainImage]];
-	[paintView setNeedsDisplay:YES];
-}
-
 
 @end
