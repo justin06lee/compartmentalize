@@ -22,6 +22,7 @@
 #import "SWToolList.h"
 #import "SWColorSelector.h"
 #import "SWDocument.h"
+#import "SWAppearance.h"
 
 // Heights for the panel, based on what is shown
 #define LARGE_HEIGHT (467 + extraHeight)
@@ -107,8 +108,10 @@ static CGFloat extraHeight = 0;
 	
 	// Set the starting toolbox info
 	[self setLineWidthDisplay:3];
-	[self setForegroundColor:[NSColor colorWithCalibratedRed:0.0 green:0.0 blue:0.0 alpha:1.0]];
-	[self setBackgroundColor:[NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:1.0]];
+	// Ink that shows up on a new canvas in the current appearance, and the
+	// canvas's own colour as the eraser's
+	[self setForegroundColor:SWDefaultInkColor()];
+	[self setBackgroundColor:SWDefaultCanvasColor()];
 	[self setFillStyle:STROKE_ONLY];
 	[self setSelectionTransparency:NO];
 	[self changeCurrentTool:toolMatrix];	
@@ -227,7 +230,8 @@ static CGFloat extraHeight = 0;
 		aRect.origin.y += (aRect.size.height - SMALL_HEIGHT);
 		aRect.size.height = SMALL_HEIGHT;
 	}
-	[[super window] setFrame:aRect display:YES animate:YES];
+	// The palette is normally hidden now; don't block on animating it
+	[[super window] setFrame:aRect display:[[super window] isVisible] animate:[[super window] isVisible]];
 }
 
 

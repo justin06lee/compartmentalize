@@ -36,6 +36,7 @@
 
 	NSSize size;			// Cached size
 	NSPoint origin;			// World coordinate of the bitmap's top-left pixel
+	NSColor *canvasColor;	// What the infinite canvas is "made of" outside the ink
 }
 
 // Initializers
@@ -58,6 +59,14 @@
 // The bounding box (image coordinates) of everything that isn't blank canvas
 - (NSRect)contentBounds;
 
+// The infinite canvas's own colour: everything not drawn on, including
+// everywhere the bitmap doesn't reach yet. New canvases get the default for
+// the current appearance; an "infinite" bucket fill changes it.
+@property (nonatomic, retain) NSColor *canvasColor;
+
+// Is this pixel untouched canvas?
+- (BOOL)isCanvasColorAtImagePoint:(NSPoint)point;
+
 // Accessing information about the image source
 @property (readonly) NSSize size;
 @property (readonly) NSPoint origin;
@@ -65,6 +74,3 @@
 @property (readonly) NSBitmapImageRep * bufferImage;
 
 @end
-
-// The colour of untouched canvas
-NSColor *SWCanvasColor(void);

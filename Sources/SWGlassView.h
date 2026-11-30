@@ -19,26 +19,19 @@
 
 #import <Cocoa/Cocoa.h>
 
-@class SWLayer;
-
-// The strip along the bottom of a document window: where you are in the
-// tree of canvases (click a crumb to climb back up), a hint, and the zoom.
-@interface SWCanvasBar : NSView
+// A floating piece of chrome: Liquid Glass on macOS 26 and later, a
+// vibrant blur with rounded corners before that. Put controls in
+// -contentView; it fills the glass and clips to it.
+@interface SWGlassView : NSView
 {
-	NSPathControl *pathControl;
-	NSTextField *hintLabel;
-	NSButton *zoomButton;
-	NSArray *layers;
-	id target;	// weak
+	NSView *effectView;
+	NSView *contentView;
+	CGFloat cornerRadius;
 }
 
-- (void)setTarget:(id)aTarget;
-- (void)setPath:(NSArray *)layersFromRoot;
-- (void)setZoom:(CGFloat)scale;
+- (id)initWithFrame:(NSRect)frame cornerRadius:(CGFloat)radius interactive:(BOOL)interactive;
 
-@end
+@property (readonly) NSView *contentView;
+@property (nonatomic) CGFloat cornerRadius;
 
-@interface NSObject (SWCanvasBarTarget)
-- (void)canvasBar:(SWCanvasBar *)bar didSelectLayer:(SWLayer *)layer;
-- (void)canvasBarDidClickZoom:(SWCanvasBar *)bar;
 @end

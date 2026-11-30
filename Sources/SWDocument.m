@@ -27,7 +27,8 @@
 #import "SWAppController.h"
 #import "SWImageDataSource.h"
 #import "SWLayer.h"
-#import "SWCanvasBar.h"
+#import "SWCanvasChrome.h"
+#import "SWAppearance.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSString * const kSWCanvasDocumentType = @"com.justin06lee.compartmentalize.canvas";
@@ -35,8 +36,6 @@ NSString * const kSWCanvasDocumentType = @"com.justin06lee.compartmentalize.canv
 static NSString * const kSWFileFormatName = @"compartmentalize";
 static const NSInteger kSWFileFormatVersion = 1;
 
-// Height of the strip along the bottom of the window
-#define kSWCanvasBarHeight 28.0
 
 
 @interface SWDocument (Private)
@@ -86,7 +85,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 	[self setUndoManager:nil];
 	[textController release];
-	[canvasBar release];
+	[chrome release];
 	[toolbox release];
 	[dataSource release];
 	[currentLayer release];
@@ -98,6 +97,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // Undo invocations retain the document; let them go so it can be freed
 - (void)close
 {
+	[chrome teardown];
 	[self forEachLayer:^(SWLayer *l) { [[l undoManager] removeAllActions]; }];
 	[super close];
 }
@@ -133,31 +133,30 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	toolboxController = [SWToolboxController sharedToolboxPanelController];
 
 	// Paintbrush kept the canvas in a scroll view; an infinite canvas doesn't
-	// scroll, it pans. Lift the paint view out and give it the whole window,
-	// with the breadcrumb bar along the bottom.
+	// scroll, it pans. The canvas gets the whole window, edge to edge under
+	// a see-through title bar, and the controls float over it in glass.
 	NSWindow *window = [aController window];
 	NSView *content = [window contentView];
 	[paintView retain];
 	[paintView removeFromSuperview];
 	[scrollView removeFromSuperview];
 	scrollView = nil;
-
-	[window setContentSize:NSMakeSize(1000, 700)];
-	[window setContentMinSize:NSMakeSize(420, 300)];
+	
+	[window setStyleMask:[window styleMask] | NSWindowStyleMaskFullSizeContentView];
+	[window setTitlebarAppearsTransparent:YES];
+	[window setTitleVisibility:NSWindowTitleHidden];
+	[window setContentSize:NSMakeSize(1100, 740)];
+	[window setContentMinSize:NSMakeSize(960, 420)];
 	[window center];
 	[window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
-
-	NSRect bounds = [content bounds];
-	canvasBar = [[SWCanvasBar alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(bounds), kSWCanvasBarHeight)];
-	[canvasBar setAutoresizingMask:NSViewWidthSizable | NSViewMaxYMargin];
-	[canvasBar setTarget:self];
-	[content addSubview:canvasBar];
-
-	[paintView setFrame:NSMakeRect(0, kSWCanvasBarHeight, NSWidth(bounds), NSHeight(bounds) - kSWCanvasBarHeight)];
+	
+	[paintView setFrame:[content bounds]];
 	[paintView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
 	[content addSubview:paintView];
 	[paintView release];
-
+	
+	chrome = [[SWCanvasChrome alloc] initWithDocument:self window:window];
+	
 	// A new document: a fresh infinite canvas (or the clipboard's image)
 	if (!rootLayer)
 	{
@@ -175,6 +174,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 	[self showLayer:rootLayer state:[self initialViewStateForLayer:rootLayer]];
 	[window makeFirstResponder:paintView];
+	if (![chrome pinned])
+		[chrome showToast:NSLocalizedString(@"Tools live at the top edge  ·  space-drag to pan", nil)];
 }
 
 
@@ -218,14 +219,14 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 	[paintView setCanvasLayer:layer toolbox:toolbox];
 	[paintView setViewState:state];
-	[canvasBar setPath:[layer pathFromRoot]];
+	[chrome setPath:[layer pathFromRoot]];
 	[self viewStateDidChange];
 }
 
 
 - (void)viewStateDidChange
 {
-	[canvasBar setZoom:[paintView scaleFactor]];
+	[chrome setZoom:[paintView scaleFactor]];
 }
 
 
@@ -385,7 +386,6 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	SWViewState childState = [paintView viewState];
 	[child setViewState:childState];
 	[child setHasViewState:YES];
-	[portal invalidateThumbnail];
 
 	SWViewState parentState = [parent hasViewState] ? [parent viewState]
 		: [paintView viewStateFittingWorldRect:NSInsetRect([portal bounds], -NSWidth([portal bounds]), -NSHeight([portal bounds]))];
@@ -423,7 +423,6 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[currentLayer setViewState:[paintView viewState]];
 	[currentLayer setHasViewState:YES];
 	for (SWLayer *l = currentLayer; l && l != target; l = [l parent])
-		[[l portal] invalidateThumbnail];
 
 	[self showLayer:target state:[self initialViewStateForLayer:target]];
 }
@@ -725,6 +724,12 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		return [currentLayer parent] != nil && ![paintView isTransitioning];
 	else if (action == @selector(printDocument:) || action == @selector(runPageLayout:))
 		return NO;
+	else if (action == @selector(togglePinnedTools:))
+	{
+		if ([(id)anItem respondsToSelector:@selector(setState:)])
+			[(NSMenuItem *)anItem setState:[chrome pinned] ? NSControlStateValueOn : NSControlStateValueOff];
+		return YES;
+	}
 	return [super validateUserInterfaceItem:anItem];
 }
 
@@ -736,17 +741,61 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-#pragma mark The breadcrumb bar
+#pragma mark The glass chrome
 
-- (void)canvasBar:(SWCanvasBar *)bar didSelectLayer:(SWLayer *)layer
+- (void)showToast:(NSString *)text
 {
-	[self jumpToLayer:layer];
+	[chrome showToast:text];
 }
 
 
-- (void)canvasBarDidClickZoom:(SWCanvasBar *)bar
+- (void)hoverHintChanged:(NSString *)hint
 {
-	[self actualSize:bar];
+	[chrome setHint:hint];
+}
+
+
+- (void)pointerMovedInWindow:(NSPoint)windowPoint
+{
+	[chrome pointerMovedTo:windowPoint];
+}
+
+
+- (IBAction)togglePinnedTools:(id)sender
+{
+	[chrome setPinned:![chrome pinned]];
+}
+
+
+// The breadcrumbs name the top canvas after the document
+- (void)setFileURL:(NSURL *)url
+{
+	[super setFileURL:url];
+	if (currentLayer)
+		[chrome setPath:[currentLayer pathFromRoot]];
+}
+
+
+#pragma mark The canvas's own colour
+
+// The paint bucket poured into open space: the whole infinite canvas
+// becomes that colour, everywhere it reaches
+- (void)setCanvasColor:(NSColor *)color
+{
+	NSColor *old = [dataSource canvasColor];
+	NSUndoManager *undo = [self undoManager];
+	[[undo prepareWithInvocationTarget:self] setCanvasColor:old];
+	[undo setActionName:NSLocalizedString(@"Fill", @"Undo name for filling the whole canvas")];
+	
+	[dataSource setCanvasColor:[[color colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]] colorWithAlphaComponent:1.0]];
+	[paintView setNeedsDisplay:YES];
+}
+
+
+- (void)fillWillPourAtImagePoint:(NSPoint)point color:(NSColor *)color
+{
+	if (!SWImageRegionIsEnclosed([dataSource mainImage], point) && [dataSource isCanvasColorAtImagePoint:point])
+		[self setCanvasColor:color];
 }
 
 @end

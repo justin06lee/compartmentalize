@@ -7,7 +7,7 @@
 
 APP        := Compartmentalize
 BUNDLE_ID  := com.justin06lee.compartmentalize
-VERSION    := 0.1.0
+VERSION    := 0.2.0
 MIN_MACOS  := 13.0
 ARCHS      := -arch arm64 -arch x86_64
 
@@ -101,7 +101,8 @@ selftest: build
 	@$(CC) $(CFLAGS) -c Tests/SWSelfTest.m -o $(OBJDIR)/SWSelfTest.o
 	@$(CC) $(LDFLAGS) $(OBJECTS) $(OBJDIR)/SWSelfTest.o -o $(SELFTEST_APP)/Contents/MacOS/$(APP)
 	@codesign --force --sign - $(SELFTEST_APP) >/dev/null 2>&1
-	@SELFTEST_OUT=$(abspath $(BUILD)/selftest/out) $(SELFTEST_APP)/Contents/MacOS/$(APP)
+	@SELFTEST_OUT=$(abspath $(BUILD)/selftest/out) $(SELFTEST_APP)/Contents/MacOS/$(APP) \
+		-Appearance 1 -KeepToolsVisible NO -ApplePersistenceIgnoreState YES
 
 clean:
 	@rm -rf $(BUILD)

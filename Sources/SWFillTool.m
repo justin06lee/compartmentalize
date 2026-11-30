@@ -57,15 +57,6 @@
 		// Which color are we using?
 		fillColor = [(flags & NSAlternateKeyMask) ? backColor : frontColor colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
 		
-		// On an infinite canvas, open space goes on forever: filling it would
-		// paint a hard-edged rectangle the size of the bitmap
-		if (!SWImageRegionIsEnclosed(mainImage, point))
-		{
-			NSBeep();
-			[[document paintView] showToast:NSLocalizedString(@"That area goes on forever. Fill inside a closed shape.", nil)];
-			return nil;
-		}
-		
 		// Check to make sure if we should even bother trying to fill - 
 		// if it's the same color, there's nothing to do
 		if (![SWImageTools color:[mainImage colorAtX:point.x y:(h - point.y)] 
@@ -73,6 +64,10 @@
 		{
 			// Prep an undo - we're about to change things!
 			[document handleUndoWithImageData:nil frame:NSZeroRect];
+			
+			// Pouring into the open canvas colours the whole infinite canvas;
+			// the fill below then covers the bitmap's part of it
+			[document fillWillPourAtImagePoint:point color:fillColor];
 			
 			// Create the image mask we will be using to fill the selecteds region
 			CGImageRef mask = [self floodFillSelect:NSMakePoint(point.x, point.y+1) tolerance:0.0];

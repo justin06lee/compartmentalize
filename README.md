@@ -11,12 +11,23 @@
 
 ---
 
-Compartmentalize is a fork of [Paintbrush](https://sourceforge.net/projects/paintbrush/), the classic MS Paint-style bitmap editor for macOS. It keeps Paintbrush's tools and pixel-art feel and changes two things:
+Compartmentalize is a fork of [Paintbrush](https://sourceforge.net/projects/paintbrush/), the classic MS Paint-style bitmap editor for macOS. It keeps Paintbrush's tools and pixel-art feel, wraps them in a full-bleed window with Liquid Glass controls, and changes two things:
 
 - **The canvas is infinite.** There is no image size: pan forever and draw anywhere, and the canvas grows wherever you draw.
-- **Boxes are doors.** Draw a closed shape, give it "dream layering" with the Dream tool, and click it: the window dives into the box, and you're on a fresh infinite canvas that lives inside it. Boxes inside that canvas lead deeper still. Back on the outside, each box shows a faint live preview of the world inside it.
+- **Boxes are doors.** Draw a closed shape, give it "dream layering" with the Dream tool, and click it: the window dives into the box, and you're on a fresh infinite canvas that lives inside it. Boxes inside that canvas lead deeper still. From the outside, a box is just your drawing with a faint lavender tint: what's inside stays inside until you go in.
 
-It needs macOS 13 or later.
+It needs macOS 13 or later. On macOS 26 and later the controls are real Liquid Glass; on 13–15 they're frosted blur.
+
+## The window
+
+There's no title bar or toolbar strip, only the canvas and a few glass controls floating on it:
+
+- **The toolbox** is a small pill at the top centre. Move the pointer up to the top edge and it morphs open into the full toolbar: the tools, the shape style (outline / filled / both, for shape tools), the stroke width, the ink and background colours, and a pin. It folds away again when you move off it. Pin it, or use View ▸ Keep Tools Visible (**⌥⌘T**), to keep it open.
+- **The breadcrumbs** at the bottom left show which canvas you're on. Click a level to climb back up to it.
+- **The zoom** at the bottom right. Click it for 100%.
+- Hints and messages appear in a pill at the bottom centre.
+
+It's dark by default. View ▸ Appearance switches between Dark, Light and following the system. A new canvas takes the appearance's colours (near-black with white ink, or white with black ink).
 
 ## Using it
 
@@ -24,21 +35,26 @@ It needs macOS 13 or later.
 |---|---|
 | Pan | Hold **space** and drag, two-finger scroll, or drag with the middle mouse button |
 | Zoom | Pinch, **⌘-scroll**, the Zoom tool, or **⌘=** / **⌘-**. Click the zoom % at the bottom right for 100% |
-| Make a dream box | Draw a closed outline with any tool (pencil, rectangle, ellipse…), pick the **Dream** tool (bottom of the toolbox, or Canvas ▸ Dream Tool), and click inside the outline |
+| Make a dream box | Draw a closed outline with any tool (brush, rectangle, ellipse…), pick the **Dream** tool (the moon, last in the toolbox, or **D**), and click inside the outline |
 | Dive into a box | Click it with the Dream tool, or **⌘-click** it with any tool |
 | Come back out | **⌘↑** (Canvas ▸ Go Up a Level), **⇧⌘↑** for the top, or click a level in the breadcrumbs at the bottom left |
 | Turn a box back into a plain shape | **⌥-click** it with the Dream tool (undoable) |
+| Colour the whole canvas | Click open canvas with the **paint bucket**: the colour pours out forever, everywhere the canvas reaches. Inside a closed shape it fills just that shape, as usual |
 | Export what you drew | File ▸ Export Canvas as PNG… (**⇧⌘E**) saves the current canvas, cropped to what's drawn on it |
 
 A dream box is whatever region your click is enclosed in, holes and all, so writing or doodles inside the outline belong to the box. If the outline has a gap, the Dream tool says so instead of making a box. Boxes are named as you make them: *Box 1* on the top canvas, *Box 1.1* inside it, and so on.
 
-Every canvas keeps its own undo history, and making or removing a box is undoable like any stroke.
+Every canvas keeps its own undo history, and making or removing a box is undoable like any stroke, as is colouring the canvas.
+
+### Keys
+
+Each tool has a one-key shortcut while the canvas has focus: **B** brush, **E** eraser, **S** selection, **A** airbrush, **G** paint bucket, **K** bomb, **L** line, **C** curve, **R** rectangle, **O** ellipse, **U** rounded rectangle, **T** text, **I** eyedropper, **Z** zoom, **D** dream. **X** swaps the ink and background colours.
 
 ## Files
 
 Documents save as `.compartment` files, which hold the whole tree of canvases: every canvas's pixels, every box's shape, and where you were looking on each canvas. Opening a PNG, JPEG, GIF, BMP or TIFF starts a new document with that image at the top-left of the canvas. Saving it creates a `.compartment` file; use Export to get a PNG back out.
 
-Inside, a `.compartment` file is a binary property list: `root` is a canvas, and a canvas holds `pixels` (PNG), `frame` (where the bitmap sits in that canvas's coordinates), `view`, and `portals`. Each portal holds its `bounds` on the parent, a zlib-compressed `mask`, the `home` rectangle it shows on its own canvas, a `name`, and its `child` canvas.
+Inside, a `.compartment` file is a binary property list: `root` is a canvas, and a canvas holds `pixels` (PNG), `frame` (where the bitmap sits in that canvas's coordinates), `canvasColor` (what the endless space around the bitmap is filled with; white for files from 0.1), `view`, and `portals`. Each portal holds its `bounds` on the parent, a zlib-compressed `mask`, the `home` rectangle it shows on its own canvas, a `name`, and its `child` canvas.
 
 ## Building
 
@@ -54,13 +70,19 @@ That builds `build/Compartmentalize.app`, installs it to `/Applications`, puts a
 - `make install` installs the built app and the launcher.
 - `make update` quits the running app, removes the installed one, rebuilds from scratch, reinstalls and relaunches.
 
-There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, prints a line per check, and leaves screenshots in `build/selftest/out`.
+There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, opens and folds the toolbox, pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned (passed as arguments, so your own settings aren't touched).
 
 ## How it works
 
 Paintbrush stored a document as one fixed-size bitmap inside a scroll view. Compartmentalize anchors that bitmap at a point in an unbounded "world" coordinate space and grows it in 512-pixel blocks whenever a tool is about to draw near or beyond its edge. The tools are unchanged: they still draw in bitmap coordinates, and the paint view (`Sources/SWPaintView.m`) converts between screen, world and bitmap coordinates. Growth is capped around the click, so clicking while zoomed far out doesn't allocate a huge empty bitmap.
 
-A document is a tree of `SWLayer`s (`Sources/SWLayer.m`), one per canvas. When you dream a shape, `SWPortal` flood-fills from the click to find the enclosed region, refuses if the fill escapes to the edge of the bitmap, then fills the region's holes so that ink inside the outline is part of the box. The resulting mask decides where the box can be clicked and where its preview and lavender tint are drawn. Each box also has a "home" rectangle on its child canvas, sized to the window when the box was made. Diving zooms the parent's view until the box fills the window, then dissolves into the child canvas looking at that home rectangle, so the preview, the animation and the destination line up.
+A document is a tree of `SWLayer`s (`Sources/SWLayer.m`), one per canvas. When you dream a shape, `SWPortal` flood-fills from the click to find the enclosed region, refuses if the fill escapes to the edge of the bitmap, then fills the region's holes so that ink inside the outline is part of the box. The resulting mask decides where the box can be clicked and where its lavender tint is drawn. Each box also has a "home" rectangle on its child canvas, sized to the window when the box was made. Diving zooms the parent's view until the box fills the window, then fades the child canvas in through the box's shape, looking at that home rectangle, so the animation lands exactly where you arrive.
+
+Each canvas has a colour of its own for the space beyond its bitmap. The paint bucket checks whether the clicked region is enclosed; if it isn't, it sets that colour (undoably) as well as filling the bitmap part, so the fill reaches infinitely far.
+
+Only what's on screen is drawn. The paint view (`Sources/SWTileCache.m`) cuts the bitmap and the in-progress stroke buffer into 256-pixel tiles, draws only the tiles in view (skipping empty parts of the stroke buffer), and re-renders a tile only when a tool changes pixels inside it. Panning, zooming and hovering redraw from those tiles without touching the bitmap.
+
+The glass chrome is `Sources/SWCanvasChrome.m` on top of `Sources/SWGlassView.m`, which uses `NSGlassEffectView` where it exists and `NSVisualEffectView` otherwise. The toolbox's open/close is a spring animation stepped at 120 Hz: the width leads with a little overshoot and the height follows, so the pill stretches into the bar like a droplet. Paintbrush's original floating palette is still loaded but never shown; it remains the source of truth for the current tool and colours, and the glass toolbar mirrors it.
 
 ## Credits and license
 

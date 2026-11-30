@@ -27,6 +27,8 @@
 #import "SWLayer.h"
 #import "SWImageDataSource.h"
 #import "SWToolboxController.h"
+#import "SWCanvasChrome.h"
+#import "SWGlassView.h"
 
 @interface SWSelfTest : NSObject
 {
@@ -226,6 +228,39 @@ static SWSelfTest *gSelfTest;
 	return count;
 }
 
+// What's actually on screen: render the paint view (tiles, canvas colour and
+// all) and count the dark pixels in a rect of it
+- (NSUInteger)renderedDarkPixelsInViewRect:(NSRect)r
+{
+	SWPaintView *v = [self view];
+	NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:[v bounds]];
+	[v cacheDisplayInRect:[v bounds] toBitmapImageRep:rep];
+	CGFloat scale = [rep pixelsWide] / NSWidth([v bounds]);
+	NSUInteger count = 0;
+	for (NSInteger y = (NSInteger)NSMinY(r); y < NSMaxY(r); y++)
+		for (NSInteger x = (NSInteger)NSMinX(r); x < NSMaxX(r); x++)
+		{
+			NSColor *c = [[rep colorAtX:(NSInteger)(x * scale) y:(NSInteger)(y * scale)]
+						  colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+			if (c && [c redComponent] < 0.5 && [c greenComponent] < 0.5 && [c blueComponent] < 0.5)
+				count++;
+		}
+	return count;
+}
+
+- (BOOL)color:(NSColor *)a is:(NSColor *)b
+{
+	a = [a colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	b = [b colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	return a && b && fabs([a redComponent] - [b redComponent]) < 0.02 && fabs([a greenComponent] - [b greenComponent]) < 0.02
+		&& fabs([a blueComponent] - [b blueComponent]) < 0.02;
+}
+
+- (SWCanvasChrome *)chrome
+{
+	return [[self doc] valueForKey:@"chrome"];
+}
+
 #pragma mark The script
 
 - (void)then:(NSTimeInterval)delay do:(void (^)(void))block
@@ -283,10 +318,61 @@ static SWSelfTest *gSelfTest;
 				 [NSValue valueWithPoint:NSMakePoint(860, 185)], [NSValue valueWithPoint:NSMakePoint(860, 320)],
 				 [NSValue valueWithPoint:NSMakePoint(720, 320)], nil] flags:0];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(370, 160, 270, 190)] > 400 what:@"the brush draws the box"];
+		[t check:[t renderedDarkPixelsInViewRect:NSMakeRect(370, 160, 270, 190)] > 400 what:@"the tiles show the ink on screen"];
+		[t check:[t renderedDarkPixelsInViewRect:NSMakeRect(40, 500, 200, 150)] == 0 what:@"empty canvas renders as canvas colour"];
 	}];
 	[self then:0.3 do:^{
 		[t check:[[t doc] isDocumentEdited] what:@"drawing marks the document as edited"];
 		[t snap:@"drawn"];
+	}];
+
+	// The toolbox: a bead at the top edge that morphs open into the toolbar
+	[self then:0.1 do:^{
+		[t check:![[t chrome] expanded] && NSWidth([[[t chrome] toolbar] frame]) < 120 what:@"the toolbox starts folded into a small pill"];
+		[[t chrome] setPinned:YES];
+	}];
+	[self then:0.25 do:^{
+		CGFloat w = NSWidth([[[t chrome] toolbar] frame]);
+		[t check:w > 200 what:@"pinning morphs the toolbox open"];
+	}];
+	[self then:0.8 do:^{
+		NSRect bar = [[[t chrome] toolbar] frame], content = [[[t window] contentView] bounds];
+		printf("  toolbar %.0f x %.0f in a %.0f-wide window (min %.0f)\n", NSWidth(bar), NSHeight(bar),
+			   NSWidth(content), [[t window] contentMinSize].width);
+		[t check:[[t chrome] expanded] && NSHeight(bar) > 40 what:@"...into the full toolbar"];
+		[t check:NSContainsRect(content, bar) && fabs(NSMidX(bar) - NSMidX(content)) <= 1 what:@"...centred at the top"];
+		[t snap:@"toolbar-open"];
+		// The widest it gets: a shape tool adds its fill-style button
+		[tc selectToolNamed:@"Rectangle"];
+	}];
+	[self then:0.8 do:^{
+		NSRect bar = [[[t chrome] toolbar] frame];
+		printf("  toolbar with a shape tool: %.0f wide\n", NSWidth(bar));
+		[t check:NSWidth(bar) + 84 + 12 <= [[t window] contentMinSize].width what:@"...even with a shape tool's options, clear of the traffic lights"];
+		// Squeeze the window to its narrowest: the toolbar slides clear of the traffic lights
+		NSRect oldFrame = [[t window] frame];
+		NSRect narrow = oldFrame;
+		narrow.size.width = [[t window] frameRectForContentRect:NSMakeRect(0, 0, [[t window] contentMinSize].width, 100)].size.width;
+		[[t window] setFrame:narrow display:YES];
+		NSRect squeezed = [[[t chrome] toolbar] frame];
+		[t check:NSMinX(squeezed) >= 84 && NSMaxX(squeezed) <= NSWidth([[[t window] contentView] bounds])
+			what:@"in the narrowest window the toolbar clears the traffic lights"];
+		[[t window] setFrame:oldFrame display:YES];
+		[t check:fabs(NSMidX([[[t chrome] toolbar] frame]) - NSMidX([[[t window] contentView] bounds])) <= 1
+			what:@"...and re-centres when the window widens"];
+		NSUInteger style = [tc fillStyle];
+		NSButton *styleButton = [[t chrome] valueForKey:@"fillControl"];
+		[styleButton performClick:nil];
+		[t check:[tc fillStyle] == (style + 1) % 3 what:@"the shape-style button cycles the fill style"];
+		[tc setFillStyle:(SWFillStyle)style];
+		[t snap:@"toolbar-shape-tool"];
+		[tc selectToolNamed:@"Brush"];
+		[[t chrome] setPinned:NO];
+		[[t chrome] pointerMovedTo:NSMakePoint(40, 40)];
+	}];
+	[self then:1.2 do:^{
+		[t check:![[t chrome] expanded] && NSWidth([[[t chrome] toolbar] frame]) < 120 what:@"unpinned and left alone, it folds away again"];
+		[t snap:@"toolbar-folded"];
 	}];
 
 	[self then:0.2 do:^{
@@ -328,8 +414,20 @@ static SWSelfTest *gSelfTest;
 		[tc selectToolNamed:@"Fill"];
 		[t click:NSMakePoint(225, 210) flags:0];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(205, 190, 40, 40)] == 1600 what:@"the paint bucket fills inside a closed ellipse"];
+	}];
+	// Pouring into the open, endless canvas colours the whole canvas
+	[self then:0.2 do:^{
 		[t click:NSMakePoint(900, 600) flags:0];
-		[t check:[t darkPixelsInViewRect:NSMakeRect(880, 580, 40, 40)] == 0 what:@"the paint bucket won't flood the infinite outside"];
+		NSColor *cc = [[[[t view] canvasLayer] dataSource] canvasColor];
+		[t check:[t color:cc is:[tc foregroundColor]] what:@"the paint bucket on open canvas colours the infinite canvas"];
+		[t check:[t renderedDarkPixelsInViewRect:NSMakeRect(860, 40, 120, 120)] == 120 * 120 what:@"...and it shows everywhere, beyond the drawing"];
+	}];
+	[self then:0.3 do:^{ [t snap:@"infinite-fill"]; }];
+	[self then:0.2 do:^{
+		[[[t doc] undoManager] undo];
+		NSColor *cc = [[[[t view] canvasLayer] dataSource] canvasColor];
+		[t check:[t color:cc is:[NSColor whiteColor]] what:@"undo gives the canvas its colour back"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(205, 190, 40, 40)] == 1600 what:@"...and leaves the ellipse's fill alone"];
 		
 		[tc selectToolNamed:@"Brush"];
 		[t drag:[t handBoxFrom:NSMakePoint(520, 200) to:NSMakePoint(760, 420)] flags:0];
@@ -394,7 +492,12 @@ static SWSelfTest *gSelfTest;
 	}];
 	[self then:1.0 do:^{
 		[t check:[[[t view] canvasLayer] parent] == nil what:@"back on the top-level canvas"];
-		[t check:[box1 thumbnail] != NULL what:@"the box shows a preview of what's inside"];
+		[t check:[[box1 child] parent] != nil && [[[box1 child] dataSource] contentBounds].size.width > 0
+			what:@"Box 1 keeps what was drawn inside it"];
+		// On screen, the box holds only its own ink and a faint tint: nothing from inside
+		NSRect boxRect = NSMakeRect(370, 160, 270, 190);
+		NSUInteger ink = [t darkPixelsInViewRect:boxRect], shown = [t renderedDarkPixelsInViewRect:boxRect];
+		[t check:ink > 400 && shown <= ink * 1.05 + 20 what:@"the box doesn't show a preview of its insides"];
 	}];
 	[self then:0.2 do:^{ [t snap:@"back-on-top"]; }];
 

@@ -63,12 +63,13 @@ typedef struct {
 - (void)removePortal:(SWPortal *)p;
 - (NSString *)nextPortalName;
 
-// Rendering: draw this canvas (bitmap, then its portals' previews) into a
-// context whose CTM maps world coordinates with y pointing down.
+// Rendering: draw this canvas (its colour, its bitmap, then its boxes' tint)
+// into a context whose CTM maps world coordinates with y pointing down.
 - (void)drawInContext:(CGContextRef)ctx
 		   worldRect:(NSRect)worldRect
 	   includeBuffer:(BOOL)includeBuffer
 		highlighting:(SWPortal *)highlighted;
+- (void)drawPortalsInContext:(CGContextRef)ctx worldRect:(NSRect)worldRect highlighting:(SWPortal *)highlighted;
 
 // Persistence
 - (NSDictionary *)archive;
@@ -86,7 +87,6 @@ typedef struct {
 	SWLayer *child;
 	NSString *name;
 	CGImageRef maskImage;
-	CGImageRef thumbnail;
 }
 
 // Build a portal from the closed region around an image point. Returns nil and
@@ -108,10 +108,6 @@ typedef struct {
 - (NSPoint)parentPointFromChildPoint:(NSPoint)p;
 - (NSRect)parentRectFromChildRect:(NSRect)r;
 - (CGAffineTransform)childToParentTransform;
-
-// Cached render of the child, shown inside the box on the parent canvas
-- (CGImageRef)thumbnail;
-- (void)invalidateThumbnail;
 
 - (NSDictionary *)archive;
 + (SWPortal *)portalWithArchive:(NSDictionary *)dict;
