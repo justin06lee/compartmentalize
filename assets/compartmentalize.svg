@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" role="img" aria-labelledby="t">
+<title id="t">compartmentalize</title>
+<!-- README banner: hand-drawn boxes, each one a canvas inside the last, receding toward a spinning top -->
+<rect x="8" y="8" width="384" height="384" rx="10" fill="#fbf9f4"/>
+<path d="M48.6 53.2 C149.5 48.6 250.3 52.2 351.2 52.6 C355.0 153.4 354.5 254.2 350.3 354.9 C249.0 356.0 147.7 352.5 46.5 356.1 C43.6 255.1 45.2 154.1 48.6 53.2 L66.6 54.2" fill="#8b7bf0" fill-opacity="0.10" stroke="#1b1726" stroke-width="4.20" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M95.7 116.6 C160.0 108.4 224.6 105.2 289.3 101.9 C291.7 167.7 302.2 232.8 304.5 298.5 C239.2 302.0 173.8 305.7 108.6 311.1 C103.2 246.3 100.4 181.4 95.7 116.6 L107.3 112.4" fill="#8b7bf0" fill-opacity="0.21" stroke="#1b1726" stroke-width="3.65" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M129.9 140.9 C174.8 142.2 219.6 140.6 264.5 138.2 C266.9 182.1 265.0 226.0 266.1 269.9 C222.9 270.4 179.5 268.5 136.3 272.0 C135.9 228.2 130.5 184.7 129.9 140.9 L137.9 143.6" fill="#8b7bf0" fill-opacity="0.32" stroke="#1b1726" stroke-width="3.10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M150.0 168.2 C179.6 164.6 209.5 162.4 238.8 156.0 C242.9 184.3 243.4 213.0 247.6 241.2 C219.5 245.3 191.4 250.1 163.4 255.3 C158.6 226.3 156.6 196.9 150.0 168.2 L155.4 169.9" fill="#8b7bf0" fill-opacity="0.43" stroke="#1b1726" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M169.8 180.0 C188.1 178.4 206.5 178.8 224.8 176.9 C229.4 195.9 229.1 215.5 230.9 234.8 C212.2 236.7 193.4 237.0 174.7 235.1 C170.7 216.9 172.8 198.3 169.8 180.0 L173.1 178.2" fill="#8b7bf0" fill-opacity="0.54" stroke="#1b1726" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M177.7 190.0 C191.0 189.2 203.6 184.4 216.8 183.0 C218.7 195.9 220.4 208.9 221.2 222.0 C209.1 222.5 197.2 224.3 185.7 228.3 C181.6 215.8 179.0 203.0 177.7 190.0 L179.8 188.7" fill="#8b7bf0" fill-opacity="0.65" stroke="#1b1726" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(200 208) rotate(-12)">
+<path d="M0 -13 L0 -7" stroke="#1b1726" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M-9 -6 C-9 -9 9 -9 9 -6 C9 -1 3 5 0 11 C-3 5 -9 -1 -9 -6 Z" fill="#1b1726"/>
+<path d="M-6 -5.5 C-3 -7 3 -7 6 -5.5" stroke="#fbf9f4" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+</g>
+<path d="M183 220 q-4 -8 1 -15 M218 200 q4 8 -1 15" stroke="#1b1726" stroke-width="1.3" fill="none" stroke-linecap="round" opacity="0.55"/>
+</svg>

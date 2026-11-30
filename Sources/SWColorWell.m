@@ -51,8 +51,11 @@
 
 
 // Instead of doing the regular drawing, we're kicking it up a notch!  Bam!
-- (void)drawRect:(NSRect)rect
+- (void)drawRect:(NSRect)dirtyRect
 {
+	// Draw from our bounds, not the dirty rect: since macOS 14 views don't
+	// clip, and the dirty rect can be the whole window
+	NSRect rect = [self bounds];
 	if (isHovered) 
 		rect = NSInsetRect(rect, 3.0, 3.0);
 	else

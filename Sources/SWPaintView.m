@@ -1,189 +1,436 @@
 /**
  * Paintbrush
  * Copyright (C) 2007-2019  Michael Schreiber
- * 
+ * Compartmentalize changes Copyright (C) 2026  the Compartmentalize authors
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
- * 
+ *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- * 
+ *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
 
 #import "SWPaintView.h"
-#import "SWCenteringClipView.h"
-#import "SWScalingScrollView.h"
 #import "SWToolList.h"
 #import "SWToolbox.h"
 #import "SWToolboxController.h"
 #import "SWAppController.h"
 #import "SWDocument.h"
 #import "SWImageDataSource.h"
+#import <QuartzCore/QuartzCore.h>
+
+// The bitmap only grows this far around a click, so zoomed-out clicks don't
+// allocate gigabytes of empty canvas
+#define kSWMaxGrowthRadius 2048.0
+#define kSWTransitionDuration 0.62
+
+static CGFloat SWClamp(CGFloat v, CGFloat lo, CGFloat hi) { return MAX(lo, MIN(hi, v)); }
+
+static CGFloat SWSmoothstep(CGFloat a, CGFloat b, CGFloat x)
+{
+	CGFloat t = SWClamp((x - a) / (b - a), 0, 1);
+	return t * t * (3 - 2 * t);
+}
+
+static CGFloat SWEaseInOut(CGFloat t)
+{
+	return t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2;
+}
+
+
+@interface SWPaintView (Private)
+- (NSPoint)worldPointFromViewPoint:(NSPoint)p;
+- (NSPoint)viewPointFromWorldPoint:(NSPoint)p;
+- (NSRect)viewRectFromWorldRect:(NSRect)r;
+- (NSRect)worldRectFromViewRect:(NSRect)r;
+- (NSPoint)imagePointFromEvent:(NSEvent *)event;
+- (void)applyViewState:(SWViewState)state toContext:(CGContextRef)ctx;
+- (void)invalidateImageRect:(NSRect)imageRect;
+- (void)updateHoverAtViewPoint:(NSPoint)p;
+- (NSCursor *)currentCursor;
+- (BOOL)wantsPortalHover;
+- (void)drawTransitionInContext:(CGContextRef)ctx;
+- (void)drawOverlaysInContext:(CGContextRef)ctx;
+- (CGImageRef)createSnapshotOfLayer:(SWLayer *)l state:(SWViewState)state;
+@end
+
 
 @implementation SWPaintView
 
-- (void)preparePaintViewWithDataSource:(SWImageDataSource *)ds
-							   toolbox:(SWToolbox *)tb
+- (id)initWithFrame:(NSRect)frame
 {
-	NSAssert(!dataSource, @"No data source when preparing PaintView!");
-	NSAssert(!toolbox, @"No toolbox when preparing PainView!");
-	dataSource = [ds retain]; // Hold on to it!
-	toolbox = [tb retain]; // This one too!
+	self = [super initWithFrame:frame];
+	if (self)
+	{
+		view.center = NSZeroPoint;
+		view.scale = 1.0;
+	}
+	return self;
+}
+
+
+- (void)awakeFromNib
+{
+	if (view.scale <= 0)
+		view.scale = 1.0;
 	
-	// First things first: make sure we are the right size!
-	NSRect frameRect = NSMakeRect(0.0, 0.0, [ds size].width, [ds size].height);
-	[self setFrame:frameRect];
-	
-	toolboxController = [SWToolboxController sharedToolboxPanelController];
-	isPayingAttention = YES;
-		
-	// Tracking area
-	[self addTrackingArea:[[[NSTrackingArea alloc] initWithRect:[self frame]
-														options: NSTrackingMouseMoved | NSTrackingCursorUpdate
-							| NSTrackingEnabledDuringMouseDrag | NSTrackingActiveWhenFirstResponder
-														  owner:self
-													   userInfo:nil] autorelease]];
-	[[self window] setAcceptsMouseMovedEvents:YES];
-		
-	// Grid related
-	showsGrid = NO;
-	gridSpacing = 1;
-	gridColor = [NSColor gridColor];
-	
-	// Ensure the correct cursor is displayed when opening a new document
+	// Since macOS 14 views may draw outside their bounds; the canvas mustn't
+	[self setClipsToBounds:YES];
+}
+
+
+- (void)setCanvasLayer:(SWLayer *)aLayer toolbox:(SWToolbox *)tb
+{
+	if (tb && tb != toolbox)
+	{
+		[toolbox release];
+		toolbox = [tb retain];
+	}
+
+	[aLayer retain];
+	[layer release];
+	layer = aLayer;
+
+	[dataSource release];
+	dataSource = [[layer dataSource] retain];
+
+	hoveredPortal = nil;
+
+	if (!toolboxController)
+	{
+		toolboxController = [SWToolboxController sharedToolboxPanelController];
+		isPayingAttention = YES;
+
+		[self addTrackingArea:[[[NSTrackingArea alloc] initWithRect:NSZeroRect
+															options:NSTrackingMouseMoved | NSTrackingCursorUpdate
+							   | NSTrackingEnabledDuringMouseDrag | NSTrackingActiveInKeyWindow
+							   | NSTrackingInVisibleRect
+															  owner:self
+														   userInfo:nil] autorelease]];
+		[[self window] setAcceptsMouseMovedEvents:YES];
+
+		// Grid related
+		showsGrid = NO;
+		gridSpacing = 1;
+		gridColor = [[NSColor gridColor] retain];
+
+		// Set up drag stuff
+		[[self window] registerForDraggedTypes:[NSArray arrayWithObjects:NSTIFFPboardType, nil]];
+	}
+
 	[self cursorUpdate:nil];
-	
-	// Set up drag stuff
-	[[self window] registerForDraggedTypes:[NSArray arrayWithObjects:
-											NSTIFFPboardType, nil]];
-	
-	[self setNeedsDisplay:YES];	
+	[self setNeedsDisplay:YES];
+}
+
+
+- (SWLayer *)canvasLayer
+{
+	return layer;
 }
 
 
 - (void)dealloc
 {
+	[transitionTimer invalidate];
+	[toastTimer invalidate];
+	[toastText release];
+	if (transitionParentImage) CGImageRelease(transitionParentImage);
+	if (transitionChildImage) CGImageRelease(transitionChildImage);
+	[transitionCompletion release];
+	[transitionPortal release];
+	[layer release];
 	[dataSource release];
 	[toolbox release];
-
-	[undoData release];
+	[gridColor release];
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
-	[frontColor release];
-	[backColor release];
-	[[self undoManager] removeAllActions]; 
-	// Note: do NOT release the current tool, as it is just a pointer to the
-	// object inherited from ToolboxController
-	
 	[super dealloc];
 }
 
 
-- (NSRect)calculateWindowBounds:(NSRect)frameRect
+#pragma mark Coordinates
+
+- (NSPoint)worldPointFromViewPoint:(NSPoint)p
 {
-	// Set the window's maximum size to the size of the screen
-	// Does not seem to work all the time
-	NSRect screenRect = [[NSScreen mainScreen] frame];
-	
-	// Center the shrunken/enlarged window with respect to its initial location
-	NSRect tempRect = [[super window] frameRectForContentRect:frameRect];
-	NSPoint newOrigin = [[super window] frame].origin;
-	
-	tempRect.size.width += [NSScroller scrollerWidth];
-	tempRect.size.height += [NSScroller scrollerWidth];
-	
-	newOrigin.y += floor(0.5 * ([[super window] frame].size.height - tempRect.size.height));
-	newOrigin.x += floor(0.5 * ([[super window] frame].size.width - tempRect.size.width));
-	tempRect.origin = newOrigin;
-	
-	// Ensures that the document is never wider than the screen
-	tempRect.size.width = MIN(screenRect.size.width, tempRect.size.width);
-	
-	// Assert some minimum and maximum values!
-	tempRect.size.width = MAX([[super window] minSize].width, tempRect.size.width);
-	tempRect.size.height = MAX([[super window] minSize].height, tempRect.size.height);
-	
-	tempRect.origin.x = MAX(tempRect.origin.x, 0);
-	
-	return tempRect;
+	NSRect b = [self bounds];
+	return NSMakePoint(view.center.x + (p.x - NSMidX(b)) / view.scale,
+					   view.center.y + (p.y - NSMidY(b)) / view.scale);
 }
 
+
+- (NSPoint)viewPointFromWorldPoint:(NSPoint)p
+{
+	NSRect b = [self bounds];
+	return NSMakePoint((p.x - view.center.x) * view.scale + NSMidX(b),
+					   (p.y - view.center.y) * view.scale + NSMidY(b));
+}
+
+
+- (NSRect)viewRectFromWorldRect:(NSRect)r
+{
+	NSPoint a = [self viewPointFromWorldPoint:r.origin];
+	return NSMakeRect(a.x, a.y, r.size.width * view.scale, r.size.height * view.scale);
+}
+
+
+- (NSRect)worldRectFromViewRect:(NSRect)r
+{
+	NSPoint a = [self worldPointFromViewPoint:r.origin];
+	return NSMakeRect(a.x, a.y, r.size.width / view.scale, r.size.height / view.scale);
+}
+
+
+- (NSPoint)worldPointFromImagePoint:(NSPoint)p
+{
+	NSPoint o = [dataSource origin];
+	return NSMakePoint(p.x + o.x, p.y + o.y);
+}
+
+
+- (NSPoint)imagePointFromEvent:(NSEvent *)event
+{
+	NSPoint viewPoint = [self convertPoint:[event locationInWindow] fromView:nil];
+	NSPoint world = [self worldPointFromViewPoint:viewPoint];
+	NSPoint o = [dataSource origin];
+	return NSMakePoint(floor(world.x - o.x), floor(world.y - o.y));
+}
+
+
+- (void)applyViewState:(SWViewState)state toContext:(CGContextRef)ctx
+{
+	NSRect b = [self bounds];
+	CGContextTranslateCTM(ctx, NSMidX(b), NSMidY(b));
+	CGContextScaleCTM(ctx, state.scale, state.scale);
+	CGContextTranslateCTM(ctx, -state.center.x, -state.center.y);
+}
+
+
+- (NSRect)visibleWorldRectForState:(SWViewState)state
+{
+	NSSize s = [self bounds].size;
+	return NSMakeRect(state.center.x - s.width / (2 * state.scale),
+					  state.center.y - s.height / (2 * state.scale),
+					  s.width / state.scale, s.height / state.scale);
+}
+
+
+- (NSRect)visibleWorldRect
+{
+	return [self visibleWorldRectForState:view];
+}
+
+
+- (NSRect)visibleImageRect
+{
+	NSRect r = [self visibleWorldRect];
+	NSPoint o = [dataSource origin];
+	r.origin.x -= o.x;
+	r.origin.y -= o.y;
+	return r;
+}
+
+
+#pragma mark View state
+
+- (SWViewState)viewState
+{
+	return view;
+}
+
+
+- (void)setViewState:(SWViewState)state
+{
+	if (state.scale <= 0)
+		state.scale = 1.0;
+	state.scale = SWClamp(state.scale, kSWMinScale, kSWMaxScale);
+	view = state;
+	[document viewStateDidChange];
+	[self setNeedsDisplay:YES];
+}
+
+
+- (SWViewState)viewStateFittingWorldRect:(NSRect)rect
+{
+	NSSize s = [self bounds].size;
+	SWViewState state;
+	state.center = NSMakePoint(NSMidX(rect), NSMidY(rect));
+	state.scale = MIN(s.width / NSWidth(rect), s.height / NSHeight(rect));
+	if (!isfinite(state.scale) || state.scale <= 0)
+		state.scale = 1.0;
+	state.scale = SWClamp(state.scale, kSWMinScale, kSWMaxScale);
+	return state;
+}
+
+
+- (CGFloat)scaleFactor
+{
+	return view.scale;
+}
+
+
+- (void)setScaleFactor:(CGFloat)scale
+{
+	SWViewState state = view;
+	state.scale = scale;
+	[self setViewState:state];
+}
+
+
+- (void)zoomBy:(CGFloat)factor aroundWorldPoint:(NSPoint)p
+{
+	// Keep p under the same spot on screen
+	CGFloat newScale = SWClamp(view.scale * factor, kSWMinScale, kSWMaxScale);
+	CGFloat ratio = view.scale / newScale;
+	SWViewState state;
+	state.scale = newScale;
+	state.center = NSMakePoint(p.x + (view.center.x - p.x) * ratio,
+							   p.y + (view.center.y - p.y) * ratio);
+	[self setViewState:state];
+}
+
+
+- (BOOL)isTransitioning
+{
+	return transitionTimer != nil;
+}
+
+
+#pragma mark Drawing
 
 - (void)drawRect:(NSRect)rect
 {
-	if (rect.size.width != 0 && rect.size.height != 0)
-	{
-		[NSGraphicsContext saveGraphicsState];
+	CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
 
-		// If you don't do this, the image looks blurry when zoomed in
-		[[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
-		CGContextRef cgContext = [[NSGraphicsContext currentContext] graphicsPort];
-		NSBitmapImageRep *mainImage = [dataSource mainImage];
-		NSBitmapImageRep *bufferImage = [dataSource bufferImage];
-		
-		//CGContextBeginTransparencyLayer(cgContext, NULL);
-		
-		// Draw the NSBitmapImageRep to the view
-		if (mainImage) 
-			CGContextDrawImage(cgContext, NSRectToCGRect([self bounds]), [mainImage CGImage]);
-		
-		// If there's an overlay image being used at the moment, draw it
-		if (bufferImage) 
-		{
-			NSRect rect = (NSRect){ NSZeroPoint, [bufferImage size] };
-			CGContextDrawImage(cgContext, NSRectToCGRect(rect), [bufferImage CGImage]);
-		}
-		
-		//CGContextEndTransparencyLayer(cgContext);
-		
-		// If the grid is turned on, draw that too (but only after everything else!
-		if (showsGrid && [(SWScalingScrollView *)[[self superview] superview] scaleFactor] > 2.0) 
-		{
-			[gridColor set];
-			[[NSGraphicsContext currentContext] setShouldAntialias:NO];
-			[[self gridInRect:[self frame]] stroke];
-		}
-		
-		[NSGraphicsContext restoreGraphicsState];
+	if (transitionTimer)
+	{
+		[self drawTransitionInContext:ctx];
+		return;
 	}
+
+	CGContextSaveGState(ctx);
+	[self applyViewState:view toContext:ctx];
+
+	// Crisp pixels when zoomed in, smooth when zoomed out
+	CGContextSetInterpolationQuality(ctx, view.scale >= 1.0 ? kCGInterpolationNone : kCGInterpolationMedium);
+
+	NSRect worldRect = NSInsetRect([self worldRectFromViewRect:rect], -2, -2);
+	[layer drawInContext:ctx worldRect:worldRect includeBuffer:YES highlighting:hoveredPortal];
+
+	// The grid lines sit on pixel boundaries
+	if (showsGrid && view.scale > 2.0)
+	{
+		CGFloat spacing = MAX(1, gridSpacing);
+		NSBezierPath *gridPath = [NSBezierPath bezierPath];
+		for (CGFloat x = floor(NSMinX(worldRect) / spacing) * spacing; x <= NSMaxX(worldRect); x += spacing)
+		{
+			[gridPath moveToPoint:NSMakePoint(x, NSMinY(worldRect))];
+			[gridPath lineToPoint:NSMakePoint(x, NSMaxY(worldRect))];
+		}
+		for (CGFloat y = floor(NSMinY(worldRect) / spacing) * spacing; y <= NSMaxY(worldRect); y += spacing)
+		{
+			[gridPath moveToPoint:NSMakePoint(NSMinX(worldRect), y)];
+			[gridPath lineToPoint:NSMakePoint(NSMaxX(worldRect), y)];
+		}
+		[gridPath setLineWidth:1.0 / view.scale];
+		[gridColor set];
+		[[NSGraphicsContext currentContext] setShouldAntialias:NO];
+		[gridPath stroke];
+	}
+
+	CGContextRestoreGState(ctx);
+
+	[self drawOverlaysInContext:ctx];
 }
 
 
-+ (NSMenu *)defaultMenu 
+// The pill at the bottom: a hint while hovering a box, or a transient message
+- (void)drawOverlaysInContext:(CGContextRef)ctx
 {
-	//NSMenu *theMenu = [super initWithWindowNibName:@"Preferences"];
+	NSString *text = toastText;
+	if (!text && hoveredPortal)
+	{
+		NSString *verb = commandDown && ![[toolbox currentTool] isKindOfClass:[SWDreamTool class]]
+			? NSLocalizedString(@"⌘-click to dive into %@", nil)
+			: NSLocalizedString(@"Click to dive into %@  ·  ⌥-click to remove it", nil);
+		text = [NSString stringWithFormat:verb, [hoveredPortal name]];
+	}
+	if (!text)
+		return;
+
+	NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+						   [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSFontAttributeName,
+						   [NSColor whiteColor], NSForegroundColorAttributeName, nil];
+	NSSize size = [text sizeWithAttributes:attrs];
+	NSRect b = [self bounds];
+	NSRect pill = NSMakeRect(round(NSMidX(b) - size.width / 2 - 12), NSMaxY(b) - size.height - 26,
+							 ceil(size.width + 24), ceil(size.height + 10));
+
+	[NSGraphicsContext saveGraphicsState];
+	[[NSColor colorWithCalibratedWhite:0.1 alpha:0.78] setFill];
+	[[NSBezierPath bezierPathWithRoundedRect:pill xRadius:NSHeight(pill) / 2 yRadius:NSHeight(pill) / 2] fill];
+	[text drawAtPoint:NSMakePoint(NSMinX(pill) + 12, NSMinY(pill) + 5) withAttributes:attrs];
+	[NSGraphicsContext restoreGraphicsState];
+}
+
+
+- (void)showToast:(NSString *)text
+{
+	[toastText release];
+	toastText = [text copy];
+	[toastTimer invalidate];
+	toastTimer = [NSTimer scheduledTimerWithTimeInterval:2.6
+												  target:self
+												selector:@selector(hideToast:)
+												userInfo:nil
+												 repeats:NO];
+	[self setNeedsDisplay:YES];
+}
+
+
+- (void)hideToast:(NSTimer *)timer
+{
+	toastTimer = nil;
+	[toastText release];
+	toastText = nil;
+	[self setNeedsDisplay:YES];
+}
+
+
++ (NSMenu *)defaultMenu
+{
     NSMenu *theMenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Cut", @"Cut the selection") 
-						  action:@selector(cut:) 
-				   keyEquivalent:@"" 
+    [theMenu insertItemWithTitle:NSLocalizedString(@"Cut", @"Cut the selection")
+						  action:@selector(cut:)
+				   keyEquivalent:@""
 						 atIndex:0];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Copy", @"Copy the selection") 
-						  action:@selector(copy:) 
-				   keyEquivalent:@"" 
+    [theMenu insertItemWithTitle:NSLocalizedString(@"Copy", @"Copy the selection")
+						  action:@selector(copy:)
+				   keyEquivalent:@""
 						 atIndex:1];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Paste", @"Paste the contents of the clipboard") 
-						  action:@selector(paste:) 
-				   keyEquivalent:@"" 
+    [theMenu insertItemWithTitle:NSLocalizedString(@"Paste", @"Paste the contents of the clipboard")
+						  action:@selector(paste:)
+				   keyEquivalent:@""
 						 atIndex:2];
-	[theMenu insertItem:[NSMenuItem separatorItem] 
+	[theMenu insertItem:[NSMenuItem separatorItem]
 				atIndex:3];
     [theMenu insertItemWithTitle:NSLocalizedString(@"Zoom In", @"Increase the zoom level")
-						  action:@selector(zoomIn:) 
-				   keyEquivalent:@"" 
+						  action:@selector(zoomIn:)
+				   keyEquivalent:@""
 						 atIndex:4];
     [theMenu insertItemWithTitle:NSLocalizedString(@"Zoom Out", @"Decrese the zoom level")
 						  action:@selector(zoomOut:)
-				   keyEquivalent:@"" 
+				   keyEquivalent:@""
 						 atIndex:5];
     [theMenu insertItemWithTitle:NSLocalizedString(@"Actual Size", @"Restore the zoom level to 100%")
-						  action:@selector(actualSize:) 
-				   keyEquivalent:@"" 
+						  action:@selector(actualSize:)
+				   keyEquivalent:@""
 						 atIndex:6];
     return theMenu;
 }
@@ -191,174 +438,343 @@
 
 #pragma mark Mouse/keyboard events: the cornerstone of the drawing process
 
-////////////////////////////////////////////////////////////////////////////////
-//////////		Mouse/keyboard events: the cornerstone of the drawing process
-////////////////////////////////////////////////////////////////////////////////
+
+// The infinite canvas: before a tool touches the bitmap, make sure the bitmap
+// reaches everywhere on screen near the click
+- (void)prepareCanvasAroundWorldPoint:(NSPoint)p
+{
+	NSRect near = NSMakeRect(p.x - kSWMaxGrowthRadius, p.y - kSWMaxGrowthRadius,
+							 2 * kSWMaxGrowthRadius, 2 * kSWMaxGrowthRadius);
+	NSRect need = NSIntersectionRect(NSInsetRect([self visibleWorldRect], -64, -64), near);
+	if (NSContainsRect([dataSource worldFrame], NSIntegralRect(need)))
+		return;
+
+	// Floating selections and the like are in image coordinates, which are
+	// about to move: settle them first
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[SWImageTools clearImage:[dataSource bufferImage]];
+	[dataSource ensureCoversWorldRect:need];
+}
+
+
+- (void)invalidateImageRect:(NSRect)imageRect
+{
+	if (imageRect.origin.x > 1e12 || imageRect.origin.y > 1e12 || NSIsEmptyRect(imageRect))
+	{
+		[self setNeedsDisplay:YES];
+		return;
+	}
+	NSPoint o = [dataSource origin];
+	imageRect.origin.x += o.x;
+	imageRect.origin.y += o.y;
+	[self setNeedsDisplayInRect:NSInsetRect([self viewRectFromWorldRect:imageRect], -2, -2)];
+}
+
+
+- (void)startPanWithEvent:(NSEvent *)event
+{
+	isPanning = YES;
+	panStartMouse = [self convertPoint:[event locationInWindow] fromView:nil];
+	panStartCenter = view.center;
+	[[NSCursor closedHandCursor] set];
+}
+
+
+- (void)continuePanWithEvent:(NSEvent *)event
+{
+	NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+	SWViewState state = view;
+	state.center = NSMakePoint(panStartCenter.x - (p.x - panStartMouse.x) / view.scale,
+							   panStartCenter.y - (p.y - panStartMouse.y) / view.scale);
+	[self setViewState:state];
+}
+
+
+- (void)endPan
+{
+	isPanning = NO;
+	[self cursorUpdate:nil];
+}
 
 
 - (void)mouseDown:(NSEvent *)event
 {
+	if (transitionTimer)
+		return;
+
+	if (spaceDown)
+	{
+		[self startPanWithEvent:event];
+		return;
+	}
+
+	NSPoint viewPoint = [self convertPoint:[event locationInWindow] fromView:nil];
+	NSPoint world = [self worldPointFromViewPoint:viewPoint];
+
+	// ⌘-click dives into a box, whatever the tool
+	if (([event modifierFlags] & NSEventModifierFlagCommand) && ![[toolbox currentTool] isKindOfClass:[SWDreamTool class]])
+	{
+		SWPortal *portal = [layer portalAtWorldPoint:world];
+		if (portal)
+		{
+			[document enterPortal:portal];
+			return;
+		}
+	}
+
 	isPayingAttention = YES;
-	NSPoint p = [event locationInWindow];
-	NSPoint downPoint = [self convertPoint:p fromView:nil];
-	
-	// Necessary for when the view is zoomed above 100%
-	currentPoint.x = floor(downPoint.x);
-	currentPoint.y = floor(downPoint.y);
+	[self prepareCanvasAroundWorldPoint:world];
+	currentPoint = [self imagePointFromEvent:event];
 
 	[[toolbox currentTool] setSavedPoint:currentPoint];
-	
+
 	// If it's shifted, do something about it
 	[[toolbox currentTool] setFlags:[event modifierFlags]];
-	[[toolbox currentTool] performDrawAtPoint:currentPoint 
+	[[toolbox currentTool] performDrawAtPoint:currentPoint
 					  withMainImage:[dataSource mainImage]
 						bufferImage:[dataSource bufferImage]
 						 mouseEvent:MOUSE_DOWN];
-	
-	[self setNeedsDisplayInRect:[[toolbox currentTool] invalidRect]];
+
+	[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
 }
+
 
 - (void)mouseDragged:(NSEvent *)event
 {
-	if (isPayingAttention) 
+	if (isPanning)
 	{
-		NSPoint p = [event locationInWindow];
-		NSPoint dragPoint = [self convertPoint:p fromView:nil];
-		
-		// Necessary for when the view is zoomed above 100%
-		currentPoint.x = floor(dragPoint.x);
-		currentPoint.y = floor(dragPoint.y);
-		
+		[self continuePanWithEvent:event];
+		return;
+	}
+
+	if (isPayingAttention && !transitionTimer)
+	{
+		currentPoint = [self imagePointFromEvent:event];
 		[[toolbox currentTool] setFlags:[event modifierFlags]];
-		[[toolbox currentTool] performDrawAtPoint:currentPoint 
+		[[toolbox currentTool] performDrawAtPoint:currentPoint
 									withMainImage:[dataSource mainImage]
 									  bufferImage:[dataSource bufferImage]
 									   mouseEvent:MOUSE_DRAGGED];
-		
-		[self setNeedsDisplayInRect:[[toolbox currentTool] invalidRect]];
+
+		[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
 	}
 }
+
 
 - (void)mouseUp:(NSEvent *)event
 {
-	if (isPayingAttention) 
+	if (isPanning)
 	{
-		NSPoint p = [event locationInWindow];
-		NSPoint upPoint = [self convertPoint:p fromView:nil];
-		
-		// Necessary for when the view is zoomed above 100%
-		currentPoint.x = floor(upPoint.x);
-		currentPoint.y = floor(upPoint.y);
+		[self endPan];
+		return;
+	}
+
+	if (isPayingAttention && !transitionTimer)
+	{
+		currentPoint = [self imagePointFromEvent:event];
 		[[toolbox currentTool] setFlags:[event modifierFlags]];
-		NSBezierPath *path = [[toolbox currentTool] performDrawAtPoint:currentPoint 
-														 withMainImage:[dataSource mainImage]
-														   bufferImage:[dataSource bufferImage]
-															mouseEvent:MOUSE_UP];
-		
-		if (path) {
-			expPath = path;
-		}
-		
-		[self setNeedsDisplayInRect:[[toolbox currentTool] invalidRect]];
+		[[toolbox currentTool] performDrawAtPoint:currentPoint
+									withMainImage:[dataSource mainImage]
+									  bufferImage:[dataSource bufferImage]
+									   mouseEvent:MOUSE_UP];
+
+		[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
+		[self setNeedsDisplay:YES];
 	}
 }
 
+
+// Middle button always pans
+- (void)otherMouseDown:(NSEvent *)event
+{
+	if (!transitionTimer)
+		[self startPanWithEvent:event];
+}
+
+- (void)otherMouseDragged:(NSEvent *)event
+{
+	if (isPanning)
+		[self continuePanWithEvent:event];
+}
+
+- (void)otherMouseUp:(NSEvent *)event
+{
+	if (isPanning)
+		[self endPan];
+}
+
+
+// Two-finger scroll pans; ⌘-scroll (or a mouse wheel with ⌥) zooms
+- (void)scrollWheel:(NSEvent *)event
+{
+	if (transitionTimer)
+		return;
+
+	NSEventModifierFlags flags = [event modifierFlags];
+	BOOL precise = [event hasPreciseScrollingDeltas];
+	CGFloat dx = [event scrollingDeltaX], dy = [event scrollingDeltaY];
+
+	if (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption))
+	{
+		NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+		CGFloat factor = exp(dy * (precise ? 0.01 : 0.1));
+		[self zoomBy:factor aroundWorldPoint:[self worldPointFromViewPoint:p]];
+		return;
+	}
+
+	if (!precise)
+	{
+		dx *= 12;
+		dy *= 12;
+	}
+	SWViewState state = view;
+	state.center.x -= dx / view.scale;
+	state.center.y -= dy / view.scale;
+	[self setViewState:state];
+}
+
+
+- (void)magnifyWithEvent:(NSEvent *)event
+{
+	if (transitionTimer)
+		return;
+	NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+	[self zoomBy:(1.0 + [event magnification]) aroundWorldPoint:[self worldPointFromViewPoint:p]];
+}
+
+
 // We want right-clicks to result in the use of the background color
+- (NSEvent *)leftEventOfType:(NSEventType)type fromRightEvent:(NSEvent *)theEvent
+{
+	NSUInteger flags = [theEvent modifierFlags] |
+		([[toolbox currentTool] shouldShowContextualMenu] ? NSControlKeyMask : NSAlternateKeyMask);
+
+	return [NSEvent mouseEventWithType:type
+							  location:[theEvent locationInWindow]
+						 modifierFlags:flags
+							 timestamp:[theEvent timestamp]
+						  windowNumber:[theEvent windowNumber]
+							   context:nil
+						   eventNumber:[theEvent eventNumber]
+							clickCount:[theEvent clickCount]
+							  pressure:[theEvent pressure]];
+}
+
 - (void)rightMouseDown:(NSEvent *)theEvent
 {
-	NSUInteger flags = [theEvent modifierFlags] | 
-		([[toolbox currentTool] shouldShowContextualMenu] ? NSControlKeyMask : NSAlternateKeyMask);
-	
-	NSEvent *modifiedEvent = [NSEvent mouseEventWithType:NSLeftMouseDown
-												location:[theEvent locationInWindow] 
-										   modifierFlags:flags
-											   timestamp:[theEvent timestamp]
-											windowNumber:[theEvent windowNumber]
-												 context:[theEvent context]
-											 eventNumber:[theEvent eventNumber]
-											  clickCount:[theEvent clickCount]
-												pressure:[theEvent pressure]];
-	[NSApp postEvent:modifiedEvent atStart:YES];
+	[NSApp postEvent:[self leftEventOfType:NSLeftMouseDown fromRightEvent:theEvent] atStart:YES];
 }
 
 - (void)rightMouseDragged:(NSEvent *)theEvent
 {
-	NSUInteger flags = [theEvent modifierFlags] | 
-		([[toolbox currentTool] shouldShowContextualMenu] ? NSControlKeyMask : NSAlternateKeyMask);
-	
-	NSEvent *modifiedEvent = [NSEvent mouseEventWithType:NSLeftMouseDragged
-												location:[theEvent locationInWindow] 
-										   modifierFlags:flags
-											   timestamp:[theEvent timestamp]
-											windowNumber:[theEvent windowNumber]
-												 context:[theEvent context]
-											 eventNumber:[theEvent eventNumber]
-											  clickCount:[theEvent clickCount]
-												pressure:[theEvent pressure]];
-	[NSApp postEvent:modifiedEvent atStart:YES];
+	[NSApp postEvent:[self leftEventOfType:NSLeftMouseDragged fromRightEvent:theEvent] atStart:YES];
 }
 
 - (void)rightMouseUp:(NSEvent *)theEvent
 {
-	NSUInteger flags = [theEvent modifierFlags] | 
-		([[toolbox currentTool] shouldShowContextualMenu] ? NSControlKeyMask : NSAlternateKeyMask);
-	
-	NSEvent *modifiedEvent = [NSEvent mouseEventWithType:NSLeftMouseUp
-												location:[theEvent locationInWindow] 
-										   modifierFlags:flags
-											   timestamp:[theEvent timestamp]
-											windowNumber:[theEvent windowNumber]
-												 context:[theEvent context]
-											 eventNumber:[theEvent eventNumber]
-											  clickCount:[theEvent clickCount]
-												pressure:[theEvent pressure]];
-	[NSApp postEvent:modifiedEvent atStart:YES];
+	[NSApp postEvent:[self leftEventOfType:NSLeftMouseUp fromRightEvent:theEvent] atStart:YES];
 }
 
 
-// Currently only necessary for the text tool, but we'll see where we go with it
 - (void)mouseMoved:(NSEvent *)event
 {
-	NSPoint p = [event locationInWindow];
-	NSPoint motionPoint = [self convertPoint:p fromView:nil];
-	
-	// Necessary for when the view is zoomed above 100%
-	motionPoint.x = floor(motionPoint.x) + 0.5;
-	motionPoint.y = floor(motionPoint.y) + 0.5;	
+	NSPoint viewPoint = [self convertPoint:[event locationInWindow] fromView:nil];
+
+	// The text tool wants to know where the pointer is
+	NSPoint motionPoint = [self imagePointFromEvent:event];
+	motionPoint.x += 0.5;
+	motionPoint.y += 0.5;
 	[[toolbox currentTool] mouseHasMoved:motionPoint];
+
+	[self updateHoverAtViewPoint:viewPoint];
 }
 
 
-// Overridden to set the correct cursor
+- (BOOL)wantsPortalHover
+{
+	return [[toolbox currentTool] isKindOfClass:[SWDreamTool class]] || commandDown;
+}
+
+
+- (void)updateHoverAtViewPoint:(NSPoint)p
+{
+	SWPortal *portal = nil;
+	if ([self wantsPortalHover] && !isPanning && !spaceDown && NSPointInRect(p, [self bounds]))
+		portal = [layer portalAtWorldPoint:[self worldPointFromViewPoint:p]];
+
+	if (portal != hoveredPortal)
+	{
+		hoveredPortal = portal;
+		[self setNeedsDisplay:YES];
+	}
+	if (NSPointInRect(p, [self bounds]) || isPanning)
+		[[self currentCursor] set];
+}
+
+
+- (NSCursor *)currentCursor
+{
+	if (isPanning)
+		return [NSCursor closedHandCursor];
+	if (spaceDown)
+		return [NSCursor openHandCursor];
+	if (hoveredPortal)
+		return [NSCursor pointingHandCursor];
+	NSCursor *cursor = [[toolbox currentTool] cursor];
+	return cursor ? cursor : [NSCursor arrowCursor];
+}
+
+
+// Sets the right cursor (and box highlight) for wherever the pointer is.
+// Called by the tracking area and whenever the tool or keys change; the cursor
+// is set directly rather than through cursor rects, which would have to be
+// invalidated from inside AppKit's own cursor pass.
 - (void)cursorUpdate:(NSEvent *)event
 {
-	if (toolbox && [toolbox currentTool]) 
+	NSPoint p = [self convertPoint:[[self window] mouseLocationOutsideOfEventStream] fromView:nil];
+	[self updateHoverAtViewPoint:p];
+}
+
+
+- (void)flagsChanged:(NSEvent *)event
+{
+	BOOL cmd = ([event modifierFlags] & NSEventModifierFlagCommand) != 0;
+	if (cmd != commandDown)
 	{
-		NSCursor *cursor = [[toolbox currentTool] cursor];
-		[(NSClipView *)[self superview] setDocumentCursor:cursor];
-		[cursor push];
+		commandDown = cmd;
+		[self cursorUpdate:nil];
+		[self setNeedsDisplay:YES];
 	}
-	else
-		[super cursorUpdate:event];
+	[super flagsChanged:event];
 }
 
 
 // Handles keyboard events
 - (void)keyDown:(NSEvent *)event
 {
+	if ([[event charactersIgnoringModifiers] isEqualToString:@" "])
+	{
+		if (!spaceDown)
+		{
+			spaceDown = YES;
+			[self cursorUpdate:nil];
+		}
+		return;
+	}
+
 	// Escape key
-	if ([event keyCode] == 53) 
+	if ([event keyCode] == 53)
 	{
 		isPayingAttention = NO;
 		[toolbox tieUpLooseEndsForCurrentTool];
 		[SWImageTools clearImage:[dataSource bufferImage]];
 		[self setNeedsDisplay:YES];
-	} 
-	else if ([event keyCode] == 51 || [event keyCode] == 117) 
+	}
+	else if ([event keyCode] == 51 || [event keyCode] == 117)
 	{
 		// Delete keys (back and forward)
 		[self clearOverlay];
-	} 
+	}
 	else
 	{
 		[[[toolboxController window] contentView] keyDown:event];
@@ -366,65 +782,183 @@
 }
 
 
+- (void)keyUp:(NSEvent *)event
+{
+	if ([[event charactersIgnoringModifiers] isEqualToString:@" "])
+	{
+		spaceDown = NO;
+		if (!isPanning)
+			[self cursorUpdate:nil];
+		return;
+	}
+	[super keyUp:event];
+}
+
+
+#pragma mark Diving in and out
+
+- (CGImageRef)createSnapshotOfLayer:(SWLayer *)l state:(SWViewState)state
+{
+	CGFloat backing = [[self window] backingScaleFactor];
+	if (backing <= 0) backing = 1;
+	NSSize s = [self bounds].size;
+	CGContextRef ctx = SWCreateFlippedBitmapContext((size_t)ceil(s.width * backing), (size_t)ceil(s.height * backing));
+	if (!ctx)
+		return NULL;
+
+	CGContextScaleCTM(ctx, backing, backing);
+	[self applyViewState:state toContext:ctx];
+	CGContextSetInterpolationQuality(ctx, state.scale >= 1.0 ? kCGInterpolationNone : kCGInterpolationMedium);
+	[l drawInContext:ctx worldRect:[self visibleWorldRectForState:state] includeBuffer:NO highlighting:nil];
+
+	CGImageRef image = CGBitmapContextCreateImage(ctx);
+	CGContextRelease(ctx);
+	return image;
+}
+
+
+- (void)transitionWithParent:(SWLayer *)parentLayer
+				 parentState:(SWViewState)parentState
+					  portal:(SWPortal *)portal
+					   child:(SWLayer *)childLayer
+				  childState:(SWViewState)childState
+					entering:(BOOL)entering
+				  completion:(void (^)(void))completion
+{
+	if (transitionTimer)
+		return;
+
+	hoveredPortal = nil;
+	[toastTimer invalidate];
+	toastTimer = nil;
+	[toastText release];
+	toastText = nil;
+
+	transitionParentImage = [self createSnapshotOfLayer:parentLayer state:parentState];
+	transitionChildImage = [self createSnapshotOfLayer:childLayer state:childState];
+	transitionParentRect = [self visibleWorldRectForState:parentState];
+	transitionChildRect = [portal parentRectFromChildRect:[self visibleWorldRectForState:childState]];
+	transitionPortal = [portal retain];
+	transitionEntering = entering;
+	transitionCompletion = [completion copy];
+
+	// The parent's camera goes from where it was to where the child view
+	// exactly fills the window
+	transitionFrom = parentState;
+	transitionTo.center = NSMakePoint(NSMidX(transitionChildRect), NSMidY(transitionChildRect));
+	transitionTo.scale = NSWidth([self bounds]) / NSWidth(transitionChildRect);
+
+	transitionProgress = entering ? 0 : 1;
+	transitionStart = CACurrentMediaTime();
+	transitionTimer = [NSTimer timerWithTimeInterval:1.0 / 120.0
+											  target:self
+											selector:@selector(transitionTick:)
+											userInfo:nil
+											 repeats:YES];
+	[[NSRunLoop currentRunLoop] addTimer:transitionTimer forMode:NSRunLoopCommonModes];
+	[self setNeedsDisplay:YES];
+}
+
+
+- (void)transitionTick:(NSTimer *)timer
+{
+	CGFloat t = SWClamp((CACurrentMediaTime() - transitionStart) / kSWTransitionDuration, 0, 1);
+	CGFloat e = SWEaseInOut(t);
+	transitionProgress = transitionEntering ? e : 1 - e;
+
+	if (t >= 1)
+	{
+		[transitionTimer invalidate];
+		transitionTimer = nil;
+
+		CGImageRelease(transitionParentImage);
+		transitionParentImage = NULL;
+		CGImageRelease(transitionChildImage);
+		transitionChildImage = NULL;
+		[transitionPortal release];
+		transitionPortal = nil;
+
+		void (^done)(void) = transitionCompletion;
+		transitionCompletion = nil;
+		if (done)
+		{
+			done();
+			[done release];
+		}
+		[self cursorUpdate:nil];
+	}
+	[self setNeedsDisplay:YES];
+}
+
+
+// One frame of the dive: the parent camera zooms toward the box while the
+// child canvas, first seen through the box, dissolves in to fill the window
+- (void)drawTransitionInContext:(CGContextRef)ctx
+{
+	CGFloat p = transitionProgress;
+
+	// Zoom about the fixed point of the two cameras, so it reads as one motion
+	SWViewState a = transitionFrom, b = transitionTo, s;
+	if (fabs(a.scale - b.scale) < 1e-6 * a.scale)
+	{
+		s.scale = a.scale;
+		s.center = NSMakePoint(a.center.x + (b.center.x - a.center.x) * p,
+							   a.center.y + (b.center.y - a.center.y) * p);
+	}
+	else
+	{
+		NSPoint f = NSMakePoint((a.center.x * a.scale - b.center.x * b.scale) / (a.scale - b.scale),
+								(a.center.y * a.scale - b.center.y * b.scale) / (a.scale - b.scale));
+		NSPoint vf = NSMakePoint((f.x - a.center.x) * a.scale, (f.y - a.center.y) * a.scale);
+		s.scale = a.scale * pow(b.scale / a.scale, p);
+		s.center = NSMakePoint(f.x - vf.x / s.scale, f.y - vf.y / s.scale);
+	}
+
+	CGContextSaveGState(ctx);
+	CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+	CGContextFillRect(ctx, NSRectToCGRect([self bounds]));
+	[self applyViewState:s toContext:ctx];
+	CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+
+	// Where we came from, fading out at the end
+	CGContextSetAlpha(ctx, 1.0 - SWSmoothstep(0.55, 1.0, p));
+	SWDrawImageUpright(ctx, transitionParentImage, NSRectToCGRect(transitionParentRect));
+
+	// The world inside the box, seen through it
+	CGContextSaveGState(ctx);
+	SWClipToUprightMask(ctx, [transitionPortal maskImage], NSRectToCGRect([transitionPortal bounds]));
+	CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
+	CGContextSetAlpha(ctx, 0.55 + 0.45 * p);
+	SWDrawImageUpright(ctx, transitionChildImage, NSRectToCGRect(transitionChildRect));
+	CGContextRestoreGState(ctx);
+
+	// ...which takes over the whole window as we arrive
+	CGContextSetAlpha(ctx, SWSmoothstep(0.6, 1.0, p));
+	SWDrawImageUpright(ctx, transitionChildImage, NSRectToCGRect(transitionChildRect));
+
+	CGContextRestoreGState(ctx);
+}
+
+
 #pragma mark MyDocument tells PaintView this information from the Toolbox
-
-////////////////////////////////////////////////////////////////////////////////
-//////////		MyDocument tells PaintView this information from the Toolbox
-////////////////////////////////////////////////////////////////////////////////
-
 
 - (void)setBackgroundColor:(NSColor *)color
 {
-	[color retain];
-	[backgroundColor release];
-	backgroundColor = color;
+	// The infinite canvas is always white underneath; kept for compatibility
 }
 
 
-////////////////////////////////////////////////////////////////////////////////
-//////////      Grid-Related Methods
-////////////////////////////////////////////////////////////////////////////////
+#pragma mark Grid-Related Methods
 
-
-// Generates the NSBezeierPath used as the grid
-- (NSBezierPath *)gridInRect:(NSRect)rect
-{
-    NSUInteger curLine, endLine;
-    NSBezierPath *gridPath = [NSBezierPath bezierPath];
-	
-    // Columns
-    curLine = ceil((NSMinX(rect)) / gridSpacing) + 1;
-    endLine = ceil((NSMaxX(rect)) / gridSpacing) - 1;
-    for (; curLine<=endLine; curLine++) {
-        [gridPath moveToPoint:NSMakePoint((curLine * gridSpacing), NSMinY(rect))];
-        [gridPath lineToPoint:NSMakePoint((curLine * gridSpacing), NSMaxY(rect))];
-    }
-	
-    // Rows
-    curLine = ceil((NSMinY(rect)) / gridSpacing) + 1;
-    endLine = ceil((NSMaxY(rect)) / gridSpacing) - 1;
-    for (; curLine<=endLine; curLine++) {
-        [gridPath moveToPoint:NSMakePoint(NSMinX(rect), (curLine * gridSpacing))];
-        [gridPath lineToPoint:NSMakePoint(NSMaxX(rect), (curLine * gridSpacing))];
-    }
-	
-    //[gridPath setLineWidth:0.5];
-    [gridPath setLineWidth:(1.0 / [(SWScalingScrollView *)[[self superview] superview] scaleFactor])];
-    //[gridPath stroke];
-	return gridPath;
-}
-
-// Switch the grid, if it isn't already the same as the parameter
-- (void)setShowsGrid:(BOOL)shouldShowGrid 
+- (void)setShowsGrid:(BOOL)shouldShowGrid
 {
 	if (shouldShowGrid != showsGrid) {
-		showsGrid = !showsGrid;
+		showsGrid = shouldShowGrid;
 		[self setNeedsDisplay:YES];
 	}
 }
 
-// Change the spacing of the grid, based off the slider in the GridController
-- (void)setGridSpacing:(CGFloat)newGridSpacing 
+- (void)setGridSpacing:(CGFloat)newGridSpacing
 {
 	if (gridSpacing != newGridSpacing) {
 		gridSpacing = newGridSpacing;
@@ -432,8 +966,7 @@
 	}
 }
 
-// Change the color of the grid from the default gray
-- (void)setGridColor:(NSColor *)newGridColor 
+- (void)setGridColor:(NSColor *)newGridColor
 {
 	[newGridColor retain];
 	[gridColor release];
@@ -441,30 +974,23 @@
 	[self setNeedsDisplay: YES];
 }
 
-// Should the grid be shown? Hmm...
-- (BOOL)showsGrid 
+- (BOOL)showsGrid
 {
 	return showsGrid;
 }
 
-// Returns the spacing of the grid
-- (CGFloat)gridSpacing 
+- (CGFloat)gridSpacing
 {
 	return gridSpacing;
 }
 
-// If there is a grid color, return it... otherwise, go with light gray
-- (NSColor *)gridColor 
+- (NSColor *)gridColor
 {
 	return gridColor;
 }
 
+
 #pragma mark Miscellaneous
-
-////////////////////////////////////////////////////////////////////////////////
-//////////		Miscellaneous
-////////////////////////////////////////////////////////////////////////////////
-
 
 // Releases the overlay image, then tells the tool about it
 - (void)clearOverlay
@@ -478,37 +1004,34 @@
 // Tells the mainImage to refresh itself. Can be called from anywhere in the application.
 - (void)refreshImage:(id)sender
 {
-	if (sender)
-		[self setNeedsDisplayInRect:[sender invalidRect]];
+	if (sender && [sender respondsToSelector:@selector(invalidRect)])
+		[self invalidateImageRect:[sender invalidRect]];
 	else
 		[self setNeedsDisplay:YES];
 }
 
 
-// Doesn't work...?
-//- (NSPoint)currentMouseLocation
-//{
-//	// Get the point in screen coordinates
-//	NSPoint screenCoord = [NSEvent mouseLocation];
-//	
-//	// Convert it to base coordinates
-//	NSPoint baseCoord = [[self window] convertScreenToBase:screenCoord];
-//	
-//	// Convert it to view coordinates and return
-//	NSPoint viewCoord = [self convertPointFromBase:baseCoord];
-//	return viewCoord;
-//}
+- (void)setFrameSize:(NSSize)newSize
+{
+	[super setFrameSize:newSize];
+	[document viewStateDidChange];
+}
 
 
-// We can't promise we're opaque!
 - (BOOL)isOpaque
 {
-	return NO;
+	return YES;
 }
 
 
 // Necessary to allow keyboard events and stuff
 - (BOOL)acceptsFirstResponder
+{
+	return YES;
+}
+
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event
 {
 	return YES;
 }

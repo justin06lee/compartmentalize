@@ -33,3 +33,4 @@
 #import "SWRoundedRectangleTool.h"
 #import "SWZoomTool.h"
 #import "SWAirbrushTool.h"
+#import "SWDreamTool.h"

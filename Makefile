@@ -36,9 +36,9 @@ CFLAGS     := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) -fno-objc-arc -O2 -g \
               -DAPPSTORE -include Sources/Paintbrush_Prefix.pch -ISources \
               -Wno-deprecated-declarations -Wno-objc-missing-super-calls
 LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
-              -framework Cocoa -framework QuartzCore -framework Security
+              -framework Cocoa -framework QuartzCore -framework Security -framework UniformTypeIdentifiers
 
-.PHONY: all build install update launch quit clean
+.PHONY: all build install update launch quit clean selftest
 
 all: build quit install launch
 
@@ -91,6 +91,17 @@ launch:
 update: quit
 	@rm -rf /Applications/$(APP).app $(APPDIR)
 	@$(MAKE) --no-print-directory build install launch
+
+# Internal: drive a hidden window through drawing, dreaming, diving, panning,
+# undo and save/reopen; screenshots land in build/selftest/out
+SELFTEST_APP := $(BUILD)/selftest/$(APP).app
+selftest: build
+	@rm -rf $(BUILD)/selftest && mkdir -p $(BUILD)/selftest
+	@cp -R $(APPDIR) $(SELFTEST_APP)
+	@$(CC) $(CFLAGS) -c Tests/SWSelfTest.m -o $(OBJDIR)/SWSelfTest.o
+	@$(CC) $(LDFLAGS) $(OBJECTS) $(OBJDIR)/SWSelfTest.o -o $(SELFTEST_APP)/Contents/MacOS/$(APP)
+	@codesign --force --sign - $(SELFTEST_APP) >/dev/null 2>&1
+	@SELFTEST_OUT=$(abspath $(BUILD)/selftest/out) $(SELFTEST_APP)/Contents/MacOS/$(APP)
 
 clean:
 	@rm -rf $(BUILD)
