@@ -25,6 +25,7 @@
 #import "SWAppController.h"
 #import "SWDocument.h"
 #import "SWImageDataSource.h"
+#import "SWTileCache.h"
 #import <QuartzCore/QuartzCore.h>
 
 // The bitmap only grows this far around a click, so zoomed-out clicks don't
@@ -58,7 +59,6 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (NSCursor *)currentCursor;
 - (BOOL)wantsPortalHover;
 - (void)drawTransitionInContext:(CGContextRef)ctx;
-- (void)drawOverlaysInContext:(CGContextRef)ctx;
 - (CGImageRef)createSnapshotOfLayer:(SWLayer *)l state:(SWViewState)state;
 @end
 
@@ -140,8 +140,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)dealloc
 {
 	[transitionTimer invalidate];
-	[toastTimer invalidate];
-	[toastText release];
+	[mainTiles release];
+	[bufferTiles release];
 	if (transitionParentImage) CGImageRelease(transitionParentImage);
 	if (transitionChildImage) CGImageRelease(transitionChildImage);
 	[transitionCompletion release];
@@ -252,7 +252,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	state.scale = SWClamp(state.scale, kSWMinScale, kSWMaxScale);
 	view = state;
 	[document viewStateDidChange];
-	[self setNeedsDisplay:YES];
+	[self redisplay];
 }
 
 
@@ -320,8 +320,19 @@ static CGFloat SWEaseInOut(CGFloat t)
 	// Crisp pixels when zoomed in, smooth when zoomed out
 	CGContextSetInterpolationQuality(ctx, view.scale >= 1.0 ? kCGInterpolationNone : kCGInterpolationMedium);
 
+	// Only what's on screen: the canvas colour, then the visible tiles of
+	// the pixels and of the tool's overlay, then the boxes
 	NSRect worldRect = NSInsetRect([self worldRectFromViewRect:rect], -2, -2);
-	[layer drawInContext:ctx worldRect:worldRect includeBuffer:YES highlighting:hoveredPortal];
+	CGContextSetFillColorWithColor(ctx, [[dataSource canvasColor] CGColor]);
+	CGContextFillRect(ctx, NSRectToCGRect(worldRect));
+	if (!mainTiles)
+	{
+		mainTiles = [[SWTileCache alloc] initSkippingBlankTiles:NO];
+		bufferTiles = [[SWTileCache alloc] initSkippingBlankTiles:YES];
+	}
+	[mainTiles drawBitmap:[dataSource mainImage] atOrigin:[dataSource origin] worldRect:worldRect inContext:ctx];
+	[bufferTiles drawBitmap:[dataSource bufferImage] atOrigin:[dataSource origin] worldRect:worldRect inContext:ctx];
+	[layer drawPortalsInContext:ctx worldRect:worldRect highlighting:hoveredPortal];
 
 	// The grid lines sit on pixel boundaries
 	if (showsGrid && view.scale > 2.0)
@@ -346,60 +357,44 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 	CGContextRestoreGState(ctx);
 
-	[self drawOverlaysInContext:ctx];
 }
 
 
-// The pill at the bottom: a hint while hovering a box, or a transient message
-- (void)drawOverlaysInContext:(CGContextRef)ctx
-{
-	NSString *text = toastText;
-	if (!text && hoveredPortal)
-	{
-		NSString *verb = commandDown && ![[toolbox currentTool] isKindOfClass:[SWDreamTool class]]
-			? NSLocalizedString(@"⌘-click to dive into %@", nil)
-			: NSLocalizedString(@"Click to dive into %@  ·  ⌥-click to remove it", nil);
-		text = [NSString stringWithFormat:verb, [hoveredPortal name]];
-	}
-	if (!text)
-		return;
-
-	NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-						   [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSFontAttributeName,
-						   [NSColor whiteColor], NSForegroundColorAttributeName, nil];
-	NSSize size = [text sizeWithAttributes:attrs];
-	NSRect b = [self bounds];
-	NSRect pill = NSMakeRect(round(NSMidX(b) - size.width / 2 - 12), NSMaxY(b) - size.height - 26,
-							 ceil(size.width + 24), ceil(size.height + 10));
-
-	[NSGraphicsContext saveGraphicsState];
-	[[NSColor colorWithCalibratedWhite:0.1 alpha:0.78] setFill];
-	[[NSBezierPath bezierPathWithRoundedRect:pill xRadius:NSHeight(pill) / 2 yRadius:NSHeight(pill) / 2] fill];
-	[text drawAtPoint:NSMakePoint(NSMinX(pill) + 12, NSMinY(pill) + 5) withAttributes:attrs];
-	[NSGraphicsContext restoreGraphicsState];
-}
-
-
+// Messages and hints are shown by the window's glass chrome
 - (void)showToast:(NSString *)text
 {
-	[toastText release];
-	toastText = [text copy];
-	[toastTimer invalidate];
-	toastTimer = [NSTimer scheduledTimerWithTimeInterval:2.6
-												  target:self
-												selector:@selector(hideToast:)
-												userInfo:nil
-												 repeats:NO];
-	[self setNeedsDisplay:YES];
+	[document showToast:text];
 }
 
 
-- (void)hideToast:(NSTimer *)timer
+- (NSString *)hoverHint
 {
-	toastTimer = nil;
-	[toastText release];
-	toastText = nil;
-	[self setNeedsDisplay:YES];
+	if (!hoveredPortal)
+		return nil;
+	NSString *verb = commandDown && ![[toolbox currentTool] isKindOfClass:[SWDreamTool class]]
+		? NSLocalizedString(@"⌘-click to dive into %@", nil)
+		: NSLocalizedString(@"Click to dive into %@  ·  ⌥-click to remove it", nil);
+	return [NSString stringWithFormat:verb, [hoveredPortal name]];
+}
+
+
+// A redraw for a new viewpoint (pan, zoom, hover): the pixels are the same,
+// so the cached tiles stay
+- (void)redisplay
+{
+	[super setNeedsDisplay:YES];
+}
+
+
+// Anyone else asking for a full redraw may have changed pixels
+- (void)setNeedsDisplay:(BOOL)flag
+{
+	if (flag)
+	{
+		[mainTiles invalidateAll];
+		[bufferTiles invalidateAll];
+	}
+	[super setNeedsDisplay:flag];
 }
 
 
@@ -459,6 +454,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)invalidateImageRect:(NSRect)imageRect
 {
+	[mainTiles invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
+	[bufferTiles invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
 	if (imageRect.origin.x > 1e12 || imageRect.origin.y > 1e12 || NSIsEmptyRect(imageRect))
 	{
 		[self setNeedsDisplay:YES];
@@ -687,6 +684,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	[[toolbox currentTool] mouseHasMoved:motionPoint];
 
 	[self updateHoverAtViewPoint:viewPoint];
+	[document pointerMovedInWindow:[event locationInWindow]];
 }
 
 
@@ -705,7 +703,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (portal != hoveredPortal)
 	{
 		hoveredPortal = portal;
-		[self setNeedsDisplay:YES];
+		[self redisplay];
+		[document hoverHintChanged:[self hoverHint]];
 	}
 	if (NSPointInRect(p, [self bounds]) || isPanning)
 		[[self currentCursor] set];
@@ -743,7 +742,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 	{
 		commandDown = cmd;
 		[self cursorUpdate:nil];
-		[self setNeedsDisplay:YES];
+		[self redisplay];
+		[document hoverHintChanged:[self hoverHint]];
 	}
 	[super flagsChanged:event];
 }
@@ -774,6 +774,23 @@ static CGFloat SWEaseInOut(CGFloat t)
 	{
 		// Delete keys (back and forward)
 		[self clearOverlay];
+	}
+	else if (([event modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0
+			 && [[event charactersIgnoringModifiers] length] == 1)
+	{
+		// One key per tool, like most paint programs
+		NSString *key = [[event charactersIgnoringModifiers] uppercaseString];
+		NSDictionary *tools = [NSDictionary dictionaryWithObjectsAndKeys:
+							   @"Brush", @"B", @"Eraser", @"E", @"Selection", @"S", @"Airbrush", @"A",
+							   @"Fill", @"G", @"Bomb", @"K", @"Line", @"L", @"Curve", @"C", @"Rectangle", @"R",
+							   @"Ellipse", @"O", @"Rounded Rectangle", @"U", @"Text", @"T", @"Eyedropper", @"I",
+							   @"Zoom", @"Z", @"Dream", @"D", nil];
+		if ([tools objectForKey:key])
+			[toolboxController selectToolNamed:[tools objectForKey:key]];
+		else if ([key isEqualToString:@"X"])
+			[toolboxController flipColors:self];
+		else
+			[[[toolboxController window] contentView] keyDown:event];
 	}
 	else
 	{
@@ -829,10 +846,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 		return;
 
 	hoveredPortal = nil;
-	[toastTimer invalidate];
-	toastTimer = nil;
-	[toastText release];
-	toastText = nil;
+	[document hoverHintChanged:nil];
 
 	transitionParentImage = [self createSnapshotOfLayer:parentLayer state:parentState];
 	transitionChildImage = [self createSnapshotOfLayer:childLayer state:childState];
@@ -856,7 +870,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 											userInfo:nil
 											 repeats:YES];
 	[[NSRunLoop currentRunLoop] addTimer:transitionTimer forMode:NSRunLoopCommonModes];
-	[self setNeedsDisplay:YES];
+	[self redisplay];
 }
 
 
@@ -887,7 +901,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 		}
 		[self cursorUpdate:nil];
 	}
-	[self setNeedsDisplay:YES];
+	[self redisplay];
 }
 
 
@@ -915,7 +929,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	}
 
 	CGContextSaveGState(ctx);
-	CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+	CGContextSetFillColorWithColor(ctx, [[dataSource canvasColor] CGColor]);
 	CGContextFillRect(ctx, NSRectToCGRect([self bounds]));
 	[self applyViewState:s toContext:ctx];
 	CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
@@ -924,11 +938,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 	CGContextSetAlpha(ctx, 1.0 - SWSmoothstep(0.55, 1.0, p));
 	SWDrawImageUpright(ctx, transitionParentImage, NSRectToCGRect(transitionParentRect));
 
-	// The world inside the box, seen through it
+	// The world inside the box opens up only once we're on our way in, so
+	// nothing of it shows while the box sits on its canvas
 	CGContextSaveGState(ctx);
 	SWClipToUprightMask(ctx, [transitionPortal maskImage], NSRectToCGRect([transitionPortal bounds]));
-	CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
-	CGContextSetAlpha(ctx, 0.55 + 0.45 * p);
+	CGContextSetAlpha(ctx, SWSmoothstep(0.1, 0.55, p));
 	SWDrawImageUpright(ctx, transitionChildImage, NSRectToCGRect(transitionChildRect));
 	CGContextRestoreGState(ctx);
 
@@ -954,7 +968,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 {
 	if (shouldShowGrid != showsGrid) {
 		showsGrid = shouldShowGrid;
-		[self setNeedsDisplay:YES];
+		[self redisplay];
 	}
 }
 
@@ -962,7 +976,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 {
 	if (gridSpacing != newGridSpacing) {
 		gridSpacing = newGridSpacing;
-		[self setNeedsDisplay: YES];
+		[self redisplay];
 	}
 }
 
@@ -971,7 +985,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	[newGridColor retain];
 	[gridColor release];
 	gridColor = newGridColor;
-	[self setNeedsDisplay: YES];
+	[self redisplay];
 }
 
 - (BOOL)showsGrid

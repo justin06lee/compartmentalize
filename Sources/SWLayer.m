@@ -21,12 +21,8 @@
 #import "SWImageDataSource.h"
 
 // How strongly a box is tinted at rest and when it's under the pointer
-#define kSWPortalRestTint		0.07
-#define kSWPortalHoverTint		0.14
-// How much of the child canvas shows through the box
-#define kSWPortalPreviewAlpha	0.55
-// Largest side of a cached preview, in pixels
-#define kSWThumbnailMaxSide		1024.0
+#define kSWPortalRestTint		0.13
+#define kSWPortalHoverTint		0.26
 
 static NSArray *SWArrayFromRect(NSRect r)
 {
@@ -195,7 +191,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	CGContextSaveGState(ctx);
 
 	// Untouched canvas
-	CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+	CGContextSetFillColorWithColor(ctx, [[dataSource canvasColor] CGColor]);
 	CGContextFillRect(ctx, NSRectToCGRect(worldRect));
 
 	// The pixels (stored pre-flipped, so a plain draw is upright in our y-down space)
@@ -210,35 +206,29 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		CGContextDrawImage(ctx, NSRectToCGRect(r), [bufferImage CGImage]);
 	}
 
-	// The dream boxes: a faint view of the world inside, and a tint
+	[self drawPortalsInContext:ctx worldRect:worldRect highlighting:highlighted];
+	
+	CGContextRestoreGState(ctx);
+}
+
+
+// The dream boxes: a lavender wash over each box's interior. What's inside
+// a box stays inside it until you dive in.
+- (void)drawPortalsInContext:(CGContextRef)ctx worldRect:(NSRect)worldRect highlighting:(SWPortal *)highlighted
+{
 	for (SWPortal *p in portals)
 	{
 		NSRect b = [p bounds];
 		if (!NSIntersectsRect(b, worldRect))
 			continue;
-
+		
 		CGContextSaveGState(ctx);
 		SWClipToUprightMask(ctx, [p maskImage], NSRectToCGRect(b));
-
-		CGImageRef thumb = [p thumbnail];
-		if (thumb)
-		{
-			CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
-			CGContextSetAlpha(ctx, kSWPortalPreviewAlpha);
-			CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-			SWDrawImageUpright(ctx, thumb, NSRectToCGRect(b));
-			CGContextSetAlpha(ctx, 1.0);
-		}
-
-		// A lavender wash, multiplied so the ink underneath stays crisp
-		CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
-		CGFloat tint = (p == highlighted) ? kSWPortalHoverTint : kSWPortalRestTint;
-		CGContextSetRGBFillColor(ctx, 1.0 - 0.9 * tint, 1.0 - 1.1 * tint, 1.0, 1.0);
+		CGFloat alpha = (p == highlighted) ? kSWPortalHoverTint : kSWPortalRestTint;
+		CGContextSetRGBFillColor(ctx, 0.56, 0.47, 1.0, alpha);
 		CGContextFillRect(ctx, NSRectToCGRect(b));
 		CGContextRestoreGState(ctx);
 	}
-
-	CGContextRestoreGState(ctx);
 }
 
 
@@ -252,6 +242,12 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	if (png)
 		[dict setObject:png forKey:@"pixels"];
 	[dict setObject:SWArrayFromRect([dataSource worldFrame]) forKey:@"frame"];
+	NSColor *c = [[dataSource canvasColor] colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	if (c)
+		[dict setObject:[NSArray arrayWithObjects:[NSNumber numberWithDouble:[c redComponent]],
+						 [NSNumber numberWithDouble:[c greenComponent]], [NSNumber numberWithDouble:[c blueComponent]],
+						 [NSNumber numberWithDouble:[c alphaComponent]], nil]
+				 forKey:@"canvasColor"];
 	[dict setObject:[NSNumber numberWithInteger:nextPortalNumber] forKey:@"nextPortalNumber"];
 	if (hasViewState)
 		[dict setObject:[NSArray arrayWithObjects:
@@ -277,12 +273,20 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	NSData *png = [dict objectForKey:@"pixels"];
 	NSBitmapImageRep *rep = png ? [NSBitmapImageRep imageRepWithData:png] : nil;
 
+	// Files from before canvases had colours were always white
+	NSArray *rgba = [dict objectForKey:@"canvasColor"];
+	NSColor *canvasColor = ([rgba count] == 4)
+		? [NSColor colorWithCalibratedRed:[[rgba objectAtIndex:0] doubleValue] green:[[rgba objectAtIndex:1] doubleValue]
+									 blue:[[rgba objectAtIndex:2] doubleValue] alpha:[[rgba objectAtIndex:3] doubleValue]]
+		: [NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:1];
+	
 	SWImageDataSource *ds = nil;
 	if (rep)
 		ds = [[SWImageDataSource alloc] initWithBitmap:rep atOrigin:frame.origin];
 	else
 		ds = [[SWImageDataSource alloc] initWithWorldRect:NSIsEmptyRect(frame) ? NSMakeRect(0, 0, 512, 512) : frame];
 
+	[ds setCanvasColor:canvasColor];
 	SWLayer *layer = [[[SWLayer alloc] initWithDataSource:ds] autorelease];
 	[ds release];
 
@@ -332,7 +336,6 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	[mask release];
 	[name release];
 	if (maskImage) CGImageRelease(maskImage);
-	if (thumbnail) CGImageRelease(thumbnail);
 	[super dealloc];
 }
 
@@ -544,40 +547,6 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 - (NSRect)parentRectFromChildRect:(NSRect)r
 {
 	return NSRectFromCGRect(CGRectApplyAffineTransform(NSRectToCGRect(r), [self childToParentTransform]));
-}
-
-
-- (CGImageRef)thumbnail
-{
-	if (thumbnail || !child)
-		return thumbnail;
-
-	// Render the child's "home" area, previews of its own boxes included
-	CGFloat bw = NSWidth(bounds), bh = NSHeight(bounds);
-	CGFloat factor = MIN(3.0, kSWThumbnailMaxSide / MAX(bw, bh));
-	size_t pw = (size_t)ceil(bw * factor), ph = (size_t)ceil(bh * factor);
-	CGContextRef ctx = SWCreateFlippedBitmapContext(pw, ph);
-	if (!ctx)
-		return NULL;
-
-	CGContextScaleCTM(ctx, pw / NSWidth(homeRect), ph / NSHeight(homeRect));
-	CGContextTranslateCTM(ctx, -NSMinX(homeRect), -NSMinY(homeRect));
-	CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-	[child drawInContext:ctx worldRect:homeRect includeBuffer:NO highlighting:nil];
-
-	thumbnail = CGBitmapContextCreateImage(ctx);
-	CGContextRelease(ctx);
-	return thumbnail;
-}
-
-
-- (void)invalidateThumbnail
-{
-	if (thumbnail)
-	{
-		CGImageRelease(thumbnail);
-		thumbnail = NULL;
-	}
 }
 
 

@@ -26,6 +26,7 @@
 @class SWTool;
 @class SWDocument;
 @class SWImageDataSource;
+@class SWTileCache;
 
 #define kSWMinScale 0.1
 #define kSWMaxScale 32.0
@@ -59,9 +60,9 @@
 	// The dream box under the pointer, when it would be clickable
 	SWPortal *hoveredPortal;
 
-	// Transient message at the bottom of the canvas
-	NSString *toastText;
-	NSTimer *toastTimer;
+	// What's on screen, cut into tiles
+	SWTileCache *mainTiles;
+	SWTileCache *bufferTiles;
 
 	// Diving in/out animation
 	NSTimer *transitionTimer;
@@ -110,6 +111,7 @@
 				  completion:(void (^)(void))completion;
 
 - (void)showToast:(NSString *)text;
+- (void)redisplay;	// new viewpoint, same pixels
 - (void)setBackgroundColor:(NSColor *)color;
 - (void)clearOverlay;
 - (void)refreshImage:(id)sender;

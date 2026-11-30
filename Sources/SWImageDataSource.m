@@ -19,16 +19,11 @@
 
 
 #import "SWImageDataSource.h"
+#import "SWAppearance.h"
 
 // The bitmap grows in blocks of this many pixels, so a long stroke near the
 // edge doesn't reallocate on every mouse-down.
 #define kSWGrowthChunk 512.0
-
-NSColor *SWCanvasColor(void)
-{
-	return [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:1.0];
-}
-
 
 @interface SWImageDataSource (Private)
 - (void)allocateImagesWithSize:(NSSize)newSize;
@@ -48,6 +43,7 @@ NSColor *SWCanvasColor(void)
 	{
 		rect = NSIntegralRect(rect);
 		origin = rect.origin;
+		canvasColor = [[SWDefaultCanvasColor() colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]] retain];
 		[self allocateImagesWithSize:rect.size];
 	}
 	return self;
@@ -106,6 +102,7 @@ NSColor *SWCanvasColor(void)
 {
 	[mainImage release];
 	[bufferImage release];
+	[canvasColor release];
 	[super dealloc];
 }
 
@@ -123,7 +120,7 @@ NSColor *SWCanvasColor(void)
 	[SWImageTools initImageRep:&bufferImage withSize:newSize];
 
 	SWLockFocus(mainImage);
-	[SWCanvasColor() setFill];
+	[canvasColor setFill];
 	NSRectFill((NSRect) { NSZeroPoint, newSize });
 	SWUnlockFocus(mainImage);
 
@@ -185,6 +182,7 @@ NSColor *SWCanvasColor(void)
 @synthesize origin;
 @synthesize mainImage;
 @synthesize bufferImage;
+@synthesize canvasColor;
 
 
 // -----------------------------------------------------------------------------
@@ -248,6 +246,32 @@ NSColor *SWCanvasColor(void)
 }
 
 
+// The canvas colour exactly as the bitmap stores it
+- (uint32_t)canvasPixel
+{
+	NSBitmapImageRep *probe = nil;
+	[SWImageTools initImageRep:&probe withSize:NSMakeSize(1, 1)];
+	SWLockFocus(probe);
+	[canvasColor setFill];
+	NSRectFillUsingOperation(NSMakeRect(0, 0, 1, 1), NSCompositingOperationCopy);
+	SWUnlockFocus(probe);
+	uint32_t pixel = *(uint32_t *)[probe bitmapData];
+	[probe release];
+	return pixel;
+}
+
+
+- (BOOL)isCanvasColorAtImagePoint:(NSPoint)point
+{
+	NSInteger x = (NSInteger)floor(point.x), y = (NSInteger)floor(point.y);
+	NSInteger w = [mainImage pixelsWide], h = [mainImage pixelsHigh];
+	if (x < 0 || y < 0 || x >= w || y >= h)
+		return YES;
+	uint32_t px = *(uint32_t *)([mainImage bitmapData] + (h - 1 - y) * [mainImage bytesPerRow] + x * 4);
+	return px == [self canvasPixel];
+}
+
+
 - (NSRect)contentBounds
 {
 	NSInteger w = [mainImage pixelsWide];
@@ -255,13 +279,15 @@ NSColor *SWCanvasColor(void)
 	NSInteger bpr = [mainImage bytesPerRow];
 	unsigned char *data = [mainImage bitmapData];
 
+	uint32_t blank = [self canvasPixel];
+	
 	NSInteger minX = w, minY = h, maxX = -1, maxY = -1;
 	for (NSInteger row = 0; row < h; row++)
 	{
 		uint32_t *px = (uint32_t *)(data + row * bpr);
 		for (NSInteger x = 0; x < w; x++)
 		{
-			if (px[x] != 0xFFFFFFFF)
+			if (px[x] != blank)
 			{
 				NSInteger y = h - 1 - row;
 				if (x < minX) minX = x;

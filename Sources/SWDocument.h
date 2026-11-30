@@ -28,7 +28,7 @@
 @class SWImageDataSource;
 @class SWLayer;
 @class SWPortal;
-@class SWCanvasBar;
+@class SWCanvasChrome;
 
 // The native document type: a tree of infinite canvases
 extern NSString * const kSWCanvasDocumentType;
@@ -49,7 +49,7 @@ extern NSString * const kSWCanvasDocumentType;
 	SWToolboxController *toolboxController;
 	SWToolbox *toolbox;
 	SWTextToolWindowController *textController;
-	SWCanvasBar *canvasBar;
+	SWCanvasChrome *chrome;
 
 	// Misc other member variables
 	NSNotificationCenter *nc;
@@ -80,6 +80,17 @@ extern NSString * const kSWCanvasDocumentType;
 
 // The paint view tells us when the zoom or position changes
 - (void)viewStateDidChange;
+
+// The glass chrome over the canvas
+- (void)showToast:(NSString *)text;
+- (void)hoverHintChanged:(NSString *)hint;
+- (void)pointerMovedInWindow:(NSPoint)windowPoint;
+- (IBAction)togglePinnedTools:(id)sender;
+
+// The paint bucket is about to fill at this point: if that's the open,
+// endless canvas, the canvas itself takes the colour (undoably)
+- (void)fillWillPourAtImagePoint:(NSPoint)point color:(NSColor *)color;
+- (void)setCanvasColor:(NSColor *)color;
 
 // Undo: tools call this with nil before they change the pixels
 - (void)handleUndoWithImageData:(NSData *)mainImageData

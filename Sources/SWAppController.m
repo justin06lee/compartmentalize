@@ -22,6 +22,7 @@
 #import "SWPreferenceController.h"
 #import "SWToolboxController.h"
 #import "SWDocument.h"
+#import "SWAppearance.h"
 #ifndef APPSTORE
 #import "PFMoveApplication.h"
 #import <Sparkle/Sparkle.h>
@@ -63,7 +64,12 @@ NSString * const kSWUndoKey = @"UndoLevels";
 
 		[[NSColorPanel sharedColorPanel] setShowsAlpha:YES];
 		[NSColorPanel setPickerMode:NSCrayonModeColorPanel];
-		[[SWToolboxController sharedToolboxPanelController] showWindow:self];
+		// Dark unless the user picked otherwise; set before any window exists
+		SWApplyAppearance();
+		
+		// Paintbrush's floating palette still holds the tool state, but the
+		// tools themselves now live in each window's glass toolbox
+		[[SWToolboxController sharedToolboxPanelController] window];
 	}
 	
 	return self;
@@ -96,7 +102,7 @@ NSString * const kSWUndoKey = @"UndoLevels";
 	// Paintbrush's update/donation/forum links, text-editing leftovers
 	NSArray *unwanted = [NSArray arrayWithObjects:@"Check for Updates...", @"Donate!", @"Page Setup…", @"Print…",
 						 @"Paste and Match Style", @"Find", @"Spelling", @"Paintbrush Help", @"Paintbrush Forums",
-						 @"Contact Us", @"Image", nil];
+						 @"Contact Us", @"Image", @"Toolbox", nil];
 	[self removeItemsTitled:unwanted fromMenu:mainMenu];
 	[self renameAppInMenu:mainMenu];
 	
@@ -130,6 +136,23 @@ NSString * const kSWUndoKey = @"UndoLevels";
 								 action:@selector(selectDreamTool:)
 						  keyEquivalent:@""];
 	[item setTarget:self];
+	
+	// View ▸ Keep Tools Visible, View ▸ Appearance
+	[viewMenu addItem:[NSMenuItem separatorItem]];
+	NSMenuItem *pin = [viewMenu addItemWithTitle:NSLocalizedString(@"Keep Tools Visible", nil)
+										  action:@selector(togglePinnedTools:) keyEquivalent:@"t"];
+	[pin setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+	NSMenu *appearanceMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Appearance", nil)] autorelease];
+	NSArray *modes = [NSArray arrayWithObjects:NSLocalizedString(@"System", nil), NSLocalizedString(@"Light", nil),
+					  NSLocalizedString(@"Dark", nil), nil];
+	for (NSUInteger i = 0; i < [modes count]; i++)
+	{
+		NSMenuItem *m = [appearanceMenu addItemWithTitle:[modes objectAtIndex:i] action:@selector(chooseAppearance:) keyEquivalent:@""];
+		[m setTag:i];
+		[m setTarget:self];
+	}
+	NSMenuItem *appearanceItem = [viewMenu addItemWithTitle:NSLocalizedString(@"Appearance", nil) action:NULL keyEquivalent:@""];
+	[appearanceItem setSubmenu:appearanceMenu];
 	
 	NSMenuItem *canvasItem = [[[NSMenuItem alloc] initWithTitle:[canvasMenu title] action:NULL keyEquivalent:@""] autorelease];
 	[canvasItem setSubmenu:canvasMenu];
@@ -180,6 +203,24 @@ NSString * const kSWUndoKey = @"UndoLevels";
 	}
 	if ([menu numberOfItems] && [[menu itemAtIndex:[menu numberOfItems] - 1] isSeparatorItem])
 		[menu removeItemAtIndex:[menu numberOfItems] - 1];
+}
+
+
+// Light, dark or system. New canvases and the starting colours follow it;
+// existing canvases keep the colours they have.
+- (IBAction)chooseAppearance:(NSMenuItem *)sender
+{
+	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
+	NSColor *oldInk = SWDefaultInkColor(), *oldCanvas = SWDefaultCanvasColor();
+	BOOL untouched = [[tc foregroundColor] isEqual:oldInk] && [[tc backgroundColor] isEqual:oldCanvas];
+	
+	SWSetAppearanceMode((SWAppearanceMode)[sender tag]);
+	
+	if (untouched)
+	{
+		[tc setForegroundColor:SWDefaultInkColor()];
+		[tc setBackgroundColor:SWDefaultCanvasColor()];
+	}
 }
 
 
@@ -249,6 +290,11 @@ NSString * const kSWUndoKey = @"UndoLevels";
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 {
 	SEL action = [menuItem action];
+	if (action == @selector(chooseAppearance:))
+	{
+		[menuItem setState:([menuItem tag] == SWCurrentAppearanceMode()) ? NSControlStateValueOn : NSControlStateValueOff];
+		return YES;
+	}
 	if (action == @selector(newFromClipboard:)) {
 		return ([SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]] != nil);
 	}
