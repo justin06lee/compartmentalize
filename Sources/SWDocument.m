@@ -146,7 +146,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[window setTitlebarAppearsTransparent:YES];
 	[window setTitleVisibility:NSWindowTitleHidden];
 	[window setContentSize:NSMakeSize(1100, 740)];
-	[window setContentMinSize:NSMakeSize(960, 420)];
+	[window setContentMinSize:NSMakeSize(860, 420)];
 	[window center];
 	[window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
 	
@@ -175,7 +175,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[self showLayer:rootLayer state:[self initialViewStateForLayer:rootLayer]];
 	[window makeFirstResponder:paintView];
 	if (![chrome pinned])
-		[chrome showToast:NSLocalizedString(@"Tools live at the top edge  ·  space-drag to pan", nil)];
+		[chrome showToast:NSLocalizedString(@"Tools are up top  ·  space-drag to pan", nil)];
 }
 
 

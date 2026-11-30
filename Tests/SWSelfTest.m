@@ -28,7 +28,7 @@
 #import "SWImageDataSource.h"
 #import "SWToolboxController.h"
 #import "SWCanvasChrome.h"
-#import "SWGlassView.h"
+#import "SWNotchView.h"
 
 @interface SWSelfTest : NSObject
 {
@@ -36,6 +36,10 @@
 	NSString *outDir;
 	NSInteger failures;
 	NSInteger shot;
+	NSMutableArray *samples;
+	NSArray *lastShapes;
+	NSTimer *sampler;
+	CFTimeInterval waitStart;
 }
 @end
 
@@ -101,6 +105,15 @@ static SWSelfTest *gSelfTest;
 	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
 	printf("  shot %s\n", [path UTF8String]);
 	fflush(stdout);
+}
+
+- (void)snapView:(NSView *)v name:(NSString *)name
+{
+	NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:[v bounds]];
+	[v cacheDisplayInRect:[v bounds] toBitmapImageRep:rep];
+	NSString *path = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%02ld-%@.png", (long)++shot, name]];
+	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
+	printf("  shot %s\n", [path UTF8String]);
 }
 
 #pragma mark Synthetic input
@@ -261,6 +274,99 @@ static SWSelfTest *gSelfTest;
 	return [[self doc] valueForKey:@"chrome"];
 }
 
+- (void)windowMouse:(NSEventType)type at:(NSPoint)windowPoint
+{
+	NSEvent *e = [NSEvent mouseEventWithType:type location:windowPoint modifierFlags:0
+								   timestamp:[[NSProcessInfo processInfo] systemUptime]
+								windowNumber:[[self window] windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1.0];
+	[[self window] sendEvent:e];
+}
+
+// Record the notch's shape every frame while it moves
+- (void)startSampling
+{
+	[samples release];
+	samples = [[NSMutableArray alloc] init];
+	[sampler invalidate];
+	sampler = [NSTimer timerWithTimeInterval:1.0 / 60.0 target:self selector:@selector(sample:) userInfo:nil repeats:YES];
+	[[NSRunLoop currentRunLoop] addTimer:sampler forMode:NSRunLoopCommonModes];
+}
+
+- (void)sample:(NSTimer *)timer
+{
+	SWNotchView *notch = [[self chrome] toolbar];
+	NSRect f = [notch frame];
+	// Width, height, and the shoulders/corners packed alongside
+	[samples addObject:[NSValue valueWithRect:f]];
+	[samples addObject:[NSValue valueWithPoint:NSMakePoint([notch flare], [notch bottomRadius])]];
+}
+
+- (NSArray *)stopSampling
+{
+	[sampler invalidate];
+	sampler = nil;
+	NSMutableArray *frames = [NSMutableArray array];
+	NSRect last = NSZeroRect;
+	for (NSUInteger i = 0; i + 1 < [samples count]; i += 2)
+	{
+		NSRect f = [[samples objectAtIndex:i] rectValue];
+		if (NSEqualRects(f, last) && [frames count] > 0)
+			continue;	// still
+		last = f;
+		[frames addObject:[samples objectAtIndex:i]];
+		[frames addObject:[samples objectAtIndex:i + 1]];
+	}
+	// Just the frames for the caller; the shape details stay for the filmstrip
+	[lastShapes release];
+	lastShapes = [frames retain];
+	NSMutableArray *rects = [NSMutableArray array];
+	for (NSUInteger i = 0; i < [frames count]; i += 2)
+		[rects addObject:[frames objectAtIndex:i]];
+	return rects;
+}
+
+// Every few frames of the notch's shape, one under another
+- (void)filmstrip:(NSArray *)frames name:(NSString *)name
+{
+	NSUInteger n = [lastShapes count] / 2, step = MAX(1, n / 14);
+	CGFloat maxW = 0;
+	for (NSValue *v in frames) maxW = MAX(maxW, NSWidth([v rectValue]));
+	NSUInteger rows = (n + step - 1) / step;
+	NSSize size = NSMakeSize(maxW + 40, rows * 64 + 10);
+	NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:size.width * 2 pixelsHigh:size.height * 2
+		bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:32] autorelease];
+	[rep setSize:size];
+	NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+	[NSGraphicsContext saveGraphicsState];
+	[NSGraphicsContext setCurrentContext:ctx];
+	[[NSColor colorWithCalibratedWhite:0.12 alpha:1] setFill];
+	NSRectFill(NSMakeRect(0, 0, size.width, size.height));
+	SWNotchView *notch = [[[SWNotchView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10) capsule:NO] autorelease];
+	for (NSUInteger r = 0; r < rows; r++)
+	{
+		NSUInteger i = MIN(n - 1, r * step);
+		if (r == rows - 1) i = n - 1;
+		NSRect f = [[lastShapes objectAtIndex:i * 2] rectValue];
+		NSPoint shape = [[lastShapes objectAtIndex:i * 2 + 1] pointValue];
+		[notch setFrame:NSMakeRect(0, 0, NSWidth(f), NSHeight(f))];
+		[notch setFlare:shape.x bottomRadius:shape.y];
+		CGFloat top = size.height - 6 - r * 64;
+		[[NSColor colorWithCalibratedWhite:0.3 alpha:1] setFill];
+		NSRectFill(NSMakeRect(0, top, size.width, 1));
+		CGContextRef cg = [ctx CGContext];
+		CGContextSaveGState(cg);
+		CGContextTranslateCTM(cg, round((size.width - NSWidth(f)) / 2), top - NSHeight(f));
+		CAShapeLayer *fillLayer = [[[notch layer] sublayers] objectAtIndex:0];
+		[fillLayer setFillColor:[[NSColor whiteColor] CGColor]];
+		[fillLayer renderInContext:cg];
+		CGContextRestoreGState(cg);
+	}
+	[NSGraphicsContext restoreGraphicsState];
+	NSString *path = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%02ld-%@.png", (long)++shot, name]];
+	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
+	printf("  shot %s\n", [path UTF8String]);
+}
+
 #pragma mark The script
 
 - (void)then:(NSTimeInterval)delay do:(void (^)(void))block
@@ -268,8 +374,37 @@ static SWSelfTest *gSelfTest;
 	[steps addObject:[NSArray arrayWithObjects:[NSNumber numberWithDouble:delay], [[block copy] autorelease], nil]];
 }
 
+// A step that waits, up to a deadline, for something to become true.
+// Animations are timer-driven, and macOS runs the timers of this hidden test
+// window in bursts, so waiting on the outcome is steadier than a fixed delay.
+- (void)waitUntil:(BOOL (^)(void))condition timeout:(NSTimeInterval)timeout
+{
+	[steps addObject:[NSArray arrayWithObjects:[NSNumber numberWithDouble:0], [[^{} copy] autorelease],
+					  [[condition copy] autorelease], [NSNumber numberWithDouble:timeout], nil]];
+}
+
+- (BOOL)morphSettled
+{
+	return [[self chrome] valueForKey:@"morphTimer"] == nil;
+}
+
 - (void)runNext
 {
+	if ([steps count] > 0 && [[steps objectAtIndex:0] count] > 2)
+	{
+		NSArray *wait = [steps objectAtIndex:0];
+		BOOL (^condition)(void) = [wait objectAtIndex:2];
+		CFTimeInterval now = CACurrentMediaTime();
+		if (waitStart == 0)
+			waitStart = now;
+		if (!condition() && now - waitStart < [[wait objectAtIndex:3] doubleValue])
+		{
+			[self performSelector:@selector(runNext) withObject:nil afterDelay:0.05];
+			return;
+		}
+		waitStart = 0;
+		[steps removeObjectAtIndex:0];
+	}
 	if ([steps count] == 0)
 	{
 		printf("selftest finished: %ld failure(s)\n", (long)failures);
@@ -288,6 +423,7 @@ static SWSelfTest *gSelfTest;
 - (void)start
 {
 	outDir = [[[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_OUT"] retain];
+
 	[[NSFileManager defaultManager] createDirectoryAtPath:outDir withIntermediateDirectories:YES attributes:nil error:NULL];
 	steps = [[NSMutableArray alloc] init];
 	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
@@ -326,26 +462,45 @@ static SWSelfTest *gSelfTest;
 		[t snap:@"drawn"];
 	}];
 
-	// The toolbox: a bead at the top edge that morphs open into the toolbar
+	// The toolbox: a small notch hanging from the top edge, which grows into
+	// the toolbar when the pointer comes up to it
 	[self then:0.1 do:^{
-		[t check:![[t chrome] expanded] && NSWidth([[[t chrome] toolbar] frame]) < 120 what:@"the toolbox starts folded into a small pill"];
-		[[t chrome] setPinned:YES];
+		NSRect bar = [[[t chrome] toolbar] frame], content = [[[t window] contentView] bounds];
+		[t check:![[t chrome] expanded] && NSWidth(bar) < 160 && NSHeight(bar) < 16 what:@"the toolbox starts as a small notch"];
+		[t check:NSMaxY(bar) == NSMaxY(content) && fabs(NSMidX(bar) - NSMidX(content)) <= 1 what:@"...hanging from the middle of the top edge"];
+		[t startSampling];
+		// The pointer comes up to the top edge, over the canvas
+		[t mouse:NSEventTypeMouseMoved at:NSMakePoint(NSMidX([[t view] bounds]) + 60, 12) flags:0];
 	}];
-	[self then:0.25 do:^{
-		CGFloat w = NSWidth([[[t chrome] toolbar] frame]);
-		[t check:w > 200 what:@"pinning morphs the toolbox open"];
-	}];
-	[self then:0.8 do:^{
+	[self waitUntil:^BOOL{ return [[t chrome] expanded] && [t morphSettled]; } timeout:4];
+	[self then:0.1 do:^{
+		NSArray *frames = [t stopSampling];
 		NSRect bar = [[[t chrome] toolbar] frame], content = [[[t window] contentView] bounds];
 		printf("  toolbar %.0f x %.0f in a %.0f-wide window (min %.0f)\n", NSWidth(bar), NSHeight(bar),
 			   NSWidth(content), [[t window] contentMinSize].width);
-		[t check:[[t chrome] expanded] && NSHeight(bar) > 40 what:@"...into the full toolbar"];
-		[t check:NSContainsRect(content, bar) && fabs(NSMidX(bar) - NSMidX(content)) <= 1 what:@"...centred at the top"];
+		[t check:[[t chrome] expanded] && NSHeight(bar) >= 44 && NSMaxY(bar) == NSMaxY(content) what:@"hovering the top edge grows it into the toolbar"];
+		[t check:fabs(NSMidX(bar) - NSMidX(content)) <= 1 what:@"...still centred"];
+		CGFloat maxW = 0, maxH = 0;
+		for (NSValue *v in frames) { maxW = MAX(maxW, NSWidth([v rectValue])); maxH = MAX(maxH, NSHeight([v rectValue])); }
+		printf("  opening: %lu frames, widest %.0f (settles at %.0f), deepest %.1f (settles at %.0f)\n",
+			   (unsigned long)[frames count], maxW, NSWidth(bar), maxH, NSHeight(bar));
+		[t check:maxW <= NSWidth(bar) * 1.04 && maxH <= NSHeight(bar) * 1.06 what:@"...settling with no more than a slight overshoot"];
+		[t filmstrip:frames name:@"notch-opening"];
 		[t snap:@"toolbar-open"];
+		
+		// A click on a tool in the notch, through the window: the notch
+		// sits under the invisible title bar, which mustn't eat it
+		NSButton *eraser = [[[t chrome] valueForKey:@"toolButtons"] objectForKey:@"Eraser"];
+		NSPoint at = [eraser convertPoint:NSMakePoint(NSMidX([eraser bounds]), NSMidY([eraser bounds])) toView:nil];
+		[t windowMouse:NSEventTypeLeftMouseDown at:at];
+		[t windowMouse:NSEventTypeLeftMouseUp at:at];
+		[t check:[[tc currentTool] isEqualToString:@"Eraser"] what:@"clicking a tool in the notch picks it"];
 		// The widest it gets: a shape tool adds its fill-style button
 		[tc selectToolNamed:@"Rectangle"];
+		[[t chrome] setPinned:YES];
 	}];
-	[self then:0.8 do:^{
+	[self waitUntil:^BOOL{ return [t morphSettled]; } timeout:4];
+	[self then:0.1 do:^{
 		NSRect bar = [[[t chrome] toolbar] frame];
 		printf("  toolbar with a shape tool: %.0f wide\n", NSWidth(bar));
 		[t check:NSWidth(bar) + 84 + 12 <= [[t window] contentMinSize].width what:@"...even with a shape tool's options, clear of the traffic lights"];
@@ -368,11 +523,34 @@ static SWSelfTest *gSelfTest;
 		[t snap:@"toolbar-shape-tool"];
 		[tc selectToolNamed:@"Brush"];
 		[[t chrome] setPinned:NO];
+		[t startSampling];
 		[[t chrome] pointerMovedTo:NSMakePoint(40, 40)];
 	}];
-	[self then:1.2 do:^{
-		[t check:![[t chrome] expanded] && NSWidth([[[t chrome] toolbar] frame]) < 120 what:@"unpinned and left alone, it folds away again"];
+	[self waitUntil:^BOOL{ return ![[t chrome] expanded] && [t morphSettled]; } timeout:4];
+	[self then:0.1 do:^{
+		NSArray *frames = [t stopSampling];
+		[t filmstrip:frames name:@"notch-closing"];
+		[t check:![[t chrome] expanded] && NSWidth([[[t chrome] toolbar] frame]) < 160 what:@"unpinned and left alone, it folds back into the notch"];
 		[t snap:@"toolbar-folded"];
+		
+		// The colour swatches and the stroke widths (their menus are just
+		// containers; what they do is checked here, and the swatches pictured)
+		SWCanvasChrome *chrome = [t chrome];
+		NSColor *ink = [[[tc foregroundColor] retain] autorelease];
+		NSArray *swatches = [NSClassFromString(@"SWCanvasChrome") performSelector:@selector(swatches)];
+		[chrome setValue:[NSNumber numberWithBool:YES] forKey:@"editingInk"];
+		[chrome performSelector:@selector(swatchChosen:) withObject:[swatches objectAtIndex:5]];
+		[t check:[t color:[tc foregroundColor] is:[swatches objectAtIndex:5]] what:@"picking a swatch sets the ink"];
+		[tc setForegroundColor:ink];
+		NSView *grid = [[[NSClassFromString(@"SWSwatchGrid") alloc] performSelector:@selector(initWithColors:current:target:action:)
+			withObject:swatches withObject:ink] autorelease];
+		[t snapView:grid name:@"swatches"];
+		NSMenuItem *five = [[[NSMenuItem alloc] initWithTitle:@"5" action:NULL keyEquivalent:@""] autorelease];
+		[five setTag:5];
+		NSInteger width = [tc lineWidthDisplay];
+		[chrome performSelector:@selector(strokeChosen:) withObject:five];
+		[t check:[tc lineWidthDisplay] == 5 what:@"the stroke menu sets the width"];
+		[tc setLineWidthDisplay:width];
 	}];
 
 	[self then:0.2 do:^{

@@ -230,15 +230,10 @@ NSString * const kSWUndoKey = @"UndoLevels";
 }
 
 
-// Makes the toolbox panel appear and disappear
+// The old floating palette is gone; its menu item is removed, but a stray
+// key equivalent from the nib still lands here
 - (IBAction)showToolboxPanel:(id)sender
 {
-	SWToolboxController *toolboxPanel = [SWToolboxController sharedToolboxPanelController];
-	if ([[toolboxPanel window] isVisible]) {
-		[toolboxPanel close];
-	} else {
-		[toolboxPanel showWindow:self];
-	}
 }
 
 - (IBAction)showPreferencePanel:(id)sender
