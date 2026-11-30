@@ -27,4 +27,23 @@
 	return NO;
 }
 
+// Paintbrush's floating palette still holds the tool state, but the tools
+// live in each window's toolbox now: whatever tries to bring the palette on
+// screen (saved window state, app activation, an old menu item), it stays off
+- (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)otherWin
+{
+	if (place == NSWindowOut)
+		[super orderWindow:place relativeTo:otherWin];
+}
+
+- (BOOL)isRestorable
+{
+	return NO;
+}
+
+- (BOOL)hidesOnDeactivate
+{
+	return YES;
+}
+
 @end

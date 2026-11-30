@@ -20,12 +20,14 @@
 #import <Cocoa/Cocoa.h>
 
 @class SWDocument;
-@class SWGlassView;
+@class SWNotchView;
 @class SWLayer;
+@class SWColorDots;
 
-// Everything floating over a document's canvas, in glass:
-//  - the toolbox, a small pill at the top edge that morphs open into the full
-//    toolbar when the pointer comes near it (or stays open when pinned)
+// Everything over a document's canvas:
+//  - the toolbox, a small notch hanging from the top edge of the window that
+//    grows into the full toolbar when the pointer comes near (or stays open
+//    when pinned)
 //  - the breadcrumbs of nested canvases, bottom left
 //  - the zoom, bottom right
 //  - messages and hover hints, bottom centre
@@ -33,35 +35,34 @@
 {
 	NSWindow *window;		// weak
 	SWDocument *document;	// weak
-	
+
 	// The toolbox
-	SWGlassView *toolbar;
+	SWNotchView *toolbar;
 	NSView *toolbarContent;
 	NSStackView *toolStack;
 	NSMutableDictionary *toolButtons;
 	NSButton *fillControl;	// one button that cycles outline → filled → both
 	NSButton *transparencyButton;
-	NSSlider *strokeSlider;
-	NSTextField *strokeLabel;
-	NSColorWell *frontWell;
-	NSColorWell *backWell;
+	NSButton *strokeButton;
+	SWColorDots *colorDots;
 	NSButton *pinButton;
 	BOOL expanded;
 	BOOL pinned;
+	BOOL observing;
+	BOOL editingInk;		// which colour the Colors panel is changing
+
+	// The notch's shape, as it is and where it's going
 	NSTimer *morphTimer;
 	NSTimer *collapseTimer;
 	CFTimeInterval morphStart;
-	NSRect morphFrom;
-	CGFloat contentAlphaFrom;
-	BOOL observing;
-	
+	CGFloat bodyW, bodyH, flareNow, radiusNow, alphaNow;
+	CGFloat fromW, fromH, fromFlare, fromRadius, fromAlpha;
+
 	// The rest
-	SWGlassView *crumbs;
-	NSPathControl *pathControl;
+	NSStackView *crumbs;
 	NSArray *layers;
-	SWGlassView *zoomPill;
 	NSButton *zoomButton;
-	SWGlassView *toast;
+	SWNotchView *toast;
 	NSTextField *toastLabel;
 	NSString *toastText;
 	NSString *hintText;
@@ -81,6 +82,6 @@
 
 @property (nonatomic) BOOL pinned;
 @property (readonly) BOOL expanded;
-@property (readonly) SWGlassView *toolbar;
+@property (readonly) SWNotchView *toolbar;
 
 @end

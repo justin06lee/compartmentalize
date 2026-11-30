@@ -11,21 +11,21 @@
 
 ---
 
-Compartmentalize is a fork of [Paintbrush](https://sourceforge.net/projects/paintbrush/), the classic MS Paint-style bitmap editor for macOS. It keeps Paintbrush's tools and pixel-art feel, wraps them in a full-bleed window with Liquid Glass controls, and changes two things:
+Compartmentalize is a fork of [Paintbrush](https://sourceforge.net/projects/paintbrush/), the classic MS Paint-style bitmap editor for macOS. It keeps Paintbrush's tools and pixel-art feel, wraps them in a full-bleed window with a few quiet, minimal controls, and changes two things:
 
 - **The canvas is infinite.** There is no image size: pan forever and draw anywhere, and the canvas grows wherever you draw.
 - **Boxes are doors.** Draw a closed shape, give it "dream layering" with the Dream tool, and click it: the window dives into the box, and you're on a fresh infinite canvas that lives inside it. Boxes inside that canvas lead deeper still. From the outside, a box is just your drawing with a faint lavender tint: what's inside stays inside until you go in.
 
-It needs macOS 13 or later. On macOS 26 and later the controls are real Liquid Glass; on 13–15 they're frosted blur.
+It needs macOS 13 or later.
 
 ## The window
 
-There's no title bar or toolbar strip, only the canvas and a few glass controls floating on it:
+There's no title bar or toolbar strip, only the canvas and a few controls on it:
 
-- **The toolbox** is a small pill at the top centre. Move the pointer up to the top edge and it morphs open into the full toolbar: the tools, the shape style (outline / filled / both, for shape tools), the stroke width, the ink and background colours, and a pin. It folds away again when you move off it. Pin it, or use View ▸ Keep Tools Visible (**⌥⌘T**), to keep it open.
-- **The breadcrumbs** at the bottom left show which canvas you're on. Click a level to climb back up to it.
+- **The toolbox** is a small notch hanging from the middle of the window's top edge: black in light mode, white in dark mode. Move the pointer up to the top edge and the notch grows down into the full toolbar: the tools as icons, the shape style (outline / filled / both, for shape tools), the stroke width (a menu of line weights), the ink and background colours (two overlapping dots; click one for swatches, Swap Colours and More Colours…), and a pin. It folds back into the notch when you move away. Pin it, or use View ▸ Keep Tools Visible (**⌥⌘T**), to keep it open.
+- **The breadcrumbs** at the bottom left show which canvas you're on, as plain text. Click a level to climb back up to it.
 - **The zoom** at the bottom right. Click it for 100%.
-- Hints and messages appear in a pill at the bottom centre.
+- Hints and messages appear in a small capsule at the bottom centre, in the same colours as the notch.
 
 It's dark by default. View ▸ Appearance switches between Dark, Light and following the system. A new canvas takes the appearance's colours (near-black with white ink, or white with black ink).
 
@@ -70,7 +70,7 @@ That builds `build/Compartmentalize.app`, installs it to `/Applications`, puts a
 - `make install` installs the built app and the launcher.
 - `make update` quits the running app, removes the installed one, rebuilds from scratch, reinstalls and relaunches.
 
-There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, opens and folds the toolbox, pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned (passed as arguments, so your own settings aren't touched).
+There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, opens and folds the toolbox (and clicks a tool inside it), pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned (passed as arguments, so your own settings aren't touched).
 
 ## How it works
 
@@ -82,7 +82,7 @@ Each canvas has a colour of its own for the space beyond its bitmap. The paint b
 
 Only what's on screen is drawn. The paint view (`Sources/SWTileCache.m`) cuts the bitmap and the in-progress stroke buffer into 256-pixel tiles, draws only the tiles in view (skipping empty parts of the stroke buffer), and re-renders a tile only when a tool changes pixels inside it. Panning, zooming and hovering redraw from those tiles without touching the bitmap.
 
-The glass chrome is `Sources/SWCanvasChrome.m` on top of `Sources/SWGlassView.m`, which uses `NSGlassEffectView` where it exists and `NSVisualEffectView` otherwise. The toolbox's open/close is a spring animation stepped at 120 Hz: the width leads with a little overshoot and the height follows, so the pill stretches into the bar like a droplet. Paintbrush's original floating palette is still loaded but never shown; it remains the source of truth for the current tool and colours, and the glass toolbar mirrors it.
+The chrome is `Sources/SWCanvasChrome.m`. The notch is `Sources/SWNotchView.m`: a shape layer whose path is flat on top, curves in at the shoulders and rounds off at the bottom, filled with the opposite of the window's appearance; its contents use the opposite appearance too, and are clipped to the same path. Opening and closing is one spring, stepped at 120 Hz, applied to the notch's width, depth, shoulders and corners together. Opening settles with a hair of overshoot; closing tucks straight back in. The tools ride the notch's bottom edge, so they come down with it, and fade in once there's room. Paintbrush's original floating palette is still loaded, because it holds the current tool and colours, but it can never be shown; the toolbar mirrors it.
 
 ## Credits and license
 
