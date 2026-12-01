@@ -793,6 +793,10 @@ static CGFloat SWEaseInOut(CGFloat t)
 	rightDragging = NO;
 	if (transitionTimer || isPanning)
 		return;
+	// A right-click on a window in the background doesn't erase (and, as
+	// everywhere on the Mac, doesn't bring the app forward either)
+	if (![self windowIsFocused])
+		return;
 	// Drops a borrowed selection, as any click away from it would
 	[toolbox tieUpLooseEndsForCurrentTool];
 	SWTool *eraser = [toolbox toolForLabel:@"Eraser"];
@@ -1218,9 +1222,17 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
+- (BOOL)windowIsFocused
+{
+	return [[self window] isKeyWindow] && [NSApp isActive];
+}
+
+
+// The click that brings the window forward only does that: no stray dot.
+// (AppKit asks only when the window isn't the focused one.)
 - (BOOL)acceptsFirstMouse:(NSEvent *)event
 {
-	return YES;
+	return [self windowIsFocused];
 }
 
 

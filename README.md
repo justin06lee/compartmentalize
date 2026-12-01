@@ -61,6 +61,8 @@ Each tool has a one-key shortcut while the canvas has focus: **B** brush, **E** 
 
 The brush keeps the normal pointer; its tip is where the ink goes.
 
+When the window isn't the focused one, the first click only brings it forward; it doesn't draw. (You can still drag the window by the notch straight away.)
+
 ## Files
 
 Documents save as `.compartment` files, which hold the whole tree of canvases: every canvas's pixels, every box's shape, and where you were looking on each canvas. Opening a PNG, JPEG, GIF, BMP or TIFF starts a new document with that image at the top-left of the canvas. Saving it creates a `.compartment` file; use Export to get a PNG back out.

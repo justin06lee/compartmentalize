@@ -30,6 +30,7 @@
 #import "SWCanvasChrome.h"
 #import "SWNotchView.h"
 #import "SWIcons.h"
+#import <objc/runtime.h>
 #import "SWToolList.h"
 #import "SWToolbox.h"
 
@@ -51,6 +52,15 @@
 
 static SWSelfTest *gSelfTest;
 
+// The test window is never focused (the test mustn't take focus from you),
+// so it stands in for a focused window; the unfocused case is tested apart
+static BOOL gPretendFocused = YES;
+static IMP gRealWindowIsFocused;
+static BOOL SWTestWindowIsFocused(id self, SEL _cmd)
+{
+	return gPretendFocused ? YES : ((BOOL (*)(id, SEL))gRealWindowIsFocused)(self, _cmd);
+}
+
 @implementation SWSelfTest
 
 + (void)load
@@ -68,6 +78,8 @@ static SWSelfTest *gSelfTest;
 													  object:nil
 													   queue:nil
 												  usingBlock:^(NSNotification *n) {
+		Method m = class_getInstanceMethod([SWPaintView class], @selector(windowIsFocused));
+		gRealWindowIsFocused = method_setImplementation(m, (IMP)SWTestWindowIsFocused);
 		gSelfTest = [[SWSelfTest alloc] init];
 		[gSelfTest performSelector:@selector(start) withObject:nil afterDelay:1.0];
 	}];
@@ -1152,6 +1164,20 @@ static SWSelfTest *gSelfTest;
 		[[t view] mouseUp:up];
 		[t check:[t darkPixelsInViewRect:between] == before
 			what:@"a stray drag or button-up (like the end of a window drag) draws nothing"];
+		[t finishEventCycle];
+	}];
+	// A window in the background: the click that focuses it draws nothing
+	[self then:0.2 do:^{
+		gPretendFocused = NO;
+		[t check:![[t view] windowIsFocused] what:@"(the test window is in the background)"];
+		NSRect spot = NSMakeRect(560, 640, 40, 30);
+		NSUInteger before = [t darkPixelsInViewRect:spot];
+		[t click:NSMakePoint(580, 655) flags:0];
+		[t check:[t darkPixelsInViewRect:spot] == before what:@"clicking a window in the background only focuses it, no dot"];
+		[t mouse:NSEventTypeRightMouseDown at:NSMakePoint(580, 655) flags:0];
+		[t check:![[[t doc] toolbox] isBorrowing] what:@"...and a right-click there doesn't start erasing"];
+		[t mouse:NSEventTypeRightMouseUp at:NSMakePoint(580, 655) flags:0];
+		gPretendFocused = YES;
 		[t finishEventCycle];
 	}];
 	[self then:0.2 do:^{ [t snap:@"final"]; }];
