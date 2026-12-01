@@ -114,6 +114,12 @@
 // the current appearance; an "infinite" bucket fill changes it.
 @property (nonatomic, retain) NSColor *canvasColor;
 
+// The canvas colour exactly as the Background stores it
+- (uint32_t)canvasPixel;
+
+// Nothing drawn on any layer, and the canvas its plain default colour
+- (BOOL)isEmpty;
+
 // Is this pixel untouched canvas, as you see it?
 - (BOOL)isCanvasColorAtImagePoint:(NSPoint)point inImage:(NSBitmapImageRep *)image;
 
