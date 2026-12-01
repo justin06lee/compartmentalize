@@ -40,6 +40,9 @@
 	NSArray *lastShapes;
 	NSTimer *sampler;
 	CFTimeInterval waitStart;
+@public
+	BOOL zoomsOnDoubleClick;
+	NSRect frameBeforeZoom;
 }
 @end
 
@@ -274,12 +277,29 @@ static SWSelfTest *gSelfTest;
 	return [[self doc] valueForKey:@"chrome"];
 }
 
+- (NSEvent *)windowEvent:(NSEventType)type at:(NSPoint)windowPoint clicks:(NSInteger)clicks
+{
+	return [NSEvent mouseEventWithType:type location:windowPoint modifierFlags:0
+							 timestamp:[[NSProcessInfo processInfo] systemUptime]
+						  windowNumber:[[self window] windowNumber] context:nil eventNumber:0 clickCount:clicks pressure:1.0];
+}
+
+- (void)windowMouse:(NSEventType)type at:(NSPoint)windowPoint clicks:(NSInteger)clicks
+{
+	[[self window] sendEvent:[self windowEvent:type at:windowPoint clicks:clicks]];
+}
+
 - (void)windowMouse:(NSEventType)type at:(NSPoint)windowPoint
 {
-	NSEvent *e = [NSEvent mouseEventWithType:type location:windowPoint modifierFlags:0
-								   timestamp:[[NSProcessInfo processInfo] systemUptime]
-								windowNumber:[[self window] windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1.0];
-	[[self window] sendEvent:e];
+	[self windowMouse:type at:windowPoint clicks:1];
+}
+
+// The middle of the notch, in window coordinates
+- (NSPoint)notchPoint
+{
+	NSView *notch = [[self chrome] toolbar];
+	NSRect b = [notch bounds];
+	return [notch convertPoint:NSMakePoint(NSMidX(b), NSMidY(b)) toView:nil];
 }
 
 // Record the notch's shape every frame while it moves
@@ -463,14 +483,28 @@ static SWSelfTest *gSelfTest;
 	}];
 
 	// The toolbox: a small notch hanging from the top edge, which grows into
-	// the toolbar when the pointer comes up to it
+	// the toolbar when it's clicked
 	[self then:0.1 do:^{
 		NSRect bar = [[[t chrome] toolbar] frame], content = [[[t window] contentView] bounds];
 		[t check:![[t chrome] expanded] && NSWidth(bar) < 160 && NSHeight(bar) < 16 what:@"the toolbox starts as a small notch"];
 		[t check:NSMaxY(bar) == NSMaxY(content) && fabs(NSMidX(bar) - NSMidX(content)) <= 1 what:@"...hanging from the middle of the top edge"];
+		// Hovering at the top edge isn't enough
+		[t mouse:NSEventTypeMouseMoved at:NSMakePoint(NSMidX([[t view] bounds]) + 10, 4) flags:0];
+	}];
+	[self then:0.4 do:^{
+		[t check:![[t chrome] expanded] && [t morphSettled] what:@"hovering the notch doesn't open it"];
+		// A drag on the notch moves the window instead of opening it
+		NSPoint at = [t notchPoint];
+		[NSApp postEvent:[t windowEvent:NSEventTypeLeftMouseDragged at:NSMakePoint(at.x + 40, at.y - 10) clicks:1] atStart:NO];
+		[t windowMouse:NSEventTypeLeftMouseDown at:at];
+		[t windowMouse:NSEventTypeLeftMouseUp at:NSMakePoint(at.x + 40, at.y - 10)];
+	}];
+	[self then:0.4 do:^{
+		[t check:![[t chrome] expanded] what:@"dragging the notch doesn't open it"];
 		[t startSampling];
-		// The pointer comes up to the top edge, over the canvas
-		[t mouse:NSEventTypeMouseMoved at:NSMakePoint(NSMidX([[t view] bounds]) + 60, 12) flags:0];
+		NSPoint at = [t notchPoint];
+		[t windowMouse:NSEventTypeLeftMouseDown at:at];
+		[t windowMouse:NSEventTypeLeftMouseUp at:at];
 	}];
 	[self waitUntil:^BOOL{ return [[t chrome] expanded] && [t morphSettled]; } timeout:4];
 	[self then:0.1 do:^{
@@ -478,7 +512,7 @@ static SWSelfTest *gSelfTest;
 		NSRect bar = [[[t chrome] toolbar] frame], content = [[[t window] contentView] bounds];
 		printf("  toolbar %.0f x %.0f in a %.0f-wide window (min %.0f)\n", NSWidth(bar), NSHeight(bar),
 			   NSWidth(content), [[t window] contentMinSize].width);
-		[t check:[[t chrome] expanded] && NSHeight(bar) >= 44 && NSMaxY(bar) == NSMaxY(content) what:@"hovering the top edge grows it into the toolbar"];
+		[t check:[[t chrome] expanded] && NSHeight(bar) >= 40 && NSMaxY(bar) == NSMaxY(content) what:@"clicking the notch grows it into the toolbar"];
 		[t check:fabs(NSMidX(bar) - NSMidX(content)) <= 1 what:@"...still centred"];
 		CGFloat maxW = 0, maxH = 0;
 		for (NSValue *v in frames) { maxW = MAX(maxW, NSWidth([v rectValue])); maxH = MAX(maxH, NSHeight([v rectValue])); }
@@ -495,6 +529,29 @@ static SWSelfTest *gSelfTest;
 		[t windowMouse:NSEventTypeLeftMouseDown at:at];
 		[t windowMouse:NSEventTypeLeftMouseUp at:at];
 		[t check:[[tc currentTool] isEqualToString:@"Eraser"] what:@"clicking a tool in the notch picks it"];
+		
+		// A double-click on the notch is the title bar's double-click
+		NSString *action = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
+		zoomsOnDoubleClick = !action || [action isEqualToString:@"Maximize"] || [action isEqualToString:@"Fill"];
+		frameBeforeZoom = [[t window] frame];
+		if (zoomsOnDoubleClick)
+		{
+			NSView *notch = [[t chrome] toolbar];
+			NSPoint edge = [notch convertPoint:NSMakePoint(NSMinX([notch bounds]) + [[[t chrome] toolbar] flare] + 4, NSMidY([notch bounds])) toView:nil];
+			[t windowMouse:NSEventTypeLeftMouseDown at:edge clicks:2];
+			[t windowMouse:NSEventTypeLeftMouseUp at:edge clicks:2];
+		}
+	}];
+	[self waitUntil:^BOOL{ return !t->zoomsOnDoubleClick || !NSEqualRects([[t window] frame], t->frameBeforeZoom); } timeout:3];
+	[self then:0.3 do:^{
+		if (t->zoomsOnDoubleClick)
+		{
+			[t check:!NSEqualRects([[t window] frame], t->frameBeforeZoom) && [[t chrome] expanded]
+				what:@"double-clicking the open toolbar's edge zooms the window, like a title bar"];
+			[[t window] setFrame:t->frameBeforeZoom display:YES];
+		}
+		else
+			printf("  (title-bar double-click is set to something other than zoom here; not checked)\n");
 		// The widest it gets: a shape tool adds its fill-style button
 		[tc selectToolNamed:@"Rectangle"];
 		[[t chrome] setPinned:YES];

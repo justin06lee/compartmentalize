@@ -31,12 +31,11 @@
 #define kSWFoldedHeight		11.0
 #define kSWFoldedFlare		6.0
 #define kSWFoldedRadius		6.0
-#define kSWOpenHeight		50.0
+#define kSWOpenHeight		42.0
 #define kSWOpenFlare		12.0
-#define kSWOpenRadius		22.0
+#define kSWOpenRadius		18.0
 #define kSWOpenPadding		9.0
 
-#define kSWHotZoneDepth		34.0
 #define kSWEdgeInset		14.0
 #define kSWToastHeight		30.0
 #define kSWLightsClearance	84.0	// keep the toolbox right of the window's traffic lights
@@ -105,6 +104,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[super drawRect:dirtyRect];
 }
 
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 
 @end
@@ -186,6 +186,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[chrome showColorMenuForInk:ink from:self];
 }
 
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 
 @end
@@ -319,13 +320,14 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 #pragma mark - The strip the tools sit on
 
-// Clicks between the tools don't drag the window from under the title bar
+// Clicks between the tools pass up to the notch, which handles drags and
+// double-clicks like a title bar
 @interface SWToolbarStrip : NSView
 @end
 
 @implementation SWToolbarStrip
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
-- (void)mouseDown:(NSEvent *)event {}
 @end
 
 
@@ -452,6 +454,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		radiusNow = expanded ? kSWOpenRadius : kSWFoldedRadius;
 		alphaNow = expanded ? 1 : 0;
 		[self applyShape];
+		[toolbar setToolTip:expanded ? nil : NSLocalizedString(@"Tools: click to open, drag to move the window", nil)];
 		
 		// Draw the tools once now, offscreen, so the first time the notch
 		// opens doesn't stall on laying out and rasterising every icon
@@ -647,6 +650,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 	toolbar = [[SWNotchView alloc] initWithFrame:NSMakeRect(0, 0, kSWFoldedWidth + 2 * kSWFoldedFlare, kSWFoldedHeight) capsule:NO];
 	[[toolbar contentView] addSubview:toolbarContent];
+	[toolbar setClickTarget:self];
+	[toolbar setClickAction:@selector(notchClicked:)];
 	[toolbar addTrackingArea:[[[NSTrackingArea alloc] initWithRect:NSZeroRect
 														   options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
 															 owner:self userInfo:nil] autorelease]];
@@ -722,6 +727,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 			return;
 	}
 	expanded = expand;
+	[toolbar setToolTip:expand ? nil : NSLocalizedString(@"Tools: click to open, drag to move the window", nil)];
 	fromW = bodyW; fromH = bodyH; fromFlare = flareNow; fromRadius = radiusNow; fromAlpha = alphaNow;
 	morphStart = CACurrentMediaTime();
 	if (!morphTimer)
@@ -776,15 +782,28 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 #pragma mark Showing and hiding
 
+// Opened by a click on the notch; folded again once the pointer moves away
+- (void)notchClicked:(id)sender
+{
+	if (expanded)
+		return;
+	openedAt = CACurrentMediaTime();
+	[self morphToExpanded:YES];
+}
+
+
+// A double-click is the title bar's: if its first click opened the notch,
+// fold it back
+- (void)notchDoubleClicked:(id)sender
+{
+	if (!pinned && expanded && CACurrentMediaTime() - openedAt < [NSEvent doubleClickInterval] + 0.1)
+		[self morphToExpanded:NO];
+}
+
+
 - (BOOL)isNearToolbar:(NSPoint)p
 {
-	NSRect cb = [[window contentView] bounds];
-	NSRect open = [self expandedFrame];
-	if (expanded)
-		return NSPointInRect(p, NSInsetRect(open, -28, -28));
-	// The hot zone: the top edge, above where the toolbox would open
-	NSRect zone = NSMakeRect(NSMinX(open) - 24, NSMaxY(cb) - kSWHotZoneDepth, NSWidth(open) + 48, kSWHotZoneDepth);
-	return NSPointInRect(p, zone);
+	return NSPointInRect(p, NSInsetRect([self expandedFrame], -24, -24));
 }
 
 
@@ -798,13 +817,13 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)pointerMovedTo:(NSPoint)windowPoint
 {
+	if (!expanded)
+		return;
 	NSPoint p = [[window contentView] convertPoint:windowPoint fromView:nil];
 	if ([self isNearToolbar:p])
 	{
 		[collapseTimer invalidate];
 		collapseTimer = nil;
-		if (!expanded)
-			[self morphToExpanded:YES];
 	}
 	else
 		[self scheduleCollapse];
@@ -836,8 +855,6 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	[collapseTimer invalidate];
 	collapseTimer = nil;
-	if (!expanded)
-		[self morphToExpanded:YES];
 }
 
 

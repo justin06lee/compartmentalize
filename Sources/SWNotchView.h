@@ -35,6 +35,8 @@
 	CGFloat flare;
 	CGFloat bottomRadius;
 	BOOL capsule;
+	id clickTarget;		// weak
+	SEL clickAction;
 }
 
 - (id)initWithFrame:(NSRect)frame capsule:(BOOL)isCapsule;
@@ -46,6 +48,13 @@
 @property (readonly) NSView *contentView;	// clipped to the shape, opposite appearance
 @property (readonly) CGFloat flare;
 @property (readonly) CGFloat bottomRadius;
+
+// The notch works like a title bar: dragging it (or any empty part of it)
+// moves the window, and a double-click does whatever the system does for a
+// title bar's double-click. A plain click sends the action to the target;
+// a double-click also sends -notchDoubleClicked: if the target has it.
+@property (assign) id clickTarget;
+@property (assign) SEL clickAction;
 
 @end
 
