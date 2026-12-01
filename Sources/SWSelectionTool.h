@@ -65,6 +65,7 @@
 - (BOOL)isSelected;
 - (NSRect)clippingRect;
 - (NSRect)liftedRect;
+- (BOOL)isOnSelection:(NSPoint)imagePoint;	// inside it, or on a corner handle
 - (NSBitmapImageRep *)selectedImage;
 - (NSData *)imageData;
 - (void)setClippingRect:(NSRect)rect forImage:(NSBitmapImageRep *)image withMainImage:(NSBitmapImageRep *)image;

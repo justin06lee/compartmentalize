@@ -25,7 +25,6 @@
 
 @implementation SWToolbox
 
-@synthesize currentTool;
 
 - (id)initWithDocument:(SWDocument *)doc
 {
@@ -63,13 +62,56 @@
 	}
 	[toolList release];
 	[currentTool release];
+	[borrowedTool release];
 	[super dealloc];
+}
+
+
+- (SWTool *)currentTool
+{
+	return borrowedTool ? borrowedTool : currentTool;
+}
+
+
+- (void)updateCursor
+{
+	SWDocument *document = [[SWToolboxController sharedToolboxPanelController] activeDocument];
+	[[document paintView] cursorUpdate:nil];
+}
+
+
+- (void)borrowTool:(SWTool *)tool
+{
+	if (borrowedTool)
+		[self returnBorrowedTool];
+	[currentTool tieUpLooseEnds];
+	borrowedTool = [tool retain];
+	[self updateCursor];
+}
+
+
+- (void)returnBorrowedTool
+{
+	if (!borrowedTool)
+		return;
+	SWTool *tool = borrowedTool;
+	borrowedTool = nil;
+	[tool tieUpLooseEnds];
+	[tool release];
+	[self updateCursor];
+}
+
+
+- (BOOL)isBorrowing
+{
+	return borrowedTool != nil;
 }
 
 
 // Here's the setter for the tool: make sure you wrap up loose ends for the previous tool!
 - (void)setCurrentTool:(SWTool *)tool
 {
+	[self returnBorrowedTool];
 	[currentTool tieUpLooseEnds];
 	[tool retain];
 	[currentTool release];
@@ -119,7 +161,10 @@
 
 - (void)tieUpLooseEndsForCurrentTool
 {
-	[currentTool tieUpLooseEnds];
+	if (borrowedTool)
+		[self returnBorrowedTool];
+	else
+		[currentTool tieUpLooseEnds];
 }
 
 
