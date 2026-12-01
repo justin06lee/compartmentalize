@@ -68,7 +68,7 @@ BOOL SWAppearanceIsDark(void)
 NSColor *SWDefaultCanvasColor(void)
 {
 	if (SWAppearanceIsDark())
-		return [NSColor colorWithCalibratedRed:0.098 green:0.098 blue:0.110 alpha:1.0];
+		return [NSColor colorWithCalibratedRed:0.0 green:0.0 blue:0.0 alpha:1.0];
 	return [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:1.0];
 }
 
@@ -76,6 +76,6 @@ NSColor *SWDefaultCanvasColor(void)
 NSColor *SWDefaultInkColor(void)
 {
 	if (SWAppearanceIsDark())
-		return [NSColor colorWithCalibratedRed:0.96 green:0.96 blue:0.97 alpha:1.0];
+		return [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:1.0];
 	return [NSColor colorWithCalibratedRed:0.0 green:0.0 blue:0.0 alpha:1.0];
 }

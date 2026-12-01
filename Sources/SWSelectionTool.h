@@ -40,6 +40,13 @@
 	char direction;					// Either X or Y
 	
 	BOOL shouldOmitBackground;
+	
+	// Resizing by a corner handle: which corner (0 when not resizing), the
+	// selection as it was, and its pixels at that size
+	NSInteger resizeCorner;
+	NSRect resizeStart;
+	NSBitmapImageRep *resizeSans;
+	NSBitmapImageRep *resizeWith;
 }
 
 - (BOOL)isSelected;
