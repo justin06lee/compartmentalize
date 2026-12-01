@@ -145,6 +145,11 @@
 	// ?
 }
 
+- (void)abandonStroke
+{
+	// Tools that keep a path across a stroke forget it here
+}
+
 - (void)tieUpLooseEnds
 {
 	// Must be overridden if you want something more interesting to happen

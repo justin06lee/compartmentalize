@@ -32,6 +32,9 @@
 // allocate gigabytes of empty canvas
 #define kSWMaxGrowthRadius 2048.0
 #define kSWTransitionDuration 0.62
+// Press and hold this long, within this many points, to select instead
+#define kSWHoldToSelect 0.45
+#define kSWHoldSlop 4.0
 
 static CGFloat SWClamp(CGFloat v, CGFloat lo, CGFloat hi) { return MAX(lo, MIN(hi, v)); }
 
@@ -140,6 +143,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)dealloc
 {
 	[transitionTimer invalidate];
+	[holdTimer invalidate];
 	[bufferTiles release];
 	if (transitionParentImage) CGImageRelease(transitionParentImage);
 	if (transitionChildImage) CGImageRelease(transitionChildImage);
@@ -580,6 +584,62 @@ static CGFloat SWEaseInOut(CGFloat t)
 						 mouseEvent:MOUSE_DOWN];
 
 	[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
+
+	// Holding still instead of moving off turns this press into a selection
+	[holdTimer invalidate];
+	holdTimer = nil;
+	if ([self holdCanSelect])
+	{
+		holdViewPoint = viewPoint;
+		holdImagePoint = currentPoint;
+		holdTimer = [NSTimer timerWithTimeInterval:kSWHoldToSelect target:self selector:@selector(holdFired:)
+										  userInfo:nil repeats:NO];
+		[[NSRunLoop currentRunLoop] addTimer:holdTimer forMode:NSRunLoopCommonModes];
+	}
+}
+
+
+// The tools a press-and-hold can turn into a selection: ones that draw as
+// you drag, and haven't touched the canvas yet when the button goes down
+- (BOOL)holdCanSelect
+{
+	if (rightDragging || [toolbox isBorrowing])
+		return NO;
+	SWTool *tool = [toolbox currentTool];
+	return [tool isKindOfClass:[SWBrushTool class]] || [tool isKindOfClass:[SWEraserTool class]]
+		|| [tool isKindOfClass:[SWLineTool class]] || [tool isKindOfClass:[SWRectangleTool class]]
+		|| [tool isKindOfClass:[SWEllipseTool class]] || [tool isKindOfClass:[SWRoundedRectangleTool class]];
+}
+
+
+- (void)holdFired:(NSTimer *)timer
+{
+	holdTimer = nil;
+	if (!isPayingAttention || transitionTimer || isPanning)
+		return;
+
+	// Forget the stroke that started, and lend out the selection tool,
+	// starting from where the press was
+	SWTool *tool = [toolbox currentTool];
+	[tool abandonStroke];
+	[SWImageTools clearImage:[dataSource bufferImage]];
+	[self activeLayerDidChange];
+
+	SWSelectionTool *lasso = (SWSelectionTool *)[toolbox toolForLabel:@"Selection"];
+	if (![lasso isKindOfClass:[SWSelectionTool class]])
+		return;
+	[toolbox borrowTool:lasso];
+	[lasso lassoNextSelection];
+	[lasso setSavedPoint:holdImagePoint];
+	[lasso setFlags:0];
+	[lasso performDrawAtPoint:holdImagePoint
+				withMainImage:[dataSource mainImage]
+				  bufferImage:[dataSource bufferImage]
+				   mouseEvent:MOUSE_DOWN];
+	[self invalidateImageRect:[lasso invalidRect]];
+	[[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:NSHapticFeedbackPatternAlignment
+													   performanceTime:NSHapticFeedbackPerformanceTimeNow];
+	[[NSCursor crosshairCursor] set];
 }
 
 
@@ -589,6 +649,17 @@ static CGFloat SWEaseInOut(CGFloat t)
 	{
 		[self continuePanWithEvent:event];
 		return;
+	}
+
+	// Still deciding whether this is a hold: small wobbles don't count as
+	// moving, and don't reach the tool; moving off for real makes it a stroke
+	if (holdTimer)
+	{
+		NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+		if (hypot(p.x - holdViewPoint.x, p.y - holdViewPoint.y) <= kSWHoldSlop)
+			return;
+		[holdTimer invalidate];
+		holdTimer = nil;
 	}
 
 	if (isPayingAttention && !transitionTimer)
@@ -626,6 +697,16 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[self activeLayerDidChange];
 	}
 	
+	[holdTimer invalidate];
+	holdTimer = nil;
+
+	// A borrowed selection tool that ends up with nothing selected (too
+	// small a loop) goes straight back
+	SWTool *borrowed = [toolbox currentTool];
+	if ([toolbox isBorrowing] && !rightDragging && [borrowed isKindOfClass:[SWSelectionTool class]]
+		&& ![(SWSelectionTool *)borrowed isSelected])
+		[toolbox returnBorrowedTool];
+
 	// The stroke is over. A drag or a button-up that didn't start with a
 	// click on the canvas (dragging the window by the notch ends with one)
 	// mustn't finish a stroke that already ended.
@@ -692,8 +773,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
-// A right-drag draws a freehand selection, whatever the tool: it switches to
-// the selection tool, so the shape can then be moved, resized or copied
+// A right-drag erases, whatever the tool: the eraser is borrowed for the
+// drag, and your tool is back when you let go
 - (NSEvent *)leftEventOfType:(NSEventType)type fromRightEvent:(NSEvent *)theEvent
 {
 	return [NSEvent mouseEventWithType:type
@@ -712,16 +793,13 @@ static CGFloat SWEaseInOut(CGFloat t)
 	rightDragging = NO;
 	if (transitionTimer || isPanning)
 		return;
-	// A new freehand selection drops the one before
+	// Drops a borrowed selection, as any click away from it would
 	[toolbox tieUpLooseEndsForCurrentTool];
-	SWSelectionTool *lasso = (SWSelectionTool *)[toolbox toolForLabel:@"Selection"];
-	if (![lasso isKindOfClass:[SWSelectionTool class]])
+	SWTool *eraser = [toolbox toolForLabel:@"Eraser"];
+	if (!eraser)
 		return;
-	// Borrowed, not chosen: once the selection is dropped, the tool you
-	// were using is back
-	if ([toolbox currentTool] != lasso)
-		[toolbox borrowTool:lasso];
-	[lasso lassoNextSelection];
+	if ([toolbox currentTool] != eraser)
+		[toolbox borrowTool:eraser];
 	rightDragging = YES;
 	[self mouseDown:[self leftEventOfType:NSEventTypeLeftMouseDown fromRightEvent:theEvent]];
 }
@@ -737,10 +815,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (rightDragging)
 		[self mouseUp:[self leftEventOfType:NSEventTypeLeftMouseUp fromRightEvent:theEvent]];
 	rightDragging = NO;
-	// Nothing selected (too small a loop): straight back to the tool
-	SWTool *tool = [toolbox currentTool];
-	if ([toolbox isBorrowing] && !([tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected]))
-		[toolbox returnBorrowedTool];
+	[toolbox returnBorrowedTool];
 }
 
 

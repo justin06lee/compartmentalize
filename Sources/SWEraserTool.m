@@ -58,13 +58,24 @@
 	// see through to what's below; it happens as you go
 	if (![document isDrawingOnBackground])
 	{
+		// Nothing happens until it moves, so a press that turns into
+		// something else (a hold to select) leaves no trace
 		if (event == MOUSE_DOWN)
-			[document handleUndoWithImageData:nil frame:NSZeroRect];
+		{
+			erasing = NO;
+			return nil;
+		}
 		if (event == MOUSE_UP)
 		{
+			erasing = NO;
 			[path release];
 			path = nil;
 			return nil;
+		}
+		if (!erasing)
+		{
+			[document handleUndoWithImageData:nil frame:NSZeroRect];
+			erasing = YES;
 		}
 		SWLockFocus(mainImage);
 		[[NSGraphicsContext currentContext] setShouldAntialias:NO];
@@ -108,6 +119,13 @@
 		SWUnlockFocus(bufferImage);
 	}
 	return nil;
+}
+
+- (void)abandonStroke
+{
+	erasing = NO;
+	[path release];
+	path = nil;
 }
 
 - (NSCursor *)cursor

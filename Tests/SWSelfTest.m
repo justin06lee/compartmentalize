@@ -198,6 +198,24 @@ static SWSelfTest *gSelfTest;
 	[self finishEventCycle];
 }
 
+// Move with the button already down (pressed earlier with mouse:at:), then let go
+- (void)continueDrag:(NSArray *)points from:(NSPoint)start
+{
+	NSPoint last = start;
+	for (NSValue *v in points)
+	{
+		NSPoint p = [v pointValue];
+		NSInteger n = MAX(1, (NSInteger)(hypot(p.x - last.x, p.y - last.y) / 6));
+		for (NSInteger i = 1; i <= n; i++)
+			[self mouse:NSEventTypeLeftMouseDragged
+					 at:NSMakePoint(last.x + (p.x - last.x) * i / n, last.y + (p.y - last.y) * i / n)
+				  flags:0];
+		last = p;
+	}
+	[self mouse:NSEventTypeLeftMouseUp at:last flags:0];
+	[self finishEventCycle];
+}
+
 // Every icon, big, on a sheet, for looking at
 - (void)iconSheet:(NSArray *)names name:(NSString *)name dark:(BOOL)dark
 {
@@ -1004,7 +1022,7 @@ static SWSelfTest *gSelfTest;
 		[t finishEventCycle];
 	}];
 
-	// A right-drag draws a freehand selection, whatever the tool
+	// Press and hold still with the brush: the press becomes a freehand selection
 	[self then:0.4 do:^{
 		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
 		[t check:[ds layerCount] == 1 what:@"(back to just the Background)"];
@@ -1013,12 +1031,20 @@ static SWSelfTest *gSelfTest;
 				 [NSValue valueWithPoint:NSMakePoint(600, 556)], nil] flags:0];
 		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(720, 626)],
 				 [NSValue valueWithPoint:NSMakePoint(740, 626)], nil] flags:0];
-		[t rightDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(560, 540)],
-					  [NSValue valueWithPoint:NSMakePoint(760, 540)], [NSValue valueWithPoint:NSMakePoint(560, 640)],
-					  [NSValue valueWithPoint:NSMakePoint(561, 541)], nil]];
+		[t mouse:NSEventTypeLeftMouseDown at:NSMakePoint(560, 540) flags:0];
+		// a wobble too small to count as moving
+		[t mouse:NSEventTypeLeftMouseDragged at:NSMakePoint(562, 541) flags:0];
+	}];
+	[self waitUntil:^BOOL{ return [[[t doc] toolbox] isBorrowing]; } timeout:3];
+	[self then:0.1 do:^{
+		[t check:[[[t doc] toolbox] isBorrowing] what:@"holding the press still switches it to selecting"];
+		[t continueDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(760, 540)],
+						 [NSValue valueWithPoint:NSMakePoint(560, 640)], [NSValue valueWithPoint:NSMakePoint(561, 541)], nil]
+				   from:NSMakePoint(562, 541)];
 		SWTool *tool = [[[t doc] toolbox] currentTool];
 		[t check:[tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected]
-			what:@"right-dragging with the brush makes a selection"];
+			what:@"...and dragging on draws a freehand selection"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(555, 535, 12, 12)] == 0 what:@"...with no brush dot left where it was held"];
 		[t check:[[tc currentTool] isEqualToString:@"Brush"] && [[[t doc] toolbox] isBorrowing]
 			what:@"...borrowing the selection tool: the brush stays the chosen tool"];
 	}];
@@ -1031,14 +1057,19 @@ static SWSelfTest *gSelfTest;
 			what:@"...and then the brush is back"];
 		[t finishEventCycle];
 	}];
-	// Right-drag, move the selection by dragging it, click away: the shape
-	// lands where it was dragged, and the click only drops it
+	// Hold to select, move the selection by dragging it, click away: the
+	// shape lands where it was dragged, and the click only drops it
 	[self then:0.3 do:^{
 		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(820, 556)],
 				 [NSValue valueWithPoint:NSMakePoint(840, 556)], nil] flags:0];
-		[t rightDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(810, 540)],
-					  [NSValue valueWithPoint:NSMakePoint(860, 540)], [NSValue valueWithPoint:NSMakePoint(860, 575)],
-					  [NSValue valueWithPoint:NSMakePoint(810, 575)], [NSValue valueWithPoint:NSMakePoint(811, 541)], nil]];
+		[t mouse:NSEventTypeLeftMouseDown at:NSMakePoint(810, 540) flags:0];
+	}];
+	[self waitUntil:^BOOL{ return [[[t doc] toolbox] isBorrowing]; } timeout:3];
+	[self then:0.1 do:^{
+		[t continueDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(860, 540)],
+						 [NSValue valueWithPoint:NSMakePoint(860, 575)], [NSValue valueWithPoint:NSMakePoint(810, 575)],
+						 [NSValue valueWithPoint:NSMakePoint(811, 541)], nil]
+				   from:NSMakePoint(810, 540)];
 	}];
 	[self then:0.2 do:^{
 		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(830, 556)],
@@ -1052,6 +1083,21 @@ static SWSelfTest *gSelfTest;
 		[t check:[t darkPixelsInViewRect:NSMakeRect(815, 600, 30, 14)] > 20 && [t darkPixelsInViewRect:NSMakeRect(815, 550, 30, 14)] == 0
 			what:@"...with the shape where it was dragged"];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(290, 680, 20, 20)] == 0 what:@"...and that click draws nothing"];
+		[t finishEventCycle];
+	}];
+	// A right-drag erases, and leaves the brush chosen
+	[self then:0.3 do:^{
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(250, 650)],
+				 [NSValue valueWithPoint:NSMakePoint(350, 650)], nil] flags:0];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(260, 642, 80, 16)] > 100 what:@"(a stroke to erase)"];
+		[tc setLineWidthDisplay:10];
+		[t rightDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(240, 650)],
+					  [NSValue valueWithPoint:NSMakePoint(360, 650)], nil]];
+		[tc setLineWidthDisplay:3];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(260, 642, 80, 16)] == 0 what:@"right-dragging over it erases it"];
+		[t check:![[[t doc] toolbox] isBorrowing] && [[[[t doc] toolbox] currentTool] isKindOfClass:[SWBrushTool class]]
+				&& [[tc currentTool] isEqualToString:@"Brush"]
+			what:@"...and the brush is still the tool afterwards"];
 		[t finishEventCycle];
 	}];
 
