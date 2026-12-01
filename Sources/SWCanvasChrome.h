@@ -52,7 +52,7 @@
 	BOOL editingInk;		// which colour the Colors panel is changing
 
 	// The notch's shape, as it is and where it's going
-	NSTimer *morphTimer;
+	id morphTimer;			// a display link (macOS 14+) or a timer; either way, -invalidate
 	NSTimer *collapseTimer;
 	CFTimeInterval morphStart;
 	CGFloat bodyW, bodyH, flareNow, radiusNow, alphaNow;
