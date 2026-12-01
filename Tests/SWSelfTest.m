@@ -1060,6 +1060,26 @@ static SWSelfTest *gSelfTest;
 		[t check:all what:@"every icon is there"];
 		[t iconSheet:icons name:@"icons" dark:NO];
 	}];
+	// Letting go of the mouse somewhere the press didn't start (as at the end
+	// of dragging the window by the notch) mustn't draw anything
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(150, 680)],
+				 [NSValue valueWithPoint:NSMakePoint(200, 680)], nil] flags:0];
+		NSRect between = NSMakeRect(210, 100, 400, 560);
+		NSUInteger before = [t darkPixelsInViewRect:between];
+		NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:[t windowPoint:NSMakePoint(550, 3)]
+									modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime]
+									 windowNumber:[[t window] windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1.0];
+		NSEvent *drag = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:[t windowPoint:NSMakePoint(540, 4)]
+									  modifierFlags:0 timestamp:[[NSProcessInfo processInfo] systemUptime]
+									   windowNumber:[[t window] windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1.0];
+		[[t view] mouseDragged:drag];
+		[[t view] mouseUp:up];
+		[t check:[t darkPixelsInViewRect:between] == before
+			what:@"a stray drag or button-up (like the end of a window drag) draws nothing"];
+		[t finishEventCycle];
+	}];
 	[self then:0.2 do:^{ [t snap:@"final"]; }];
 	
 	[self runNext];

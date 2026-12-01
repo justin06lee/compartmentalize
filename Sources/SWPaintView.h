@@ -45,7 +45,7 @@
 	SWToolbox *toolbox;
 
 	NSPoint currentPoint;
-	BOOL isPayingAttention;
+	BOOL isPayingAttention;		// a stroke started on the canvas and isn't over
 
 	// Where we're looking: world point at the centre of the view, and zoom
 	SWViewState view;
