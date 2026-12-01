@@ -124,4 +124,8 @@ extern NSString * const kSWCanvasDocumentType;
 
 + (void)setWillShowSheet:(BOOL)showSheet;
 
+// An untitled document with nothing on it (even if things were drawn and
+// erased again): opening a file takes its place instead of adding a window
+- (BOOL)isBlank;
+
 @end

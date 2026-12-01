@@ -448,6 +448,31 @@
 }
 
 
+- (BOOL)isEmpty
+{
+	NSColor *c = [canvasColor colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	BOOL plain = c && ((([c redComponent] + [c greenComponent] + [c blueComponent]) < 0.01) ||
+					   (([c redComponent] + [c greenComponent] + [c blueComponent]) > 2.99));
+	if (!plain)
+		return NO;
+	uint32_t blank = [self canvasPixel];
+	for (NSUInteger i = 0; i < [paintLayers count]; i++)
+	{
+		NSBitmapImageRep *rep = [[paintLayers objectAtIndex:i] bitmap];
+		NSInteger w = [rep pixelsWide], h = [rep pixelsHigh], bpr = [rep bytesPerRow];
+		unsigned char *data = [rep bitmapData];
+		for (NSInteger row = 0; row < h; row++)
+		{
+			const uint32_t *px = (const uint32_t *)(data + row * bpr);
+			for (NSInteger x = 0; x < w; x++)
+				if (i == 0 ? px[x] != blank : (px[x] >> 24) != 0)
+					return NO;
+		}
+	}
+	return YES;
+}
+
+
 - (BOOL)isCanvasColorAtImagePoint:(NSPoint)point inImage:(NSBitmapImageRep *)image
 {
 	NSInteger x = (NSInteger)floor(point.x), y = (NSInteger)floor(point.y);

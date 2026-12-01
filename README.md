@@ -42,6 +42,7 @@ It's dark by default. View ▸ Appearance switches between Dark, Light and follo
 | Delete a box | Point at it with the Dream tool and press **Delete** (or **⌥-click** it). Its drawing stays, as a plain shape; its inner canvas goes. Undoable. Deleting or cutting a selection that covers a whole box deletes the box with it |
 | Erase quickly | **Right-drag**, whatever tool you're holding: it erases while the button's down, and your tool is back when you let go |
 | Select freehand | **Press and hold still** for about half a second with the brush, eraser, line or a shape tool, then drag around what you want: the press turns into a freehand selection (your tool stays chosen). Drag the selection to move it, drag a corner to resize it, copy, cut or delete it, and click anywhere else (or press Escape) to drop it and carry on with your tool. Or use the Selection tool, whose lasso option makes plain drags freehand |
+| Select a drawing | With the **Selection** tool, click on (or just near) a drawing: everything joined to it is selected, and nothing else. Or press and hold still with the brush and let go without moving |
 | Resize an image or selection | Select it with the **Selection** tool (or paste an image), then drag one of its corner handles. Hold **Shift** to keep its proportions |
 | Colour the whole canvas | Click open canvas with the **paint bucket**: the colour pours out forever, everywhere the canvas reaches. Inside a closed shape it fills just that shape, as usual |
 | Use layers | Click the layers icon at the bottom right, or use the **Layer** menu. **⌥⌘N** adds a layer above the one you're on; tools draw on the chosen layer only. The eye hides or shows a layer, a click chooses it, a double-click renames it. Below the list: new, duplicate (**⌘J**), move up / down (**⌘]** / **⌘[**), merge down (**⌘E**) and delete. **⌥⌘]** / **⌥⌘[** choose the layer above or below |
@@ -64,6 +65,10 @@ The brush keeps the normal pointer; its tip is where the ink goes.
 When the window isn't the focused one, the first click only brings it forward; it doesn't draw. (You can still drag the window by the notch straight away.)
 
 ## Files
+
+Opening a file while an untitled window with nothing on it is open (nothing drawn, or everything erased again) puts the file in that window's place instead of opening another one.
+
+Selections carry just the ink: moving one leaves the canvas behind, so drawings can overlap without a block of canvas covering what's underneath, and the spot it came from goes back to plain canvas. The selection options in the toolbox have a toggle (ink only, on by default) if you want to take the canvas along instead.
 
 Documents save as `.compartment` files, which hold the whole tree of canvases: every canvas's pixels, every box's shape, and where you were looking on each canvas. Opening a PNG, JPEG, GIF, BMP or TIFF starts a new document with that image at the top-left of the canvas. Saving it creates a `.compartment` file; use Export to get a PNG back out.
 

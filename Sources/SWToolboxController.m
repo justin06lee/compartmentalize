@@ -113,7 +113,8 @@ static CGFloat extraHeight = 0;
 	[self setForegroundColor:SWDefaultInkColor()];
 	[self setBackgroundColor:SWDefaultCanvasColor()];
 	[self setFillStyle:STROKE_ONLY];
-	[self setSelectionTransparency:NO];
+	// Selections carry just the ink: the canvas under them stays put
+	[self setSelectionTransparency:YES];
 	[self changeCurrentTool:toolMatrix];	
 }
 

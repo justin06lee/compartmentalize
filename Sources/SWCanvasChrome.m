@@ -655,7 +655,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 									 tip:NSLocalizedString(@"Shape style: outline, filled, or both", nil)] retain];
 	[toolStack addArrangedSubview:fillControl];
 	transparencyButton = [[self buttonWithImage:[self symbol:@"transparent"] action:@selector(transparencyClicked:)
-											tip:NSLocalizedString(@"Transparent selection: the background colour drops out", nil)] retain];
+											tip:NSLocalizedString(@"Ink only: moving a selection leaves the canvas behind (off: take the canvas along)", nil)] retain];
 	[toolStack addArrangedSubview:transparencyButton];
 	lassoButton = [[self buttonWithImage:[self symbol:@"lasso"] action:@selector(lassoClicked:)
 									 tip:NSLocalizedString(@"Freehand selection (or right-drag anywhere, with any tool)", nil)] retain];

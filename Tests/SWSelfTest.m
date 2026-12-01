@@ -551,6 +551,17 @@ static BOOL SWTestWindowIsFocused(id self, SEL _cmd)
 		// Invisible, but still drawing and taking events
 		[[t window] setAlphaValue:0.0];
 		[[tc window] setAlphaValue:0.0];
+		[t check:[[t doc] isBlank] what:@"a new window starts blank (opening a file would replace it)"];
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:2];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(60, 60)],
+				 [NSValue valueWithPoint:NSMakePoint(90, 60)], nil] flags:0];
+		[t check:![[t doc] isBlank] what:@"...not once something's drawn"];
+		[tc selectToolNamed:@"Eraser"];
+		[tc setLineWidthDisplay:10];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(50, 60)],
+				 [NSValue valueWithPoint:NSMakePoint(100, 60)], nil] flags:0];
+		[t check:[[t doc] isBlank] what:@"...and blank again once it's all erased"];
 		[tc selectToolNamed:@"Brush"];
 		[tc setLineWidthDisplay:2];
 
@@ -1166,6 +1177,42 @@ static BOOL SWTestWindowIsFocused(id self, SEL _cmd)
 			what:@"a stray drag or button-up (like the end of a window drag) draws nothing"];
 		[t finishEventCycle];
 	}];
+	// Click a drawing with the Selection tool: the whole drawing, and only it
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		// a squiggle, and a separate dash close by
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(620, 470)],
+				 [NSValue valueWithPoint:NSMakePoint(660, 490)], [NSValue valueWithPoint:NSMakePoint(700, 470)], nil] flags:0];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(720, 480)],
+				 [NSValue valueWithPoint:NSMakePoint(740, 480)], nil] flags:0];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Selection"];
+		[t click:NSMakePoint(661, 493) flags:0];	// near the squiggle, not on it
+		SWSelectionTool *sel = (SWSelectionTool *)[[[t doc] toolbox] currentTool];
+		NSRect r = [sel clippingRect];
+		NSRect vis = [[t view] visibleWorldRect];
+		NSPoint o = [[[[t view] canvasLayer] dataSource] origin];
+		CGFloat left = NSMinX(r) + o.x - NSMinX(vis), right = NSMaxX(r) + o.x - NSMinX(vis);
+		[t check:[sel isSelected] && left < 625 && right > 695 && right < 715
+			what:@"clicking near a stroke selects the whole stroke (and not the dash beside it)"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(612, 462, 96, 36)] == 0 && [t darkPixelsInViewRect:NSMakeRect(715, 472, 30, 16)] > 20
+			what:@"...lifting just its ink"];
+	}];
+	[self then:0.2 do:^{
+		// Drag it over the dash: the dash still shows through around it
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(660, 488)],
+				 [NSValue valueWithPoint:NSMakePoint(720, 488)], nil] flags:0];
+		[tc selectToolNamed:@"Brush"];	// drops it
+	}];
+	[self then:0.2 do:^{
+		[t snap:@"overlap"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(722, 477, 16, 5)] > 20
+			what:@"moving a selection over other ink doesn't cover it with a block of canvas"];
+		[t finishEventCycle];
+	}];
+
 	// A window in the background: the click that focuses it draws nothing
 	[self then:0.2 do:^{
 		gPretendFocused = NO;

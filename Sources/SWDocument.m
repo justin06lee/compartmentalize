@@ -173,6 +173,26 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		[ds release];
 	}
 
+	// Opened from a file while an empty untitled window is up: take its
+	// place, rather than leaving it behind
+	if ([self fileURL])
+	{
+		for (NSDocument *other in [[NSDocumentController sharedDocumentController] documents])
+		{
+			if (other == self || ![other isKindOfClass:[SWDocument class]] || ![(SWDocument *)other isBlank])
+				continue;
+			NSWindow *old = [[[other windowControllers] firstObject] window];
+			if (old && !([old styleMask] & NSWindowStyleMaskFullScreen))
+				[window setFrame:[old frame] display:NO];
+			[other retain];
+			dispatch_async(dispatch_get_main_queue(), ^{
+				[other close];
+				[other release];
+			});
+			break;
+		}
+	}
+
 	[self showLayer:rootLayer state:[self initialViewStateForLayer:rootLayer]];
 	[window makeFirstResponder:paintView];
 	if (![chrome pinned])
@@ -974,6 +994,14 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		return YES;
 	}
 	return [super validateUserInterfaceItem:anItem];
+}
+
+
+- (BOOL)isBlank
+{
+	if ([self fileURL] || !rootLayer || [[rootLayer portals] count] > 0)
+		return NO;
+	return [[rootLayer dataSource] isEmpty];
 }
 
 
