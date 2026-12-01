@@ -484,7 +484,7 @@ static SWSelfTest *gSelfTest;
 		for (NSValue *v in frames) { maxW = MAX(maxW, NSWidth([v rectValue])); maxH = MAX(maxH, NSHeight([v rectValue])); }
 		printf("  opening: %lu frames, widest %.0f (settles at %.0f), deepest %.1f (settles at %.0f)\n",
 			   (unsigned long)[frames count], maxW, NSWidth(bar), maxH, NSHeight(bar));
-		[t check:maxW <= NSWidth(bar) * 1.04 && maxH <= NSHeight(bar) * 1.06 what:@"...settling with no more than a slight overshoot"];
+		[t check:maxW <= NSWidth(bar) + 0.5 && maxH <= NSHeight(bar) + 0.5 what:@"...without overshooting"];
 		[t filmstrip:frames name:@"notch-opening"];
 		[t snap:@"toolbar-open"];
 		
