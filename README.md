@@ -22,7 +22,7 @@ It needs macOS 13 or later.
 
 There's no title bar or toolbar strip, only the canvas and a few controls on it:
 
-- **The toolbox** is a small notch hanging from the middle of the window's top edge: black in light mode, white in dark mode. Move the pointer up to the top edge and the notch grows down into the full toolbar: the tools as icons, the shape style (outline / filled / both, for shape tools), the stroke width (a menu of line weights), the ink and background colours (two overlapping dots; click one for swatches, Swap Colours and More Colours…), and a pin. It folds back into the notch when you move away. Pin it, or use View ▸ Keep Tools Visible (**⌥⌘T**), to keep it open.
+- **The toolbox** is a small notch hanging from the middle of the window's top edge: black in light mode, white in dark mode. Click it and the notch grows down into the full toolbar: the tools as icons, the shape style (outline / filled / both, for shape tools), the stroke width (a menu of line weights), the ink and background colours (two overlapping dots; click one for swatches, Swap Colours and More Colours…), and a pin. It folds back into the notch when the pointer moves away. Pin it, or use View ▸ Keep Tools Visible (**⌥⌘T**), to keep it open. The notch also works like a title bar: drag it (or any empty part of the open toolbar) to move the window, and double-click it for whatever your Mac does on a title-bar double-click (zoom, fill or minimise).
 - **The breadcrumbs** at the bottom left show which canvas you're on, as plain text. Click a level to climb back up to it.
 - **The zoom** at the bottom right. Click it for 100%.
 - Hints and messages appear in a small capsule at the bottom centre, in the same colours as the notch.
@@ -70,7 +70,7 @@ That builds `build/Compartmentalize.app`, installs it to `/Applications`, puts a
 - `make install` installs the built app and the launcher.
 - `make update` quits the running app, removes the installed one, rebuilds from scratch, reinstalls and relaunches.
 
-There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, opens and folds the toolbox (and clicks a tool inside it), pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned (passed as arguments, so your own settings aren't touched).
+There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, checks the toolbox opens on a click (not a hover or a drag), clicks a tool inside it, double-clicks it like a title bar, folds it, pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned (passed as arguments, so your own settings aren't touched).
 
 ## How it works
 

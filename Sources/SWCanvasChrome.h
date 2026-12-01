@@ -55,6 +55,7 @@
 	id morphTimer;			// a display link (macOS 14+) or a timer; either way, -invalidate
 	NSTimer *collapseTimer;
 	CFTimeInterval morphStart;
+	CFTimeInterval openedAt;
 	CGFloat bodyW, bodyH, flareNow, radiusNow, alphaNow;
 	CGFloat fromW, fromH, fromFlare, fromRadius, fromAlpha;
 

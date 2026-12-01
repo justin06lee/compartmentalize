@@ -175,7 +175,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[self showLayer:rootLayer state:[self initialViewStateForLayer:rootLayer]];
 	[window makeFirstResponder:paintView];
 	if (![chrome pinned])
-		[chrome showToast:NSLocalizedString(@"Tools are up top  ·  space-drag to pan", nil)];
+		[chrome showToast:NSLocalizedString(@"Click the notch for tools  ·  space-drag to pan", nil)];
 }
 
 

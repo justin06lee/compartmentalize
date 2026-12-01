@@ -47,7 +47,7 @@ NSColor *SWNotchFillColor(void)
 
 @implementation SWNotchContentView
 - (BOOL)mouseDownCanMoveWindow { return NO; }
-- (void)mouseDown:(NSEvent *)event {}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 @end
 
 
@@ -56,6 +56,8 @@ NSColor *SWNotchFillColor(void)
 @synthesize contentView;
 @synthesize flare;
 @synthesize bottomRadius;
+@synthesize clickTarget;
+@synthesize clickAction;
 
 - (id)initWithFrame:(NSRect)frame capsule:(BOOL)isCapsule
 {
@@ -179,9 +181,70 @@ NSColor *SWNotchFillColor(void)
 }
 
 
-// Clicks on the shape itself don't drag the window or reach the canvas
+// What the system does when a title bar is double-clicked
+- (void)performTitleBarDoubleClick
+{
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	NSString *action = [defaults stringForKey:@"AppleActionOnDoubleClick"];
+	if (!action && [defaults objectForKey:@"AppleMiniaturizeOnDoubleClick"])
+		action = [defaults boolForKey:@"AppleMiniaturizeOnDoubleClick"] ? @"Minimize" : @"Maximize";
+	NSWindow *w = [self window];
+	if ([action isEqualToString:@"None"])
+		return;
+	else if ([action isEqualToString:@"Minimize"])
+		[w performMiniaturize:self];
+	else if ([action isEqualToString:@"Fill"] && [w screen])
+		[w setFrame:[[w screen] visibleFrame] display:YES animate:YES];
+	else
+		[w performZoom:self];
+}
+
+
+// The window moves itself; the notch only decides whether this is a click,
+// a double-click or a drag
 - (BOOL)mouseDownCanMoveWindow { return NO; }
-- (void)mouseDown:(NSEvent *)event {}
+
+// Like a title bar, the notch answers the click that brings its window forward
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+
+- (void)mouseDown:(NSEvent *)event
+{
+	NSWindow *w = [self window];
+	if ([event clickCount] >= 2)
+	{
+		[self performTitleBarDoubleClick];
+		if ([clickTarget respondsToSelector:@selector(notchDoubleClicked:)])
+			[clickTarget performSelector:@selector(notchDoubleClicked:) withObject:self];
+		return;
+	}
+	
+	NSPoint start = [event locationInWindow];
+	while (YES)
+	{
+		NSEvent *e = [w nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+									untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]
+									   inMode:NSEventTrackingRunLoopMode
+									  dequeue:YES];
+		if (!e)
+		{
+			// The button came up without telling us (or never went down)
+			if (([NSEvent pressedMouseButtons] & 1) == 0)
+				break;
+			continue;
+		}
+		if ([e type] == NSEventTypeLeftMouseUp)
+			break;
+		NSPoint p = [e locationInWindow];
+		if (hypot(p.x - start.x, p.y - start.y) > 3)
+		{
+			[w performWindowDragWithEvent:event];
+			return;
+		}
+	}
+	if (clickTarget && clickAction)
+		[NSApp sendAction:clickAction to:clickTarget from:self];
+}
+
 - (void)rightMouseDown:(NSEvent *)event {}
 
 @end

@@ -7,7 +7,7 @@
 
 APP        := Compartmentalize
 BUNDLE_ID  := com.justin06lee.compartmentalize
-VERSION    := 0.3.2
+VERSION    := 0.3.3
 MIN_MACOS  := 13.0
 ARCHS      := -arch arm64 -arch x86_64
 
