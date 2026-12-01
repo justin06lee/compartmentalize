@@ -22,11 +22,12 @@
 #import "SWDocument.h"
 #import "SWPaintView.h"
 #import "SWLayer.h"
+#import "SWImageDataSource.h"
 
 
 @interface SWFillTool (Private)
 
-- (CGImageRef) floodFillSelect:(NSPoint)point tolerance:(CGFloat)tolerance;
+- (CGImageRef) floodFillSelect:(NSPoint)point inImage:(NSBitmapImageRep *)image tolerance:(CGFloat)tolerance;
 - (void) fillMask:(CGImageRef)mask withColor:(NSColor *)color;
 
 @end
@@ -52,6 +53,11 @@
 		w = [mainImage size].width;
 		h = [mainImage size].height;
 		
+		// What you see decides where the paint goes (all the visible
+		// layers), and the active layer takes it
+		NSBitmapImageRep *seen = [[document dataSource] visibleImage];
+		if (!seen || [seen pixelsWide] != [mainImage pixelsWide] || [seen pixelsHigh] != [mainImage pixelsHigh])
+			seen = mainImage;
 		_mainImage = mainImage;
 		
 		// Which color are we using?
@@ -59,7 +65,7 @@
 		
 		// Check to make sure if we should even bother trying to fill - 
 		// if it's the same color, there's nothing to do
-		if (![SWImageTools color:[mainImage colorAtX:point.x y:(h - point.y)] 
+		if (![SWImageTools color:[seen colorAtX:point.x y:(h - point.y)] 
 				  isEqualToColor:fillColor]) 
 		{
 			// Prep an undo - we're about to change things!
@@ -67,10 +73,10 @@
 			
 			// Pouring into the open canvas colours the whole infinite canvas;
 			// the fill below then covers the bitmap's part of it
-			[document fillWillPourAtImagePoint:point color:fillColor];
+			_mainImage = [document bitmapToFillAtImagePoint:point color:fillColor seen:seen];
 			
 			// Create the image mask we will be using to fill the selecteds region
-			CGImageRef mask = [self floodFillSelect:NSMakePoint(point.x, point.y+1) tolerance:0.0];
+			CGImageRef mask = [self floodFillSelect:NSMakePoint(point.x, point.y+1) inImage:seen tolerance:0.0];
 			
 			// And then fill it!
 			[self fillMask:mask withColor:fillColor];
@@ -104,11 +110,11 @@
 
 @implementation SWFillTool (Private)
 
-- (CGImageRef)floodFillSelect:(NSPoint)point tolerance:(CGFloat)tolerance
+- (CGImageRef)floodFillSelect:(NSPoint)point inImage:(NSBitmapImageRep *)image tolerance:(CGFloat)tolerance
 {
 	// Building up a selection mask is pretty involved, so we're going to pass
 	//	the task to a helper class that can build up temporary state.
-	SWSelectionBuilder *builder = [[SWSelectionBuilder alloc] initWithBitmapImageRep:_mainImage point:point tolerance:tolerance];
+	SWSelectionBuilder *builder = [[SWSelectionBuilder alloc] initWithBitmapImageRep:image point:point tolerance:tolerance];
 	CGImageRef ref = [builder mask];
 	[builder release];
 	return ref;

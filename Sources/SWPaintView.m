@@ -140,7 +140,6 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)dealloc
 {
 	[transitionTimer invalidate];
-	[mainTiles release];
 	[bufferTiles release];
 	if (transitionParentImage) CGImageRelease(transitionParentImage);
 	if (transitionChildImage) CGImageRelease(transitionChildImage);
@@ -325,13 +324,24 @@ static CGFloat SWEaseInOut(CGFloat t)
 	NSRect worldRect = NSInsetRect([self worldRectFromViewRect:rect], -2, -2);
 	CGContextSetFillColorWithColor(ctx, [[dataSource canvasColor] CGColor]);
 	CGContextFillRect(ctx, NSRectToCGRect(worldRect));
-	if (!mainTiles)
-	{
-		mainTiles = [[SWTileCache alloc] initSkippingBlankTiles:NO];
+	if (!bufferTiles)
 		bufferTiles = [[SWTileCache alloc] initSkippingBlankTiles:YES];
+	NSArray *sheets = [dataSource paintLayers];
+	NSInteger active = [dataSource activeLayerIndex];
+	for (NSInteger i = 0; i < (NSInteger)[sheets count]; i++)
+	{
+		SWPaintLayer *sheet = [sheets objectAtIndex:i];
+		if ([sheet visible])
+		{
+			// The Background is opaque everywhere; the layers above are
+			// mostly clear, and their empty tiles cost nothing
+			if (![sheet tiles])
+				[sheet setTiles:[[[SWTileCache alloc] initSkippingBlankTiles:(i > 0)] autorelease]];
+			[[sheet tiles] drawBitmap:[sheet bitmap] atOrigin:[dataSource origin] worldRect:worldRect inContext:ctx];
+		}
+		if (i == active)
+			[bufferTiles drawBitmap:[dataSource bufferImage] atOrigin:[dataSource origin] worldRect:worldRect inContext:ctx];
 	}
-	[mainTiles drawBitmap:[dataSource mainImage] atOrigin:[dataSource origin] worldRect:worldRect inContext:ctx];
-	[bufferTiles drawBitmap:[dataSource bufferImage] atOrigin:[dataSource origin] worldRect:worldRect inContext:ctx];
 	[layer drawPortalsInContext:ctx worldRect:worldRect highlighting:hoveredPortal];
 
 	// The grid lines sit on pixel boundaries
@@ -373,7 +383,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 		return nil;
 	NSString *verb = commandDown && ![[toolbox currentTool] isKindOfClass:[SWDreamTool class]]
 		? NSLocalizedString(@"⌘-click to dive into %@", nil)
-		: NSLocalizedString(@"Click to dive into %@  ·  ⌥-click to remove it", nil);
+		: NSLocalizedString(@"Click to dive into %@  ·  ⌫ to delete it", nil);
 	return [NSString stringWithFormat:verb, [hoveredPortal name]];
 }
 
@@ -391,10 +401,20 @@ static CGFloat SWEaseInOut(CGFloat t)
 {
 	if (flag)
 	{
-		[mainTiles invalidateAll];
+		for (SWPaintLayer *sheet in [dataSource paintLayers])
+			[[sheet tiles] invalidateAll];
 		[bufferTiles invalidateAll];
 	}
 	[super setNeedsDisplay:flag];
+}
+
+
+// The tools only ever change the active layer and their overlay
+- (void)activeLayerDidChange
+{
+	[[[dataSource activeLayer] tiles] invalidateAll];
+	[bufferTiles invalidateAll];
+	[super setNeedsDisplay:YES];
 }
 
 
@@ -454,7 +474,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)invalidateImageRect:(NSRect)imageRect
 {
-	[mainTiles invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
+	[[[dataSource activeLayer] tiles] invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
 	[bufferTiles invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
 	if (imageRect.origin.x > 1e12 || imageRect.origin.y > 1e12 || NSIsEmptyRect(imageRect))
 	{
@@ -519,6 +539,18 @@ static CGFloat SWEaseInOut(CGFloat t)
 		}
 	}
 
+	// Drawing on a layer you can't see would be drawing blind
+	SWTool *tool = [toolbox currentTool];
+	if (![[dataSource activeLayer] visible] && !([tool isKindOfClass:[SWZoomTool class]] ||
+		[tool isKindOfClass:[SWEyeDropperTool class]] || [tool isKindOfClass:[SWDreamTool class]]))
+	{
+		NSBeep();
+		[self showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ is hidden. Show it to draw on it.", nil),
+						 [[dataSource activeLayer] name]]];
+		isPayingAttention = NO;
+		return;
+	}
+
 	isPayingAttention = YES;
 	[self prepareCanvasAroundWorldPoint:world];
 	currentPoint = [self imagePointFromEvent:event];
@@ -576,7 +608,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 									   mouseEvent:MOUSE_UP];
 
 		[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
-		[self setNeedsDisplay:YES];
+		[self activeLayerDidChange];
 	}
 }
 
@@ -640,15 +672,13 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
-// We want right-clicks to result in the use of the background color
+// A right-drag draws a freehand selection, whatever the tool: it switches to
+// the selection tool, so the shape can then be moved, resized or copied
 - (NSEvent *)leftEventOfType:(NSEventType)type fromRightEvent:(NSEvent *)theEvent
 {
-	NSUInteger flags = [theEvent modifierFlags] |
-		([[toolbox currentTool] shouldShowContextualMenu] ? NSControlKeyMask : NSAlternateKeyMask);
-
 	return [NSEvent mouseEventWithType:type
 							  location:[theEvent locationInWindow]
-						 modifierFlags:flags
+						 modifierFlags:[theEvent modifierFlags] & ~(NSEventModifierFlagControl | NSEventModifierFlagCommand)
 							 timestamp:[theEvent timestamp]
 						  windowNumber:[theEvent windowNumber]
 							   context:nil
@@ -659,17 +689,31 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)rightMouseDown:(NSEvent *)theEvent
 {
-	[NSApp postEvent:[self leftEventOfType:NSLeftMouseDown fromRightEvent:theEvent] atStart:YES];
+	rightDragging = NO;
+	if (transitionTimer || isPanning)
+		return;
+	if (![[toolbox currentTool] isKindOfClass:[SWSelectionTool class]])
+		[toolboxController selectToolNamed:@"Selection"];
+	[toolbox tieUpLooseEndsForCurrentTool];
+	SWTool *tool = [toolbox currentTool];
+	if (![tool isKindOfClass:[SWSelectionTool class]])
+		return;
+	[(SWSelectionTool *)tool lassoNextSelection];
+	rightDragging = YES;
+	[self mouseDown:[self leftEventOfType:NSEventTypeLeftMouseDown fromRightEvent:theEvent]];
 }
 
 - (void)rightMouseDragged:(NSEvent *)theEvent
 {
-	[NSApp postEvent:[self leftEventOfType:NSLeftMouseDragged fromRightEvent:theEvent] atStart:YES];
+	if (rightDragging)
+		[self mouseDragged:[self leftEventOfType:NSEventTypeLeftMouseDragged fromRightEvent:theEvent]];
 }
 
 - (void)rightMouseUp:(NSEvent *)theEvent
 {
-	[NSApp postEvent:[self leftEventOfType:NSLeftMouseUp fromRightEvent:theEvent] atStart:YES];
+	if (rightDragging)
+		[self mouseUp:[self leftEventOfType:NSEventTypeLeftMouseUp fromRightEvent:theEvent]];
+	rightDragging = NO;
 }
 
 
@@ -706,8 +750,14 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[self redisplay];
 		[document hoverHintChanged:[self hoverHint]];
 	}
-	if (NSPointInRect(p, [self bounds]) || isPanning)
+	if (isPanning)
 		[[self currentCursor] set];
+	else if (NSPointInRect(p, [self bounds]))
+	{
+		// Over the toolbox and the other controls: their cursor, not the tool's
+		NSCursor *chromeCursor = [document chromeCursorAtWindowPoint:[self convertPoint:p toView:nil]];
+		[(chromeCursor ? chromeCursor : [self currentCursor]) set];
+	}
 }
 
 
@@ -772,8 +822,20 @@ static CGFloat SWEaseInOut(CGFloat t)
 	}
 	else if ([event keyCode] == 51 || [event keyCode] == 117)
 	{
-		// Delete keys (back and forward)
-		[self clearOverlay];
+		// Delete keys (back and forward): the selection, or the box under
+		// the pointer
+		SWTool *tool = [toolbox currentTool];
+		BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
+		if (!selecting && hoveredPortal)
+		{
+			SWPortal *doomed = hoveredPortal;
+			hoveredPortal = nil;
+			[document deletePortal:doomed];
+			[document hoverHintChanged:nil];
+			[self cursorUpdate:nil];
+		}
+		else
+			[self clearOverlay];
 	}
 	else if (([event modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0
 			 && [[event charactersIgnoringModifiers] length] == 1)
@@ -1009,6 +1071,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 // Releases the overlay image, then tells the tool about it
 - (void)clearOverlay
 {
+	// A box whose drawing goes with the selection goes too
+	SWTool *tool = [toolbox currentTool];
+	if ([tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected])
+		[document deletePortalsInsideImageRect:[(SWSelectionTool *)tool liftedRect]];
+
 	[SWImageTools clearImage:[dataSource bufferImage]];
 	[[toolbox currentTool] deleteKey];
 	[toolbox tieUpLooseEndsForCurrentTool];

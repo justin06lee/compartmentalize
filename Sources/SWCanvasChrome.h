@@ -23,13 +23,14 @@
 @class SWNotchView;
 @class SWLayer;
 @class SWColorDots;
+@class SWLayersPanel;
 
 // Everything over a document's canvas:
 //  - the toolbox, a small notch hanging from the top edge of the window that
 //    grows into the full toolbar when the pointer comes near (or stays open
 //    when pinned)
 //  - the breadcrumbs of nested canvases, bottom left
-//  - the zoom, bottom right
+//  - the zoom and the layers, bottom right
 //  - messages and hover hints, bottom centre
 @interface SWCanvasChrome : NSObject
 {
@@ -43,6 +44,7 @@
 	NSMutableDictionary *toolButtons;
 	NSButton *fillControl;	// one button that cycles outline → filled → both
 	NSButton *transparencyButton;
+	NSButton *lassoButton;	// rectangle or freehand selections
 	NSButton *strokeButton;
 	SWColorDots *colorDots;
 	NSButton *pinButton;
@@ -63,6 +65,8 @@
 	NSStackView *crumbs;
 	NSArray *layers;
 	NSButton *zoomButton;
+	NSButton *layersButton;
+	SWLayersPanel *layersPanel;
 	SWNotchView *toast;
 	NSTextField *toastLabel;
 	NSString *toastText;
@@ -75,11 +79,18 @@
 
 - (void)setPath:(NSArray *)layersFromRoot;
 - (void)setZoom:(CGFloat)scale;
+- (void)layersChanged;		// the canvas on screen, or its layers, changed
+- (IBAction)toggleLayersPanel:(id)sender;
+- (BOOL)layersPanelShown;
 - (void)showToast:(NSString *)text;
 - (void)setHint:(NSString *)text;
 
 // The pointer moved over the canvas (window coordinates)
 - (void)pointerMovedTo:(NSPoint)windowPoint;
+
+// The cursor for the controls floating over the canvas: a pointing hand on
+// anything clickable, an arrow on the rest; nil where it's the canvas itself
+- (NSCursor *)cursorAtWindowPoint:(NSPoint)windowPoint;
 
 @property (nonatomic) BOOL pinned;
 @property (readonly) BOOL expanded;

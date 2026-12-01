@@ -29,6 +29,7 @@
 @class SWLayer;
 @class SWPortal;
 @class SWCanvasChrome;
+@class SWPaintLayer;
 
 // The native document type: a tree of infinite canvases
 extern NSString * const kSWCanvasDocumentType;
@@ -59,6 +60,7 @@ extern NSString * const kSWCanvasDocumentType;
 @property (readonly) SWToolbox *toolbox;
 @property (readonly) SWPaintView *paintView;
 @property (readonly) SWLayer *currentLayer;
+@property (readonly) SWImageDataSource *dataSource;	// the current canvas's pixels
 
 
 // Methods called by menu items
@@ -77,6 +79,8 @@ extern NSString * const kSWCanvasDocumentType;
 - (void)dreamClickAtImagePoint:(NSPoint)point removing:(BOOL)removing;
 - (void)enterPortal:(SWPortal *)portal;
 - (void)jumpToLayer:(SWLayer *)layer;
+- (void)deletePortal:(SWPortal *)portal;
+- (void)deletePortalsInsideImageRect:(NSRect)rect;	// boxes wholly inside it
 
 // The paint view tells us when the zoom or position changes
 - (void)viewStateDidChange;
@@ -85,14 +89,33 @@ extern NSString * const kSWCanvasDocumentType;
 - (void)showToast:(NSString *)text;
 - (void)hoverHintChanged:(NSString *)hint;
 - (void)pointerMovedInWindow:(NSPoint)windowPoint;
+- (NSCursor *)chromeCursorAtWindowPoint:(NSPoint)windowPoint;	// nil over the canvas
 - (IBAction)togglePinnedTools:(id)sender;
 
-// The paint bucket is about to fill at this point: if that's the open,
-// endless canvas, the canvas itself takes the colour (undoably)
-- (void)fillWillPourAtImagePoint:(NSPoint)point color:(NSColor *)color;
+// The paint bucket is about to fill at this point of what you see (seen):
+// returns the bitmap to fill. If that's the open, endless canvas, the canvas
+// itself takes the colour (undoably), and the fill goes on the Background
+// whichever layer is active.
+- (NSBitmapImageRep *)bitmapToFillAtImagePoint:(NSPoint)point color:(NSColor *)color seen:(NSBitmapImageRep *)seen;
 - (void)setCanvasColor:(NSColor *)color;
 
-// Undo: tools call this with nil before they change the pixels
+// Layers (of the canvas on screen). All undoable except choosing one.
+- (IBAction)newLayer:(id)sender;
+- (IBAction)deleteLayer:(id)sender;
+- (IBAction)duplicateLayer:(id)sender;
+- (IBAction)moveLayerUp:(id)sender;
+- (IBAction)moveLayerDown:(id)sender;
+- (IBAction)mergeLayerDown:(id)sender;
+- (IBAction)toggleActiveLayerVisible:(id)sender;
+- (IBAction)showLayers:(id)sender;
+- (IBAction)selectLayerAbove:(id)sender;
+- (IBAction)selectLayerBelow:(id)sender;
+- (void)selectLayerAtIndex:(NSInteger)index;
+- (void)setLayer:(SWPaintLayer *)sheet visible:(BOOL)visible;
+- (void)renameLayer:(SWPaintLayer *)sheet to:(NSString *)name;
+- (BOOL)isDrawingOnBackground;
+
+// Undo: tools call this with nil before they change the active layer's pixels
 - (void)handleUndoWithImageData:(NSData *)mainImageData
 						  frame:(NSRect)frame;
 

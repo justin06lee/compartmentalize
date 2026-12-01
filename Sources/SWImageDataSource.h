@@ -20,18 +20,47 @@
 
 #import <Cocoa/Cocoa.h>
 
+@class SWTileCache;
+
+// One layer of a canvas: a sheet of pixels, all of a canvas's layers the same
+// size and in the same place. The bottom one is the Background: it's the
+// paper itself (opaque, canvas-coloured where untouched); the ones above it
+// start out clear.
+@interface SWPaintLayer : NSObject
+{
+	NSBitmapImageRep *bitmap;
+	NSString *name;
+	BOOL visible;
+	NSPoint bitmapOrigin;	// world point of the bitmap's top-left pixel
+	SWTileCache *tiles;		// what's on screen of it, kept by the paint view
+}
+
+@property (retain) NSBitmapImageRep *bitmap;
+@property (copy) NSString *name;
+@property (assign) BOOL visible;
+@property (assign) NSPoint bitmapOrigin;
+@property (retain) SWTileCache *tiles;
+
+@end
+
+
 // The pixels of one infinite canvas.
 //
-// The canvas is infinite, but its pixels live in a finite bitmap that is
-// anchored somewhere in "world" space and grows on demand. Tools keep drawing
+// The canvas is infinite, but its pixels live in finite bitmaps that are
+// anchored somewhere in "world" space and grow on demand. Tools keep drawing
 // in image coordinates (0,0 = the bitmap's top-left pixel); the view converts
 // between world and image coordinates with -origin.
+//
+// A canvas has one or more layers, bottom first. Tools draw into the active
+// one: -mainImage is its bitmap.
 //
 // Image coordinate (x, y) is stored at memory row (pixelsHigh - 1 - y), the
 // same pre-flipped layout Paintbrush has always used for its flipped views.
 @interface SWImageDataSource : NSObject
 {
-	NSBitmapImageRep * mainImage;	// The main storage image
+	NSMutableArray *paintLayers;	// SWPaintLayer, bottom first
+	NSInteger activeIndex;
+	NSInteger nextLayerNumber;
 	NSBitmapImageRep * bufferImage;	// The buffer drawn to for temporary actions
 
 	NSSize size;			// Cached size
@@ -46,15 +75,36 @@
 - (id)initWithPasteboard;
 - (id)initWithBitmap:(NSBitmapImageRep *)bitmap atOrigin:(NSPoint)origin;
 
-// The infinite canvas: make sure the bitmap covers a world rectangle, growing
-// it (in generous chunks) if needed. Returns YES if the bitmap was reallocated.
+// The infinite canvas: make sure the bitmaps cover a world rectangle, growing
+// them (in generous chunks) if needed. Returns YES if they were reallocated.
 - (BOOL)ensureCoversWorldRect:(NSRect)worldRect;
 - (NSRect)worldFrame;
 
-// Undo support: a raw snapshot of the pixels plus the frame they cover
-- (NSData *)copyMainImageData;
-- (void)restoreMainImageFromData:(NSData *)rawData worldFrame:(NSRect)frame;
+// Layers, bottom first. The bottom one (the Background) can't be removed or
+// moved; there's always at least that one.
+- (NSArray *)paintLayers;
+- (NSUInteger)layerCount;
+- (SWPaintLayer *)activeLayer;
+- (NSInteger)activeLayerIndex;
+- (void)setActiveLayerIndex:(NSInteger)index;
+- (BOOL)isBackgroundActive;
+- (SWPaintLayer *)makeLayerNamed:(NSString *)name;	// clear, this canvas's size (autoreleased)
+- (NSString *)nextLayerName;
+- (void)insertLayer:(SWPaintLayer *)l atIndex:(NSUInteger)index;
+- (void)removeLayerAtIndex:(NSUInteger)index;
+- (void)moveLayerAtIndex:(NSUInteger)from toIndex:(NSUInteger)to;
+@property (assign) NSInteger nextLayerNumber;
+
+// Undo support: a raw snapshot of a layer's pixels plus the frame they cover
+- (NSData *)copyImageDataOfLayer:(SWPaintLayer *)l;
+- (void)restoreLayer:(SWPaintLayer *)l fromData:(NSData *)rawData worldFrame:(NSRect)frame;
+- (NSData *)copyMainImageData;		// the active layer
 - (void)restoreBufferImageFromData:(NSData *)tiffData; // For pasting
+
+// What you see: the canvas colour with the visible layers over it. Just the
+// Background itself when that's all there is (autoreleased; don't keep it).
+- (NSBitmapImageRep *)visibleImage;
+- (NSColor *)visibleColorAtImagePoint:(NSPoint)point;
 
 // The bounding box (image coordinates) of everything that isn't blank canvas
 - (NSRect)contentBounds;
@@ -64,13 +114,14 @@
 // the current appearance; an "infinite" bucket fill changes it.
 @property (nonatomic, retain) NSColor *canvasColor;
 
-// Is this pixel untouched canvas?
-- (BOOL)isCanvasColorAtImagePoint:(NSPoint)point;
+// Is this pixel untouched canvas, as you see it?
+- (BOOL)isCanvasColorAtImagePoint:(NSPoint)point inImage:(NSBitmapImageRep *)image;
 
 // Accessing information about the image source
 @property (readonly) NSSize size;
 @property (readonly) NSPoint origin;
-@property (readonly) NSBitmapImageRep * mainImage;
+@property (readonly) NSBitmapImageRep * mainImage;		// the active layer's pixels
+@property (readonly) NSBitmapImageRep * baseImage;		// the Background's
 @property (readonly) NSBitmapImageRep * bufferImage;
 
 @end

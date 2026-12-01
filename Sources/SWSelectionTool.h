@@ -47,10 +47,24 @@
 	NSRect resizeStart;
 	NSBitmapImageRep *resizeSans;
 	NSBitmapImageRep *resizeWith;
+
+	// Freehand (lasso) selections: the outline's points in image coordinates
+	// as it was drawn, and the rect it was cut from, so the outline follows
+	// the selection when it's moved or resized
+	NSMutableData *lassoPoints;
+	NSRect shapeRect;
+	BOOL lassoing;		// this drag draws a freehand outline
+	BOOL lassoNext;		// the next selection is freehand, whatever the mode
+	NSRect liftedRect;	// where the selection was cut from (image coordinates)
 }
+
+// Freehand is the mode when this default is on; a right-drag is always freehand
+#define kSWSelectionLassoKey @"SelectionLasso"
+- (void)lassoNextSelection;
 
 - (BOOL)isSelected;
 - (NSRect)clippingRect;
+- (NSRect)liftedRect;
 - (NSBitmapImageRep *)selectedImage;
 - (NSData *)imageData;
 - (void)setClippingRect:(NSRect)rect forImage:(NSBitmapImageRep *)image withMainImage:(NSBitmapImageRep *)image;

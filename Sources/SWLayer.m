@@ -194,16 +194,21 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	CGContextSetFillColorWithColor(ctx, [[dataSource canvasColor] CGColor]);
 	CGContextFillRect(ctx, NSRectToCGRect(worldRect));
 
-	// The pixels (stored pre-flipped, so a plain draw is upright in our y-down space)
-	NSBitmapImageRep *mainImage = [dataSource mainImage];
-	if (mainImage)
-		CGContextDrawImage(ctx, NSRectToCGRect([dataSource worldFrame]), [mainImage CGImage]);
-
+	// The layers, bottom up (stored pre-flipped, so a plain draw is upright
+	// in our y-down space), with the tool's overlay just over the active one
+	CGRect frame = NSRectToCGRect([dataSource worldFrame]);
 	NSBitmapImageRep *bufferImage = [dataSource bufferImage];
-	if (includeBuffer && bufferImage)
+	NSArray *sheets = [dataSource paintLayers];
+	for (NSUInteger i = 0; i < [sheets count]; i++)
 	{
-		NSRect r = (NSRect) { [dataSource origin], NSMakeSize([bufferImage pixelsWide], [bufferImage pixelsHigh]) };
-		CGContextDrawImage(ctx, NSRectToCGRect(r), [bufferImage CGImage]);
+		SWPaintLayer *sheet = [sheets objectAtIndex:i];
+		if ([sheet visible] && [sheet bitmap])
+			CGContextDrawImage(ctx, frame, [[sheet bitmap] CGImage]);
+		if (includeBuffer && bufferImage && (NSInteger)i == [dataSource activeLayerIndex])
+		{
+			NSRect r = (NSRect) { [dataSource origin], NSMakeSize([bufferImage pixelsWide], [bufferImage pixelsHigh]) };
+			CGContextDrawImage(ctx, NSRectToCGRect(r), [bufferImage CGImage]);
+		}
 	}
 
 	[self drawPortalsInContext:ctx worldRect:worldRect highlighting:highlighted];
@@ -237,10 +242,35 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 - (NSDictionary *)archive
 {
 	NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-	NSBitmapImageRep *image = [dataSource mainImage];
-	NSData *png = [image representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+
+	// The Background is "pixels", as it always was; layers above it go in
+	// "layers", bottom first
+	NSArray *sheets = [dataSource paintLayers];
+	NSData *png = [[dataSource baseImage] representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
 	if (png)
 		[dict setObject:png forKey:@"pixels"];
+	SWPaintLayer *background = [sheets objectAtIndex:0];
+	if ([background name])
+		[dict setObject:[background name] forKey:@"backgroundName"];
+	[dict setObject:[NSNumber numberWithBool:[background visible]] forKey:@"backgroundVisible"];
+	if ([sheets count] > 1)
+	{
+		NSMutableArray *above = [NSMutableArray array];
+		for (NSUInteger i = 1; i < [sheets count]; i++)
+		{
+			SWPaintLayer *sheet = [sheets objectAtIndex:i];
+			NSMutableDictionary *ld = [NSMutableDictionary dictionary];
+			NSData *lpng = [[sheet bitmap] representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+			if (lpng)
+				[ld setObject:lpng forKey:@"pixels"];
+			[ld setObject:([sheet name] ? [sheet name] : @"") forKey:@"name"];
+			[ld setObject:[NSNumber numberWithBool:[sheet visible]] forKey:@"visible"];
+			[above addObject:ld];
+		}
+		[dict setObject:above forKey:@"layers"];
+	}
+	[dict setObject:[NSNumber numberWithInteger:[dataSource activeLayerIndex]] forKey:@"activeLayer"];
+	[dict setObject:[NSNumber numberWithInteger:[dataSource nextLayerNumber]] forKey:@"nextLayerNumber"];
 	[dict setObject:SWArrayFromRect([dataSource worldFrame]) forKey:@"frame"];
 	NSColor *c = [[dataSource canvasColor] colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
 	if (c)
@@ -287,6 +317,37 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		ds = [[SWImageDataSource alloc] initWithWorldRect:NSIsEmptyRect(frame) ? NSMakeRect(0, 0, 512, 512) : frame];
 
 	[ds setCanvasColor:canvasColor];
+
+	SWPaintLayer *background = [[ds paintLayers] objectAtIndex:0];
+	if ([[dict objectForKey:@"backgroundName"] isKindOfClass:[NSString class]])
+		[background setName:[dict objectForKey:@"backgroundName"]];
+	if ([dict objectForKey:@"backgroundVisible"])
+		[background setVisible:[[dict objectForKey:@"backgroundVisible"] boolValue]];
+	NSArray *above = [dict objectForKey:@"layers"];
+	if ([above isKindOfClass:[NSArray class]])
+	{
+		for (NSDictionary *ld in above)
+		{
+			if (![ld isKindOfClass:[NSDictionary class]])
+				continue;
+			NSString *name = [ld objectForKey:@"name"];
+			SWPaintLayer *sheet = [ds makeLayerNamed:[name isKindOfClass:[NSString class]] ? name : @""];
+			NSData *lpng = [ld objectForKey:@"pixels"];
+			NSBitmapImageRep *lrep = lpng ? [NSBitmapImageRep imageRepWithData:lpng] : nil;
+			if (lrep)
+				[SWImageTools drawToImage:[sheet bitmap] fromImage:lrep withComposition:NO];
+			if ([ld objectForKey:@"visible"])
+				[sheet setVisible:[[ld objectForKey:@"visible"] boolValue]];
+			[ds insertLayer:sheet atIndex:[ds layerCount]];
+		}
+	}
+	if ([dict objectForKey:@"activeLayer"])
+		[ds setActiveLayerIndex:[[dict objectForKey:@"activeLayer"] integerValue]];
+	if ([dict objectForKey:@"nextLayerNumber"])
+		[ds setNextLayerNumber:MAX(1, [[dict objectForKey:@"nextLayerNumber"] integerValue])];
+	else
+		[ds setNextLayerNumber:[ds layerCount]];
+
 	SWLayer *layer = [[[SWLayer alloc] initWithDataSource:ds] autorelease];
 	[ds release];
 
@@ -432,7 +493,8 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 						  viewportSize:(NSSize)viewport
 							  reason:(NSString **)reason
 {
-	NSBitmapImageRep *image = [ds mainImage];
+	// Whatever outline you can see makes the box, whichever layer it's on
+	NSBitmapImageRep *image = [ds visibleImage];
 	NSInteger w = [image pixelsWide];
 	NSInteger bbox[4];
 	unsigned char *region = SWFloodEnclosedRegion(image, (NSInteger)floor(point.x), (NSInteger)floor(point.y), 48, bbox);
