@@ -107,7 +107,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (!toolboxController)
 	{
 		toolboxController = [SWToolboxController sharedToolboxPanelController];
-		isPayingAttention = YES;
+		isPayingAttention = NO;
 
 		[self addTrackingArea:[[[NSTrackingArea alloc] initWithRect:NSZeroRect
 															options:NSTrackingMouseMoved | NSTrackingCursorUpdate
@@ -610,6 +610,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
 		[self activeLayerDidChange];
 	}
+	
+	// The stroke is over. A drag or a button-up that didn't start with a
+	// click on the canvas (dragging the window by the notch ends with one)
+	// mustn't finish a stroke that already ended.
+	isPayingAttention = NO;
 }
 
 
