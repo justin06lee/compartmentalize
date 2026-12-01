@@ -788,6 +788,30 @@ static SWSelfTest *gSelfTest;
 			what:@"...which saves as a .compartment"];
 		[image release];
 	}];
+	// Resizing a selection by its corner handle
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:2];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(100, 450)],
+				 [NSValue valueWithPoint:NSMakePoint(180, 450)], nil] flags:0];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(200, 450, 60, 20)] == 0 what:@"(nothing drawn yet where the resize will reach)"];
+		[tc selectToolNamed:@"Selection"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(90, 440)],
+				 [NSValue valueWithPoint:NSMakePoint(190, 460)], nil] flags:0];
+	}];
+	[self then:0.3 do:^{
+		// Drag the corner where the selection ended to twice the size
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(190, 460)],
+				 [NSValue valueWithPoint:NSMakePoint(290, 480)], nil] flags:0];
+	}];
+	[self then:0.3 do:^{
+		[t snap:@"selection-resized"];
+		[tc selectToolNamed:@"Brush"];	// lets go of the selection
+	}];
+	[self then:0.3 do:^{
+		[t check:[t darkPixelsInViewRect:NSMakeRect(200, 450, 60, 20)] > 40 what:@"dragging a selection's corner handle resizes it"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(95, 445, 90, 10)] < 20 what:@"...leaving nothing behind at the old size"];
+	}];
 	[self then:0.2 do:^{ [t snap:@"final"]; }];
 	
 	[self runNext];

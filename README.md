@@ -27,7 +27,7 @@ There's no title bar or toolbar strip, only the canvas and a few controls on it:
 - **The zoom** at the bottom right. Click it for 100%.
 - Hints and messages appear in a small capsule at the bottom centre, in the same colours as the notch.
 
-It's dark by default. View ▸ Appearance switches between Dark, Light and following the system. A new canvas takes the appearance's colours (near-black with white ink, or white with black ink).
+It's dark by default. View ▸ Appearance switches between Dark, Light and following the system. A new canvas takes the appearance's colours (pure black with white ink, or pure white with black ink).
 
 ## Using it
 
@@ -39,6 +39,7 @@ It's dark by default. View ▸ Appearance switches between Dark, Light and follo
 | Dive into a box | Click it with the Dream tool, or **⌘-click** it with any tool |
 | Come back out | **⌘↑** (Canvas ▸ Go Up a Level), **⇧⌘↑** for the top, or click a level in the breadcrumbs at the bottom left |
 | Turn a box back into a plain shape | **⌥-click** it with the Dream tool (undoable) |
+| Resize an image or selection | Select it with the **Selection** tool (or paste an image), then drag one of its corner handles. Hold **Shift** to keep its proportions |
 | Colour the whole canvas | Click open canvas with the **paint bucket**: the colour pours out forever, everywhere the canvas reaches. Inside a closed shape it fills just that shape, as usual |
 | Export what you drew | File ▸ Export Canvas as PNG… (**⇧⌘E**) saves the current canvas, cropped to what's drawn on it |
 

@@ -20,6 +20,7 @@
 #import "SWSelectionTool.h"
 #import "SWToolboxController.h"
 #import "SWDocument.h"
+#import "SWPaintView.h"
 
 @implementation SWSelectionTool
 
@@ -72,6 +73,131 @@
 	return path;	
 }
 
+#pragma mark Resize handles
+
+// Handles are a constant size on screen, whatever the zoom
+- (CGFloat)handleSize
+{
+	CGFloat scale = [[document paintView] scaleFactor];
+	return 8.0 / (scale > 0 ? scale : 1.0);
+}
+
+- (NSRect)redrawRectForSelection
+{
+	CGFloat h = [self handleSize];
+	return NSInsetRect(clippingRect, -h - 2, -h - 2);
+}
+
+- (NSPoint)corner:(NSInteger)c ofRect:(NSRect)r
+{
+	// 1 bottom-left, 2 bottom-right, 3 top-left, 4 top-right (image coordinates)
+	return NSMakePoint((c == 2 || c == 4) ? NSMaxX(r) : NSMinX(r), (c >= 3) ? NSMaxY(r) : NSMinY(r));
+}
+
+- (NSInteger)handleAtPoint:(NSPoint)p
+{
+	CGFloat reach = [self handleSize] * 0.75 + 1;
+	for (NSInteger c = 1; c <= 4; c++)
+	{
+		NSPoint q = [self corner:c ofRect:clippingRect];
+		if (fabs(p.x - q.x) <= reach && fabs(p.y - q.y) <= reach)
+			return c;
+	}
+	return 0;
+}
+
+// The selection as it looks right now, as an image exactly its size
+- (NSBitmapImageRep *)newSnapshotOf:(NSBitmapImageRep *)image
+{
+	NSBitmapImageRep *out = nil;
+	[SWImageTools initImageRep:&out withSize:clippingRect.size];
+	[SWImageTools clearImage:out];
+	if (image)
+	{
+		SWLockFocus(out);
+		[image drawAtPoint:NSMakePoint(oldOrigin.x + deltax - NSMinX(clippingRect), oldOrigin.y + deltay - NSMinY(clippingRect))];
+		SWUnlockFocus(out);
+	}
+	return out;
+}
+
+- (NSBitmapImageRep *)newImage:(NSBitmapImageRep *)image scaledTo:(NSSize)size
+{
+	NSBitmapImageRep *out = nil;
+	[SWImageTools initImageRep:&out withSize:size];
+	[SWImageTools clearImage:out];
+	SWLockFocus(out);
+	[[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+	[image drawInRect:NSMakeRect(0, 0, size.width, size.height) fromRect:NSZeroRect
+			operation:NSCompositingOperationCopy fraction:1.0 respectFlipped:NO hints:nil];
+	SWUnlockFocus(out);
+	return out;
+}
+
+- (void)beginResizeFromCorner:(NSInteger)c
+{
+	resizeCorner = c;
+	resizeStart = clippingRect;
+	[resizeSans release];
+	[resizeWith release];
+	resizeSans = [self newSnapshotOf:selImageSansTransparency ? selImageSansTransparency : selectedImage];
+	resizeWith = [self newSnapshotOf:selImageWithTransparency ? selImageWithTransparency : selectedImage];
+}
+
+// Drag a corner: the opposite corner stays put. Shift keeps the proportions.
+- (void)resizeToPoint:(NSPoint)p
+{
+	NSPoint anchor = [self corner:5 - resizeCorner ofRect:resizeStart];
+	CGFloat w = MAX(1, round(fabs(p.x - anchor.x)));
+	CGFloat h = MAX(1, round(fabs(p.y - anchor.y)));
+	if (flags & NSEventModifierFlagShift)
+	{
+		CGFloat s = MAX(w / NSWidth(resizeStart), h / NSHeight(resizeStart));
+		w = MAX(1, round(NSWidth(resizeStart) * s));
+		h = MAX(1, round(NSHeight(resizeStart) * s));
+	}
+	NSRect previous = [self redrawRectForSelection];
+	clippingRect = NSMakeRect(p.x < anchor.x ? anchor.x - w : anchor.x, p.y < anchor.y ? anchor.y - h : anchor.y, w, h);
+	[super addRectToRedrawRect:NSUnionRect(previous, [self redrawRectForSelection])];
+	[self drawNewBorder:nil];
+}
+
+- (void)endResize
+{
+	NSBitmapImageRep *sans = [self newImage:resizeSans scaledTo:clippingRect.size];
+	NSBitmapImageRep *with = [self newImage:resizeWith scaledTo:clippingRect.size];
+	[selectedImage release];
+	[selImageSansTransparency release];
+	[selImageWithTransparency release];
+	selImageSansTransparency = sans;
+	selImageWithTransparency = with;
+	selectedImage = [(shouldOmitBackground ? with : sans) retain];
+	oldOrigin = clippingRect.origin;
+	deltax = deltay = 0;
+	[resizeSans release]; resizeSans = nil;
+	[resizeWith release]; resizeWith = nil;
+	resizeCorner = 0;
+	[self drawNewBorder:nil];
+}
+
+- (void)drawHandles
+{
+	CGFloat h = [self handleSize];
+	CGFloat line = MAX(1, round(1.0 / MAX(0.01, [[document paintView] scaleFactor])));
+	for (NSInteger c = 1; c <= 4; c++)
+	{
+		NSPoint q = [self corner:c ofRect:clippingRect];
+		NSRect r = NSMakeRect(round(q.x - h / 2), round(q.y - h / 2), round(h), round(h));
+		[[NSColor whiteColor] setFill];
+		NSRectFill(r);
+		[[NSColor darkGrayColor] setFill];
+		NSFrameRectWithWidth(r, line);
+	}
+}
+
+
+#pragma mark Drawing
+
 - (NSBezierPath *)performDrawAtPoint:(NSPoint)point 
 					   withMainImage:(NSBitmapImageRep *)mainImage 
 						 bufferImage:(NSBitmapImageRep *)bufferImage 
@@ -95,6 +221,22 @@
 														userInfo:nil
 														 repeats:YES];		
 	} 
+	
+	// Resizing by a corner handle
+	if (isSelected && event == MOUSE_DOWN && !resizeCorner)
+	{
+		NSInteger c = [self handleAtPoint:point];
+		if (c)
+			[self beginResizeFromCorner:c];
+	}
+	if (resizeCorner)
+	{
+		if (event != MOUSE_DOWN)
+			[self resizeToPoint:point];
+		if (event == MOUSE_UP)
+			[self endResize];
+		return nil;
+	}
 	
 	// If the rectangle has already been drawn
 	if (isSelected)
@@ -128,8 +270,8 @@
 //				}		
 //			}
 			
-			// The clipping rect is the new redraw rect
-			[super addRectToRedrawRect:clippingRect];
+			// The clipping rect (and its handles) is the new redraw rect
+			[super addRectToRedrawRect:[self redrawRectForSelection]];
 			
 			// Finally, move the image and stroke it
 			[self drawNewBorder:nil];
@@ -211,7 +353,14 @@
 	{
 		[SWImageTools clearImage:_bufferImage];
 		SWLockFocus(_bufferImage);
-		if (selectedImage)
+		if (resizeCorner)
+		{
+			// Mid-resize: the pixels stretched to the new rectangle
+			[[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+			[(shouldOmitBackground ? resizeWith : resizeSans) drawInRect:clippingRect fromRect:NSZeroRect
+								operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:NO hints:nil];
+		}
+		else if (selectedImage)
 			[selectedImage drawAtPoint:NSMakePoint(oldOrigin.x + deltax, oldOrigin.y + deltay)];
 		
 		// Next, stroke it
@@ -219,7 +368,9 @@
 		[[NSColor darkGrayColor] setStroke];
 		[[self pathFromPoint:clippingRect.origin 
 					 toPoint:NSMakePoint(clippingRect.origin.x + clippingRect.size.width, 
-										 clippingRect.origin.y + clippingRect.size.height)] stroke];			
+										 clippingRect.origin.y + clippingRect.size.height)] stroke];
+		if (isSelected)
+			[self drawHandles];
 		SWUnlockFocus(_bufferImage);
 	}
 	
@@ -263,6 +414,8 @@
 
 - (void)tieUpLooseEnds
 {
+	if (resizeCorner)
+		[self endResize];
 	[super tieUpLooseEnds];
 	
 	if (animationTimer) 
@@ -366,7 +519,7 @@
 	[self drawNewBorder:nil];
 	
 	// Set the redraw rect!
-	[super addRectToRedrawRect:clippingRect];
+	[super addRectToRedrawRect:[self redrawRectForSelection]];
 	
 	// Manually create the timer
 	animationTimer = [NSTimer scheduledTimerWithTimeInterval:0.075 // 75 ms, or 13.33 Hz
@@ -423,6 +576,8 @@
 	[selectedImage release];
 	[selImageWithTransparency release];
 	[selImageSansTransparency release];
+	[resizeSans release];
+	[resizeWith release];
 	[super dealloc];
 }
 
