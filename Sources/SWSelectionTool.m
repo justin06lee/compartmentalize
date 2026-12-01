@@ -665,6 +665,11 @@
 	_mainImage = nil;
 }
 
+- (BOOL)isOnSelection:(NSPoint)imagePoint
+{
+	return isSelected && (NSPointInRect(imagePoint, clippingRect) || [self handleAtPoint:imagePoint] != 0);
+}
+
 - (NSRect)liftedRect
 {
 	return liftedRect;

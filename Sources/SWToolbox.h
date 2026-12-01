@@ -30,6 +30,10 @@
 	
 	// The currently-selected tool
 	SWTool *currentTool;
+	
+	// A tool lent out for a moment (a right-drag's freehand selection): it
+	// gets the canvas until it's done, while the chosen tool stays chosen
+	SWTool *borrowedTool;
 }
 
 @property (retain,nonatomic) SWTool *currentTool;
@@ -37,6 +41,11 @@
 - (id)initWithDocument:(SWDocument *)doc;
 + (NSArray *)toolClassList;
 - (SWTool *)toolForLabel:(NSString *)label;
-- (void)tieUpLooseEndsForCurrentTool;
+- (void)tieUpLooseEndsForCurrentTool;	// also gives a borrowed tool back
+
+// -currentTool is the borrowed tool while there is one
+- (void)borrowTool:(SWTool *)tool;
+- (void)returnBorrowedTool;
+- (BOOL)isBorrowing;
 
 @end

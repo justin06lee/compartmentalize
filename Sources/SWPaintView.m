@@ -551,6 +551,21 @@ static CGFloat SWEaseInOut(CGFloat t)
 		return;
 	}
 
+	// With a borrowed selection out, a click on it moves or resizes it; a
+	// click anywhere else drops it and gives the canvas back to your tool
+	if ([toolbox isBorrowing] && [event type] == NSEventTypeLeftMouseDown && !rightDragging)
+	{
+		SWTool *borrowed = [toolbox currentTool];
+		if (!([borrowed isKindOfClass:[SWSelectionTool class]] &&
+			  [(SWSelectionTool *)borrowed isOnSelection:[self imagePointFromEvent:event]]))
+		{
+			[toolbox returnBorrowedTool];
+			[self activeLayerDidChange];
+			isPayingAttention = NO;
+			return;
+		}
+	}
+
 	isPayingAttention = YES;
 	[self prepareCanvasAroundWorldPoint:world];
 	currentPoint = [self imagePointFromEvent:event];
@@ -697,13 +712,16 @@ static CGFloat SWEaseInOut(CGFloat t)
 	rightDragging = NO;
 	if (transitionTimer || isPanning)
 		return;
-	if (![[toolbox currentTool] isKindOfClass:[SWSelectionTool class]])
-		[toolboxController selectToolNamed:@"Selection"];
+	// A new freehand selection drops the one before
 	[toolbox tieUpLooseEndsForCurrentTool];
-	SWTool *tool = [toolbox currentTool];
-	if (![tool isKindOfClass:[SWSelectionTool class]])
+	SWSelectionTool *lasso = (SWSelectionTool *)[toolbox toolForLabel:@"Selection"];
+	if (![lasso isKindOfClass:[SWSelectionTool class]])
 		return;
-	[(SWSelectionTool *)tool lassoNextSelection];
+	// Borrowed, not chosen: once the selection is dropped, the tool you
+	// were using is back
+	if ([toolbox currentTool] != lasso)
+		[toolbox borrowTool:lasso];
+	[lasso lassoNextSelection];
 	rightDragging = YES;
 	[self mouseDown:[self leftEventOfType:NSEventTypeLeftMouseDown fromRightEvent:theEvent]];
 }
@@ -719,6 +737,10 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (rightDragging)
 		[self mouseUp:[self leftEventOfType:NSEventTypeLeftMouseUp fromRightEvent:theEvent]];
 	rightDragging = NO;
+	// Nothing selected (too small a loop): straight back to the tool
+	SWTool *tool = [toolbox currentTool];
+	if ([toolbox isBorrowing] && !([tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected]))
+		[toolbox returnBorrowedTool];
 }
 
 
@@ -853,7 +875,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 							   @"Ellipse", @"O", @"Rounded Rectangle", @"U", @"Text", @"T", @"Eyedropper", @"I",
 							   @"Zoom", @"Z", @"Dream", @"D", nil];
 		if ([tools objectForKey:key])
+		{
+			// Picking a tool drops a borrowed selection, even the tool you had
+			[toolbox returnBorrowedTool];
 			[toolboxController selectToolNamed:[tools objectForKey:key]];
+		}
 		else if ([key isEqualToString:@"X"])
 			[toolboxController flipColors:self];
 		else

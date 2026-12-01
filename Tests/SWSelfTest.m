@@ -31,6 +31,7 @@
 #import "SWNotchView.h"
 #import "SWIcons.h"
 #import "SWToolList.h"
+#import "SWToolbox.h"
 
 @interface SWSelfTest : NSObject
 {
@@ -1018,12 +1019,39 @@ static SWSelfTest *gSelfTest;
 		SWTool *tool = [[[t doc] toolbox] currentTool];
 		[t check:[tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected]
 			what:@"right-dragging with the brush makes a selection"];
+		[t check:[[tc currentTool] isEqualToString:@"Brush"] && [[[t doc] toolbox] isBorrowing]
+			what:@"...borrowing the selection tool: the brush stays the chosen tool"];
 	}];
 	[self then:0.3 do:^{
 		[t snap:@"lasso"];
 		[t key:@"\x7f" code:51 down:YES];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(575, 548, 30, 16)] == 0 what:@"...a freehand one: deleting it clears inside the outline"];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(715, 618, 30, 16)] > 20 what:@"...and keeps what's outside it, even inside its bounds"];
+		[t check:![[[t doc] toolbox] isBorrowing] && [[[[t doc] toolbox] currentTool] isKindOfClass:[SWBrushTool class]]
+			what:@"...and then the brush is back"];
+		[t finishEventCycle];
+	}];
+	// Right-drag, move the selection by dragging it, click away: the shape
+	// lands where it was dragged, and the click only drops it
+	[self then:0.3 do:^{
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(820, 556)],
+				 [NSValue valueWithPoint:NSMakePoint(840, 556)], nil] flags:0];
+		[t rightDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(810, 540)],
+					  [NSValue valueWithPoint:NSMakePoint(860, 540)], [NSValue valueWithPoint:NSMakePoint(860, 575)],
+					  [NSValue valueWithPoint:NSMakePoint(810, 575)], [NSValue valueWithPoint:NSMakePoint(811, 541)], nil]];
+	}];
+	[self then:0.2 do:^{
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(830, 556)],
+				 [NSValue valueWithPoint:NSMakePoint(830, 606)], nil] flags:0];
+		[t check:[[[t doc] toolbox] isBorrowing] what:@"dragging the borrowed selection moves it, still borrowed"];
+	}];
+	[self then:0.2 do:^{
+		[t click:NSMakePoint(300, 690) flags:0];
+		[t check:![[[t doc] toolbox] isBorrowing] && [[[[t doc] toolbox] currentTool] isKindOfClass:[SWBrushTool class]]
+			what:@"clicking away drops the selection and gives the brush back"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(815, 600, 30, 14)] > 20 && [t darkPixelsInViewRect:NSMakeRect(815, 550, 30, 14)] == 0
+			what:@"...with the shape where it was dragged"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(290, 680, 20, 20)] == 0 what:@"...and that click draws nothing"];
 		[t finishEventCycle];
 	}];
 
