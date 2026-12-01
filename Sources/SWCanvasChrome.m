@@ -726,14 +726,25 @@ static CGFloat SWSpring(CGFloat t, CGFloat response, CGFloat damping)
 	morphStart = CACurrentMediaTime();
 	if (!morphTimer)
 	{
-		morphTimer = [NSTimer timerWithTimeInterval:1.0 / 120.0 target:self selector:@selector(morphTick:) userInfo:nil repeats:YES];
-		[[NSRunLoop currentRunLoop] addTimer:morphTimer forMode:NSRunLoopCommonModes];
+		// Step on the display's own refresh where we can, so every frame
+		// lands on a screen refresh; a 120 Hz timer otherwise
+		if (@available(macOS 14.0, *))
+		{
+			CADisplayLink *link = [toolbar displayLinkWithTarget:self selector:@selector(morphTick:)];
+			[link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
+			morphTimer = link;
+		}
+		else
+		{
+			morphTimer = [NSTimer timerWithTimeInterval:1.0 / 120.0 target:self selector:@selector(morphTick:) userInfo:nil repeats:YES];
+			[[NSRunLoop currentRunLoop] addTimer:morphTimer forMode:NSRunLoopCommonModes];
+		}
 	}
 	[self morphTick:nil];
 }
 
 
-- (void)morphTick:(NSTimer *)timer
+- (void)morphTick:(id)timer
 {
 	CGFloat t = CACurrentMediaTime() - morphStart;
 	CGFloat toW = expanded ? [self openBodyWidth] : kSWFoldedWidth;
@@ -743,15 +754,15 @@ static CGFloat SWSpring(CGFloat t, CGFloat response, CGFloat damping)
 
 	// One spring for the whole shape: opening settles with the faintest
 	// overshoot, closing tucks straight back in
-	CGFloat p = expanded ? SWSpring(t, 0.5, 0.8) : SWSpring(t, 0.36, 0.97);
-	CGFloat duration = expanded ? 0.75 : 0.5;
+	CGFloat p = expanded ? SWSpring(t, 0.3, 0.84) : SWSpring(t, 0.22, 0.98);
+	CGFloat duration = expanded ? 0.4 : 0.26;
 	bodyW = fromW + (toW - fromW) * p;
 	bodyH = MAX(2, fromH + (toH - fromH) * p);
 	flareNow = fromFlare + (toFlare - fromFlare) * SWClampF(p, 0, 1);
 	radiusNow = fromRadius + (toRadius - fromRadius) * SWClampF(p, 0, 1);
 	// The tools fade in once there's room for them, and out straight away
-	alphaNow = expanded ? fromAlpha + (1 - fromAlpha) * SWSmooth(0.1, 0.32, t)
-						: fromAlpha * (1 - SWSmooth(0, 0.1, t));
+	alphaNow = expanded ? fromAlpha + (1 - fromAlpha) * SWSmooth(0.05, 0.18, t)
+						: fromAlpha * (1 - SWSmooth(0, 0.06, t));
 
 	if (t >= duration)
 	{
@@ -781,7 +792,7 @@ static CGFloat SWSpring(CGFloat t, CGFloat response, CGFloat damping)
 - (void)scheduleCollapse
 {
 	if (expanded && !pinned && !collapseTimer)
-		collapseTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 target:self selector:@selector(collapseIfAway:)
+		collapseTimer = [NSTimer scheduledTimerWithTimeInterval:0.2 target:self selector:@selector(collapseIfAway:)
 													   userInfo:nil repeats:NO];
 }
 
