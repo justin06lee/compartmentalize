@@ -54,6 +54,28 @@
 	// Use the points clicked to build a redraw rectangle
 	[super addRedrawRectFromPoint:point toPoint:savedPoint];
 	
+	// On a layer above the Background, erasing makes it clear again, so you
+	// see through to what's below; it happens as you go
+	if (![document isDrawingOnBackground])
+	{
+		if (event == MOUSE_DOWN)
+			[document handleUndoWithImageData:nil frame:NSZeroRect];
+		if (event == MOUSE_UP)
+		{
+			[path release];
+			path = nil;
+			return nil;
+		}
+		SWLockFocus(mainImage);
+		[[NSGraphicsContext currentContext] setShouldAntialias:NO];
+		CGContextSetBlendMode([[NSGraphicsContext currentContext] CGContext], kCGBlendModeClear);
+		[[NSColor blackColor] setStroke];
+		[[self pathFromPoint:savedPoint toPoint:point] stroke];
+		SWUnlockFocus(mainImage);
+		savedPoint = point;
+		return nil;
+	}
+	
 	if (event == MOUSE_UP) 
 	{
 		[document handleUndoWithImageData:nil frame:NSZeroRect];

@@ -59,18 +59,183 @@
 	}
 }
 
+- (NSUInteger)lassoCount
+{
+	return [lassoPoints length] / sizeof(NSPoint);
+}
+
+// The freehand outline: as drawn while it's being drawn; afterwards wherever
+// (and however big) the selection is now
+- (NSBezierPath *)lassoOutline
+{
+	NSBezierPath *p = [NSBezierPath bezierPath];
+	const NSPoint *pts = [lassoPoints bytes];
+	NSUInteger n = [self lassoCount];
+	BOOL mapped = isSelected && !NSIsEmptyRect(shapeRect);
+	CGFloat sx = mapped ? NSWidth(clippingRect) / NSWidth(shapeRect) : 1;
+	CGFloat sy = mapped ? NSHeight(clippingRect) / NSHeight(shapeRect) : 1;
+	for (NSUInteger i = 0; i < n; i++)
+	{
+		NSPoint q = pts[i];
+		if (mapped)
+			q = NSMakePoint(NSMinX(clippingRect) + (q.x - NSMinX(shapeRect)) * sx,
+							NSMinY(clippingRect) + (q.y - NSMinY(shapeRect)) * sy);
+		q.x += 0.5;
+		q.y += 0.5;
+		if (i == 0)
+			[p moveToPoint:q];
+		else
+			[p lineToPoint:q];
+	}
+	if (isSelected)
+		[p closePath];
+	return p;
+}
+
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
 {
-	path = [NSBezierPath bezierPath];
+	if (lassoPoints && (isSelected || lassoing))
+		path = [self lassoOutline];
+	else
+	{
+		path = [NSBezierPath bezierPath];
+		// The 0.5s help because the width is 1, and that does weird stuff
+		[path appendBezierPathWithRect:
+			NSMakeRect(clippingRect.origin.x+0.5, clippingRect.origin.y+0.5, clippingRect.size.width-1, clippingRect.size.height-1)];
+	}
 	[path setLineWidth:1.0];
 	[path setLineDash:dottedLineArray count:2 phase:dottedLineOffset];
 	[path setLineCapStyle:NSSquareLineCapStyle];	
-	
-	// The 0.5s help because the width is 1, and that does weird stuff
-	[path appendBezierPathWithRect:
-		NSMakeRect(clippingRect.origin.x+0.5, clippingRect.origin.y+0.5, clippingRect.size.width-1, clippingRect.size.height-1)];
 
 	return path;	
+}
+
+
+#pragma mark Freehand selections
+
+- (void)lassoNextSelection
+{
+	lassoNext = YES;
+}
+
+// The outline as a CG path, in the coordinates of a bitmap whose origin is at
+// image point o
+- (CGPathRef)newLassoPathFrom:(NSPoint)o
+{
+	CGMutablePathRef p = CGPathCreateMutable();
+	const NSPoint *pts = [lassoPoints bytes];
+	NSUInteger n = [self lassoCount];
+	for (NSUInteger i = 0; i < n; i++)
+	{
+		if (i == 0)
+			CGPathMoveToPoint(p, NULL, pts[i].x - o.x, pts[i].y - o.y);
+		else
+			CGPathAddLineToPoint(p, NULL, pts[i].x - o.x, pts[i].y - o.y);
+	}
+	CGPathCloseSubpath(p);
+	return p;
+}
+
+- (NSRect)lassoBounds
+{
+	const NSPoint *pts = [lassoPoints bytes];
+	NSUInteger n = [self lassoCount];
+	if (n == 0)
+		return NSZeroRect;
+	CGFloat x0 = pts[0].x, x1 = pts[0].x, y0 = pts[0].y, y1 = pts[0].y;
+	for (NSUInteger i = 1; i < n; i++)
+	{
+		x0 = MIN(x0, pts[i].x); x1 = MAX(x1, pts[i].x);
+		y0 = MIN(y0, pts[i].y); y1 = MAX(y1, pts[i].y);
+	}
+	return NSMakeRect(floor(x0), floor(y0), ceil(x1) - floor(x0), ceil(y1) - floor(y0));
+}
+
+// The pixels of image inside the outline, as an image the size of the
+// outline's bounds, clear outside the outline (retained)
+- (NSBitmapImageRep *)newLassoCutOf:(NSBitmapImageRep *)image inRect:(NSRect)r
+{
+	NSBitmapImageRep *out = nil;
+	[SWImageTools initImageRep:&out withSize:r.size];
+	SWLockFocus(out);
+	CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+	CGContextSetShouldAntialias(ctx, false);
+	CGPathRef p = [self newLassoPathFrom:r.origin];
+	CGContextAddPath(ctx, p);
+	CGContextClip(ctx);
+	CGPathRelease(p);
+	CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+	CGContextDrawImage(ctx, CGRectMake(-NSMinX(r), -NSMinY(r), [image pixelsWide], [image pixelsHigh]), [image CGImage]);
+	SWUnlockFocus(out);
+	return out;
+}
+
+- (void)lassoToPoint:(NSPoint)point event:(SWMouseEvent)event
+{
+	NSSize s = [_mainImage size];
+	point.x = MAX(0, MIN(s.width, point.x));
+	point.y = MAX(0, MIN(s.height, point.y));
+	if (!lassoPoints)
+	{
+		lassoPoints = [[NSMutableData alloc] init];
+		NSPoint start = NSMakePoint(MAX(0, MIN(s.width, savedPoint.x)), MAX(0, MIN(s.height, savedPoint.y)));
+		[lassoPoints appendBytes:&start length:sizeof(NSPoint)];
+	}
+	NSPoint last = ((const NSPoint *)[lassoPoints bytes])[[self lassoCount] - 1];
+	if (!NSEqualPoints(last, point))
+		[lassoPoints appendBytes:&point length:sizeof(NSPoint)];
+
+	NSRect bounds = [self lassoBounds];
+	clippingRect = bounds;
+	[super addRectToRedrawRect:NSInsetRect(bounds, -3, -3)];
+
+	if (event != MOUSE_UP)
+	{
+		[self drawNewBorder:nil];
+		return;
+	}
+
+	// Let go: everything inside the outline lifts off, like a rectangle would
+	lassoing = NO;
+	if ([self lassoCount] < 3 || NSWidth(bounds) < 2 || NSHeight(bounds) < 2)
+	{
+		[lassoPoints release];
+		lassoPoints = nil;
+		[SWImageTools clearImage:_bufferImage];
+		return;
+	}
+
+	originalImageCopy = [[NSBitmapImageRep alloc] initWithData:[_mainImage TIFFRepresentation]];
+	[SWImageTools clearImage:_bufferImage];
+
+	shapeRect = bounds;
+	oldOrigin = bounds.origin;
+	deltax = deltay = 0;
+	selImageSansTransparency = [self newLassoCutOf:_mainImage inRect:bounds];
+	selImageWithTransparency = [self newLassoCutOf:_mainImage inRect:bounds];
+	[SWImageTools stripImage:selImageWithTransparency ofColor:backColor];
+	selectedImage = [(shouldOmitBackground ? selImageWithTransparency : selImageSansTransparency) retain];
+
+	// The hole it leaves: the background colour, or clear on a layer
+	SWLockFocus(_mainImage);
+	CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+	CGContextSetShouldAntialias(ctx, false);
+	CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+	NSColor *hole = [document isDrawingOnBackground] ? [backColor colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]] : nil;
+	if (hole)
+		CGContextSetRGBFillColor(ctx, [hole redComponent], [hole greenComponent], [hole blueComponent], [hole alphaComponent]);
+	else
+		CGContextSetRGBFillColor(ctx, 0, 0, 0, 0);
+	CGPathRef p = [self newLassoPathFrom:NSZeroPoint];
+	CGContextAddPath(ctx, p);
+	CGContextFillPath(ctx);
+	CGPathRelease(p);
+	SWUnlockFocus(_mainImage);
+
+	isSelected = YES;
+	liftedRect = bounds;
+	[super addRectToRedrawRect:[self redrawRectForSelection]];
+	[self drawNewBorder:nil];
 }
 
 #pragma mark Resize handles
@@ -206,6 +371,13 @@
 	_bufferImage = bufferImage;
 	_mainImage = mainImage;
 	
+	// Freehand or rectangle: decided when the button goes down
+	if (event == MOUSE_DOWN)
+	{
+		lassoing = lassoNext || [[NSUserDefaults standardUserDefaults] boolForKey:kSWSelectionLassoKey];
+		lassoNext = NO;
+	}
+	
 	// Running the selection animator
 	if (event == MOUSE_DOWN && animationTimer) 
 	{
@@ -279,10 +451,18 @@
 		else
 			[self tieUpLooseEnds];
 	} 
+	else if (lassoing)
+	{
+		// Drawing a freehand outline
+		deltax = deltay = 0;
+		[self lassoToPoint:point event:event];
+	}
 	else
 	{
 		// Still drawing the dotted line
 		deltax = deltay = 0;
+		[lassoPoints release];
+		lassoPoints = nil;
 
 		[SWImageTools clearImage:bufferImage];
 		
@@ -325,13 +505,15 @@
 					selectedImage = [selImageSansTransparency retain];
 				
 				// Delete it from the main image
+				// (On a layer above the Background, the hole is clear)
 				SWLockFocus(mainImage);
-				[backColor set];
+				[([document isDrawingOnBackground] ? backColor : [NSColor clearColor]) set];
 				// Note: don't use a bezierpath! It'll fail with clear-ish colors
 				NSRectFill(clippingRect);
 				SWUnlockFocus(mainImage);
 				
 				isSelected = YES;
+				liftedRect = clippingRect;
 				
 			}
 			oldOrigin = clippingRect.origin;
@@ -474,10 +656,18 @@
 	
 	// Get rid of references to the selected image
 	[self deleteKey];
+	[lassoPoints release];
+	lassoPoints = nil;
+	shapeRect = NSZeroRect;
 	
 	// Clean up after ourselves
 	[mainImageCopy release];
 	_mainImage = nil;
+}
+
+- (NSRect)liftedRect
+{
+	return liftedRect;
 }
 
 - (NSRect)clippingRect
@@ -494,6 +684,9 @@
 	clippingRect = rect;
 	oldOrigin = rect.origin;
 	isSelected = YES;
+	liftedRect = NSZeroRect;	// pasted: nothing was lifted off the canvas
+	[lassoPoints release];
+	lassoPoints = nil;
 	
 	// Create the image to paste
 	[SWImageTools initImageRep:&selectedImage withSize:[_bufferImage size]];
@@ -578,6 +771,7 @@
 	[selImageSansTransparency release];
 	[resizeSans release];
 	[resizeWith release];
+	[lassoPoints release];
 	[super dealloc];
 }
 

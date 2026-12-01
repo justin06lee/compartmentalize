@@ -159,6 +159,38 @@ NSString * const kSWUndoKey = @"UndoLevels";
 	NSInteger viewIndex = [mainMenu indexOfItemWithTitle:@"View"];
 	[mainMenu insertItem:canvasItem atIndex:(viewIndex >= 0 ? viewIndex + 1 : [mainMenu numberOfItems] - 1)];
 	
+	// Layer: the layers of the canvas on screen
+	NSMenu *layerMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Layer", nil)] autorelease];
+	NSArray *layerItems = [NSArray arrayWithObjects:
+						   @[NSLocalizedString(@"New Layer", nil), @"newLayer:", @"n", @(NSEventModifierFlagCommand | NSEventModifierFlagOption)],
+						   @[NSLocalizedString(@"Duplicate Layer", nil), @"duplicateLayer:", @"j", @(NSEventModifierFlagCommand)],
+						   @[NSLocalizedString(@"Delete Layer", nil), @"deleteLayer:", @"", @0],
+						   @[@"-"],
+						   @[NSLocalizedString(@"Hide Layer", nil), @"toggleActiveLayerVisible:", @"", @0],
+						   @[NSLocalizedString(@"Merge Down", nil), @"mergeLayerDown:", @"e", @(NSEventModifierFlagCommand)],
+						   @[@"-"],
+						   @[NSLocalizedString(@"Move Layer Up", nil), @"moveLayerUp:", @"]", @(NSEventModifierFlagCommand)],
+						   @[NSLocalizedString(@"Move Layer Down", nil), @"moveLayerDown:", @"[", @(NSEventModifierFlagCommand)],
+						   @[NSLocalizedString(@"Select Layer Above", nil), @"selectLayerAbove:", @"]", @(NSEventModifierFlagCommand | NSEventModifierFlagOption)],
+						   @[NSLocalizedString(@"Select Layer Below", nil), @"selectLayerBelow:", @"[", @(NSEventModifierFlagCommand | NSEventModifierFlagOption)],
+						   @[@"-"],
+						   @[NSLocalizedString(@"Show Layers", nil), @"showLayers:", @"l", @(NSEventModifierFlagCommand | NSEventModifierFlagOption)], nil];
+	for (NSArray *spec in layerItems)
+	{
+		if ([spec count] == 1)
+		{
+			[layerMenu addItem:[NSMenuItem separatorItem]];
+			continue;
+		}
+		NSMenuItem *li = [layerMenu addItemWithTitle:[spec objectAtIndex:0]
+											  action:NSSelectorFromString([spec objectAtIndex:1])
+									   keyEquivalent:[spec objectAtIndex:2]];
+		[li setKeyEquivalentModifierMask:[[spec objectAtIndex:3] unsignedIntegerValue]];
+	}
+	NSMenuItem *layerItem = [[[NSMenuItem alloc] initWithTitle:[layerMenu title] action:NULL keyEquivalent:@""] autorelease];
+	[layerItem setSubmenu:layerMenu];
+	[mainMenu insertItem:layerItem atIndex:[mainMenu indexOfItem:canvasItem] + 1];
+	
 	// Always start with something to draw on, even when window restoration
 	// brought nothing back
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

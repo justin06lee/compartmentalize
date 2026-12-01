@@ -22,9 +22,10 @@ It needs macOS 13 or later.
 
 There's no title bar or toolbar strip, only the canvas and a few controls on it:
 
-- **The toolbox** is a small notch hanging from the middle of the window's top edge: black in light mode, white in dark mode. Click it and the notch grows down into the full toolbar: the tools as icons, the shape style (outline / filled / both, for shape tools), the stroke width (a menu of line weights), the ink and background colours (two overlapping dots; click one for swatches, Swap Colours and More Colours…), and a pin. It folds back into the notch when the pointer moves away. Pin it, or use View ▸ Keep Tools Visible (**⌥⌘T**), to keep it open. The notch also works like a title bar: drag it (or any empty part of the open toolbar) to move the window, and double-click it for whatever your Mac does on a title-bar double-click (zoom, fill or minimise).
+- **The toolbox** is a small notch hanging from the middle of the window's top edge: black in light mode, white in dark mode. Click it and the notch grows down into the full toolbar: the tools as outline icons, the shape style (outline / filled / both, for shape tools), rectangle or freehand selection (for the Selection tool), the stroke width (a menu of line weights), the ink and background colours (two overlapping dots; click one for swatches, Swap Colours and More Colours…), and a pin. It folds back into the notch when the pointer moves away. Pin it, or use View ▸ Keep Tools Visible (**⌥⌘T**), to keep it open. The notch also works like a title bar: drag it (or any empty part of the open toolbar) to move the window, and double-click it for whatever your Mac does on a title-bar double-click (zoom, fill or minimise).
 - **The breadcrumbs** at the bottom left show which canvas you're on, as plain text. Click a level to climb back up to it.
-- **The zoom** at the bottom right. Click it for 100%.
+- **The layers** and **the zoom** at the bottom right. The layers icon shows the name of the layer you're drawing on once a canvas has more than one; click it for the layers panel. Click the zoom for 100%.
+- The pointer turns into a hand over anything you can click.
 - Hints and messages appear in a small capsule at the bottom centre, in the same colours as the notch.
 
 It's dark by default. View ▸ Appearance switches between Dark, Light and following the system. A new canvas takes the appearance's colours (pure black with white ink, or pure white with black ink).
@@ -35,27 +36,35 @@ It's dark by default. View ▸ Appearance switches between Dark, Light and follo
 |---|---|
 | Pan | Hold **space** and drag, two-finger scroll, or drag with the middle mouse button |
 | Zoom | Pinch, **⌘-scroll**, the Zoom tool, or **⌘=** / **⌘-**. Click the zoom % at the bottom right for 100% |
-| Make a dream box | Draw a closed outline with any tool (brush, rectangle, ellipse…), pick the **Dream** tool (the moon, last in the toolbox, or **D**), and click inside the outline |
+| Make a dream box | Draw a closed outline with any tool (brush, rectangle, ellipse…), pick the **Dream** tool (the box, last in the toolbox, or **D**), and click inside the outline |
 | Dive into a box | Click it with the Dream tool, or **⌘-click** it with any tool |
 | Come back out | **⌘↑** (Canvas ▸ Go Up a Level), **⇧⌘↑** for the top, or click a level in the breadcrumbs at the bottom left |
-| Turn a box back into a plain shape | **⌥-click** it with the Dream tool (undoable) |
+| Delete a box | Point at it with the Dream tool and press **Delete** (or **⌥-click** it). Its drawing stays, as a plain shape; its inner canvas goes. Undoable. Deleting or cutting a selection that covers a whole box deletes the box with it |
+| Select freehand | **Right-drag** around anything, whatever tool you're holding: it switches to the Selection tool with a freehand selection you can drag, resize, copy or delete. Or turn on freehand (the lasso) next to the Selection tool's options so a plain drag draws freehand too |
 | Resize an image or selection | Select it with the **Selection** tool (or paste an image), then drag one of its corner handles. Hold **Shift** to keep its proportions |
 | Colour the whole canvas | Click open canvas with the **paint bucket**: the colour pours out forever, everywhere the canvas reaches. Inside a closed shape it fills just that shape, as usual |
-| Export what you drew | File ▸ Export Canvas as PNG… (**⇧⌘E**) saves the current canvas, cropped to what's drawn on it |
+| Use layers | Click the layers icon at the bottom right, or use the **Layer** menu. **⌥⌘N** adds a layer above the one you're on; tools draw on the chosen layer only. The eye hides or shows a layer, a click chooses it, a double-click renames it. Below the list: new, duplicate (**⌘J**), move up / down (**⌘]** / **⌘[**), merge down (**⌘E**) and delete. **⌥⌘]** / **⌥⌘[** choose the layer above or below |
+| Export what you drew | File ▸ Export Canvas as PNG… (**⇧⌘E**) saves the current canvas as you see it (its visible layers), cropped to what's drawn on it |
 
 A dream box is whatever region your click is enclosed in, holes and all, so writing or doodles inside the outline belong to the box. If the outline has a gap, the Dream tool says so instead of making a box. Boxes are named as you make them: *Box 1* on the top canvas, *Box 1.1* inside it, and so on.
 
 Every canvas keeps its own undo history, and making or removing a box is undoable like any stroke, as is colouring the canvas.
 
+### Layers
+
+Each canvas has its own layers. The bottom one, **Background**, is the canvas itself: opaque, and the colour of the canvas where nothing's drawn. It can't be deleted or moved, and new layers go above it, clear. On a layer, the eraser makes pixels clear again, so you see through to what's below, and lifting a selection leaves a clear hole. The paint bucket and the Dream tool go by what you see, across all the visible layers: an outline on one layer can be filled on another, or become a dream box, and pouring the bucket into open canvas colours the paper whichever layer you're on. The eyedropper picks the colour you see. You can't draw on a hidden layer (you'd be drawing blind); you'll get a message instead. Every layer change is undoable, and undoing a stroke puts it back on the layer it was drawn on, whichever layer is chosen now.
+
 ### Keys
 
-Each tool has a one-key shortcut while the canvas has focus: **B** brush, **E** eraser, **S** selection, **A** airbrush, **G** paint bucket, **K** bomb, **L** line, **C** curve, **R** rectangle, **O** ellipse, **U** rounded rectangle, **T** text, **I** eyedropper, **Z** zoom, **D** dream. **X** swaps the ink and background colours.
+Each tool has a one-key shortcut while the canvas has focus: **B** brush, **E** eraser, **S** selection, **A** airbrush, **G** paint bucket, **K** bomb, **L** line, **C** curve, **R** rectangle, **O** ellipse, **U** rounded rectangle, **T** text, **I** eyedropper, **Z** zoom, **D** dream. **X** swaps the ink and background colours. **Delete** deletes the selection, or the box under the pointer.
+
+The brush keeps the normal pointer; its tip is where the ink goes.
 
 ## Files
 
 Documents save as `.compartment` files, which hold the whole tree of canvases: every canvas's pixels, every box's shape, and where you were looking on each canvas. Opening a PNG, JPEG, GIF, BMP or TIFF starts a new document with that image at the top-left of the canvas. Saving it creates a `.compartment` file; use Export to get a PNG back out.
 
-Inside, a `.compartment` file is a binary property list: `root` is a canvas, and a canvas holds `pixels` (PNG), `frame` (where the bitmap sits in that canvas's coordinates), `canvasColor` (what the endless space around the bitmap is filled with; white for files from 0.1), `view`, and `portals`. Each portal holds its `bounds` on the parent, a zlib-compressed `mask`, the `home` rectangle it shows on its own canvas, a `name`, and its `child` canvas.
+Inside, a `.compartment` file is a binary property list: `root` is a canvas, and a canvas holds `pixels` (PNG; the Background layer), `layers` (the layers above it, bottom first, each with `pixels`, `name` and `visible`), `backgroundName`, `backgroundVisible`, `activeLayer`, `nextLayerNumber`, `frame` (where the bitmap sits in that canvas's coordinates), `canvasColor` (what the endless space around the bitmap is filled with; white for files from 0.1), `view`, and `portals`. Each portal holds its `bounds` on the parent, a zlib-compressed `mask`, the `home` rectangle it shows on its own canvas, a `name`, and its `child` canvas.
 
 ## Building
 
@@ -71,7 +80,7 @@ That builds `build/Compartmentalize.app`, installs it to `/Applications`, puts a
 - `make install` installs the built app and the launcher.
 - `make update` quits the running app, removes the installed one, rebuilds from scratch, reinstalls and relaunches.
 
-There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, checks the toolbox opens on a click (not a hover or a drag), clicks a tool inside it, double-clicks it like a title bar, folds it, pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned (passed as arguments, so your own settings aren't touched).
+There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, layers (drawing, hiding, undoing across layers, erasing to clear, merging, saving), a right-drag freehand selection, deleting a box, checks the toolbox opens on a click (not a hover or a drag), clicks a tool inside it, double-clicks it like a title bar, folds it, pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned (passed as arguments, so your own settings aren't touched).
 
 ## How it works
 
@@ -81,10 +90,14 @@ A document is a tree of `SWLayer`s (`Sources/SWLayer.m`), one per canvas. When y
 
 Each canvas has a colour of its own for the space beyond its bitmap. The paint bucket checks whether the clicked region is enclosed; if it isn't, it sets that colour (undoably) as well as filling the bitmap part, so the fill reaches infinitely far.
 
-Only what's on screen is drawn. The paint view (`Sources/SWTileCache.m`) cuts the bitmap and the in-progress stroke buffer into 256-pixel tiles, draws only the tiles in view (skipping empty parts of the stroke buffer), and re-renders a tile only when a tool changes pixels inside it. Panning, zooming and hovering redraw from those tiles without touching the bitmap.
+A canvas's pixels are a stack of same-sized bitmaps (`SWPaintLayer` in `Sources/SWImageDataSource.m`), which grow together. The tools draw into whichever is chosen, exactly as Paintbrush's tools drew into its one bitmap; the paint view composites the visible layers bottom up, with a tool's in-progress stroke drawn just above the chosen layer. Each undo snapshot remembers which layer it was taken from.
 
-The chrome is `Sources/SWCanvasChrome.m`. The notch is `Sources/SWNotchView.m`: a shape layer whose path is flat on top, curves in at the shoulders and rounds off at the bottom, filled with the opposite of the window's appearance; its contents use the opposite appearance too, and are clipped to the same path. Opening and closing is one ease-out curve, stepped on every screen refresh (macOS 14+; a 120 Hz timer before that), applied to the notch's width, depth, shoulders and corners together. Opening takes 0.3 s and closing 0.22 s; both glide to a stop exactly at their final size, with no overshoot. The tools ride the notch's bottom edge, so they come down with it, and fade in once there's room. Paintbrush's original floating palette is still loaded, because it holds the current tool and colours, but it can never be shown; the toolbar mirrors it.
+Only what's on screen is drawn. The paint view (`Sources/SWTileCache.m`) cuts each layer and the in-progress stroke buffer into 256-pixel tiles, draws only the tiles in view (skipping empty parts of the stroke buffer), and re-renders a tile only when a tool changes pixels inside it. Panning, zooming and hovering redraw from those tiles without touching the bitmap.
+
+The chrome is `Sources/SWCanvasChrome.m`, and the layers panel `Sources/SWLayersPanel.m`. The icons (`Sources/SWIcons.m`) are outline drawings from [Lucide](https://lucide.dev), plus a few drawn in the same style (the shape tools and shape styles), rendered by a small SVG path reader so they're crisp at any size and take the toolbar's colour. The notch is `Sources/SWNotchView.m`: a shape layer whose path is flat on top, curves in at the shoulders and rounds off at the bottom, filled with the opposite of the window's appearance; its contents use the opposite appearance too, and are clipped to the same path. Opening and closing is one ease-out curve, stepped on every screen refresh (macOS 14+; a 120 Hz timer before that), applied to the notch's width, depth, shoulders and corners together. Opening takes 0.3 s and closing 0.22 s; both glide to a stop exactly at their final size, with no overshoot. The tools ride the notch's bottom edge, so they come down with it, and fade in once there's room. Paintbrush's original floating palette is still loaded, because it holds the current tool and colours, but it can never be shown; the toolbar mirrors it.
 
 ## Credits and license
 
 Compartmentalize is based on Paintbrush 2.1 by Michael Schreiber and contributors, imported from the project's [SourceForge Subversion repository](https://svn.code.sf.net/p/paintbrush/code/Paintbrush2/branches/2.1) at revision 165. Like Paintbrush, it is free software under the GNU General Public License, version 3 or later; see [COPYING.txt](COPYING.txt).
+
+The toolbar and panel icons are from [Lucide](https://lucide.dev) (ISC License; some from Feather, MIT License); see [Resources/LICENSE-Lucide.txt](Resources/LICENSE-Lucide.txt).

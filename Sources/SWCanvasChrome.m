@@ -18,6 +18,9 @@
 
 
 #import "SWCanvasChrome.h"
+#import "SWLayersPanel.h"
+#import "SWIcons.h"
+#import "SWImageDataSource.h"
 #import "SWNotchView.h"
 #import "SWDocument.h"
 #import "SWLayer.h"
@@ -355,23 +358,23 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	return [NSArray arrayWithObjects:
 			[NSArray arrayWithObjects:
-			 @[@"Selection", @"rectangle.dashed", @"S"],
-			 @[@"Brush", @"paintbrush.pointed", @"B"],
+			 @[@"Selection", @"square-dashed", @"S"],
+			 @[@"Brush", @"paintbrush", @"B"],
 			 @[@"Eraser", @"eraser", @"E"],
-			 @[@"Airbrush", @"aqi.medium", @"A"],
-			 @[@"Fill", @"", @"G"],
-			 @[@"Eyedropper", @"eyedropper", @"I"], nil],
+			 @[@"Airbrush", @"spray-can", @"A"],
+			 @[@"Fill", @"paint-bucket", @"G"],
+			 @[@"Eyedropper", @"pipette", @"I"], nil],
 			[NSArray arrayWithObjects:
-			 @[@"Line", @"line.diagonal", @"L"],
-			 @[@"Curve", @"point.topleft.down.to.point.bottomright.curvepath", @"C"],
+			 @[@"Line", @"slash", @"L"],
+			 @[@"Curve", @"spline", @"C"],
 			 @[@"Rectangle", @"rectangle", @"R"],
-			 @[@"Rounded Rectangle", @"app", @"U"],
-			 @[@"Ellipse", @"circle", @"O"],
-			 @[@"Text", @"textformat", @"T"], nil],
+			 @[@"Rounded Rectangle", @"rounded-rectangle", @"U"],
+			 @[@"Ellipse", @"ellipse", @"O"],
+			 @[@"Text", @"type", @"T"], nil],
 			[NSArray arrayWithObjects:
-			 @[@"Bomb", @"burst", @"K"],
-			 @[@"Zoom", @"magnifyingglass", @"Z"],
-			 @[@"Dream", @"moon.stars", @"D"], nil], nil];
+			 @[@"Bomb", @"bomb", @"K"],
+			 @[@"Zoom", @"zoom-in", @"Z"],
+			 @[@"Dream", @"box", @"D"], nil], nil];
 }
 
 
@@ -422,6 +425,21 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		[self setZoom:1.0];
 		[content addSubview:zoomButton];
 
+		// Layers: the one you're drawing on, just left of the zoom
+		layersButton = [[NSButton alloc] initWithFrame:NSMakeRect(NSMinX([zoomButton frame]) - 40, kSWEdgeInset - 4, 32, 24)];
+		[layersButton setBordered:NO];
+		[layersButton setImagePosition:NSImageLeading];
+		[layersButton setImageHugsTitle:YES];
+		[layersButton setImage:SWIcon(@"layers", 15)];
+		[layersButton setContentTintColor:[NSColor secondaryLabelColor]];
+		[layersButton setToolTip:NSLocalizedString(@"Layers (⌥⌘L)", nil)];
+		[layersButton setTarget:self];
+		[layersButton setAction:@selector(toggleLayersPanel:)];
+		[layersButton setRefusesFirstResponder:YES];
+		[layersButton setAutoresizingMask:NSViewMinXMargin | NSViewMaxYMargin];
+		[content addSubview:layersButton];
+		layersPanel = [[SWLayersPanel alloc] initWithDocument:doc];
+
 		// Messages: a small capsule, bottom centre
 		toast = [[SWNotchView alloc] initWithFrame:NSMakeRect(0, kSWEdgeInset, 200, kSWToastHeight) capsule:YES];
 		[toast setAutoresizingMask:NSViewMinXMargin | NSViewMaxXMargin | NSViewMaxYMargin];
@@ -446,7 +464,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		pinned = [[NSUserDefaults standardUserDefaults] boolForKey:@"KeepToolsVisible"];
 		expanded = pinned;
 		[(SWChromeButton *)pinButton setChosen:pinned];
-		[pinButton setImage:[self symbol:pinned ? @"pin.fill" : @"pin"]];
+		[pinButton setImage:[self symbol:@"pin"]];
 		[toolStack layoutSubtreeIfNeeded];
 		bodyW = expanded ? [self openBodyWidth] : kSWFoldedWidth;
 		bodyH = expanded ? kSWOpenHeight : kSWFoldedHeight;
@@ -483,6 +501,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	NSColorPanel *panel = [NSColorPanel sharedColorPanelExists] ? [NSColorPanel sharedColorPanel] : nil;
 	if ([panel target] == self)
 		[panel setTarget:nil];
+	[layersPanel close];
 	[morphTimer invalidate]; morphTimer = nil;
 	[collapseTimer invalidate]; collapseTimer = nil;
 	[toastTimer invalidate]; toastTimer = nil;
@@ -498,12 +517,15 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[toolButtons release];
 	[fillControl release];
 	[transparencyButton release];
+	[lassoButton release];
 	[strokeButton release];
 	[colorDots release];
 	[pinButton release];
 	[crumbs release];
 	[layers release];
 	[zoomButton release];
+	[layersButton release];
+	[layersPanel release];
 	[toast release];
 	[toastLabel release];
 	[toastText release];
@@ -516,6 +538,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (NSImage *)symbol:(NSString *)name
 {
+	if (SWIconExists(name))
+		return SWIcon(name, 18);
 	NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightMedium];
 	if ([name length] == 0)
 	{
@@ -601,7 +625,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)buildToolbar
 {
-	toolStack = [[NSStackView alloc] initWithFrame:NSZeroRect];
+	toolStack = [[NSStackView alloc] initWithFrame:NSMakeRect(0, 0, 100, kSWOpenHeight)];
 	[toolStack setOrientation:NSUserInterfaceLayoutOrientationHorizontal];
 	[toolStack setAlignment:NSLayoutAttributeCenterY];
 	[toolStack setSpacing:0];
@@ -627,12 +651,15 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[toolStack addArrangedSubview:[self divider]];
 
 	// Options for the current tool
-	fillControl = [[self buttonWithImage:[self symbol:@"square"] action:@selector(fillStyleClicked:)
+	fillControl = [[self buttonWithImage:[self symbol:@"style-outline"] action:@selector(fillStyleClicked:)
 									 tip:NSLocalizedString(@"Shape style: outline, filled, or both", nil)] retain];
 	[toolStack addArrangedSubview:fillControl];
-	transparencyButton = [[self buttonWithImage:[self symbol:@"checkerboard.rectangle"] action:@selector(transparencyClicked:)
+	transparencyButton = [[self buttonWithImage:[self symbol:@"transparent"] action:@selector(transparencyClicked:)
 											tip:NSLocalizedString(@"Transparent selection: the background colour drops out", nil)] retain];
 	[toolStack addArrangedSubview:transparencyButton];
+	lassoButton = [[self buttonWithImage:[self symbol:@"lasso"] action:@selector(lassoClicked:)
+									 tip:NSLocalizedString(@"Freehand selection (or right-drag anywhere, with any tool)", nil)] retain];
+	[toolStack addArrangedSubview:lassoButton];
 	strokeButton = [[self buttonWithImage:[self strokeImage:3 length:20] action:@selector(strokeClicked:)
 									  tip:NSLocalizedString(@"Stroke width (⌥↑ / ⌥↓)", nil)] retain];
 	[toolStack addArrangedSubview:strokeButton];
@@ -830,6 +857,28 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 }
 
 
+- (NSCursor *)cursorAtWindowPoint:(NSPoint)windowPoint
+{
+	NSView *content = [window contentView];
+	NSView *hit = [content hitTest:[[content superview] convertPoint:windowPoint fromView:nil]];
+	if (!hit || hit == content || [hit isDescendantOf:(NSView *)[document paintView]])
+		return nil;
+
+	for (NSView *v = hit; v && v != content; v = [v superview])
+	{
+		if ([v isKindOfClass:[NSControl class]])
+			return [(NSControl *)v isEnabled] ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor];
+		if ([v isKindOfClass:[SWColorDots class]])
+			return [NSCursor pointingHandCursor];
+		if (v == toolbar)
+			// Folded, the notch opens on a click; open, its empty strip is
+			// for dragging the window
+			return expanded ? [NSCursor arrowCursor] : [NSCursor pointingHandCursor];
+	}
+	return [NSCursor arrowCursor];
+}
+
+
 - (void)collapseIfAway:(NSTimer *)timer
 {
 	collapseTimer = nil;
@@ -869,7 +918,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	pinned = flag;
 	[[NSUserDefaults standardUserDefaults] setBool:flag forKey:@"KeepToolsVisible"];
 	[(SWChromeButton *)pinButton setChosen:flag];
-	[pinButton setImage:[self symbol:flag ? @"pin.fill" : @"pin"]];
+	[pinButton setImage:[self symbol:@"pin"]];
 	if (flag)
 		[self morphToExpanded:YES];
 	else
@@ -899,7 +948,9 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	BOOL changed = ([fillControl isHidden] == showFill) || ([transparencyButton isHidden] == showTransparency);
 	[fillControl setHidden:!showFill];
 	[transparencyButton setHidden:!showTransparency];
-	NSString *styleSymbols[3] = { @"square", @"square.fill", @"square.inset.filled" };
+	[lassoButton setHidden:!showTransparency];
+	[(SWChromeButton *)lassoButton setChosen:[[NSUserDefaults standardUserDefaults] boolForKey:kSWSelectionLassoKey]];
+	NSString *styleSymbols[3] = { @"style-outline", @"style-filled", @"style-both" };
 	[fillControl setImage:[self symbol:styleSymbols[MIN(2, MAX(0, (int)[tc fillStyle]))]]];
 	[(SWChromeButton *)transparencyButton setChosen:[tc selectionTransparency]];
 	[strokeButton setImage:[self strokeImage:[tc lineWidthDisplay] length:20]];
@@ -931,6 +982,13 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
 	[tc setSelectionTransparency:![tc selectionTransparency]];
+}
+
+- (void)lassoClicked:(id)sender
+{
+	NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+	[d setBool:![d boolForKey:kSWSelectionLassoKey] forKey:kSWSelectionLassoKey];
+	[self refreshFromToolbox];
 }
 
 - (void)pinClicked:(id)sender
@@ -1088,6 +1146,42 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 						   [NSColor secondaryLabelColor], NSForegroundColorAttributeName, nil];
 	[zoomButton setAttributedTitle:[[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%.0f%%", scale * 100]
 																	attributes:attrs] autorelease]];
+}
+
+
+- (void)layersChanged
+{
+	SWImageDataSource *ds = [document dataSource];
+	NSString *title = @"";
+	if ([ds layerCount] > 1)
+		title = [[ds activeLayer] name] ? [[ds activeLayer] name] : @"";
+	if ([title length] > 24)
+		title = [[title substringToIndex:23] stringByAppendingString:@"…"];
+	BOOL hidden = [ds layerCount] > 1 && ![[ds activeLayer] visible];
+	NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+						   [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSFontAttributeName,
+						   hidden ? [NSColor tertiaryLabelColor] : [NSColor secondaryLabelColor], NSForegroundColorAttributeName, nil];
+	[layersButton setAttributedTitle:[[[NSAttributedString alloc] initWithString:title attributes:attrs] autorelease]];
+	[layersButton setImagePosition:[title length] ? NSImageLeading : NSImageOnly];
+	CGFloat w = ceil([layersButton fittingSize].width) + 4;
+	w = MAX(28, w);
+	[layersButton setFrame:NSMakeRect(NSMinX([zoomButton frame]) - 8 - w, NSMinY([zoomButton frame]), w, NSHeight([zoomButton frame]))];
+	[layersPanel reload];
+}
+
+
+- (IBAction)toggleLayersPanel:(id)sender
+{
+	if ([layersPanel isShown])
+		[layersPanel close];
+	else
+		[layersPanel showRelativeToView:layersButton];
+}
+
+
+- (BOOL)layersPanelShown
+{
+	return [layersPanel isShown];
 }
 
 

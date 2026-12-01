@@ -29,6 +29,8 @@
 #import "SWToolboxController.h"
 #import "SWCanvasChrome.h"
 #import "SWNotchView.h"
+#import "SWIcons.h"
+#import "SWToolList.h"
 
 @interface SWSelfTest : NSObject
 {
@@ -176,6 +178,56 @@ static SWSelfTest *gSelfTest;
 	[self finishEventCycle];
 }
 
+- (void)rightDrag:(NSArray *)points
+{
+	NSPoint first = [[points objectAtIndex:0] pointValue];
+	[self mouse:NSEventTypeRightMouseDown at:first flags:0];
+	NSPoint last = first;
+	for (NSValue *v in points)
+	{
+		NSPoint p = [v pointValue];
+		NSInteger n = MAX(1, (NSInteger)(hypot(p.x - last.x, p.y - last.y) / 6));
+		for (NSInteger i = 1; i <= n; i++)
+			[self mouse:NSEventTypeRightMouseDragged
+					 at:NSMakePoint(last.x + (p.x - last.x) * i / n, last.y + (p.y - last.y) * i / n)
+				  flags:0];
+		last = p;
+	}
+	[self mouse:NSEventTypeRightMouseUp at:last flags:0];
+	[self finishEventCycle];
+}
+
+// Every icon, big, on a sheet, for looking at
+- (void)iconSheet:(NSArray *)names name:(NSString *)name dark:(BOOL)dark
+{
+	CGFloat cell = 56, icon = 32;
+	NSInteger cols = 8, rows = ([names count] + cols - 1) / cols;
+	NSSize size = NSMakeSize(cols * cell, rows * cell);
+	NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:size.width * 2 pixelsHigh:size.height * 2
+		bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:32] autorelease];
+	[rep setSize:size];
+	[NSGraphicsContext saveGraphicsState];
+	[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+	[(dark ? [NSColor blackColor] : [NSColor whiteColor]) setFill];
+	NSRectFill(NSMakeRect(0, 0, size.width, size.height));
+	for (NSUInteger i = 0; i < [names count]; i++)
+	{
+		NSImage *img = SWIcon([names objectAtIndex:i], icon);
+		NSImage *tinted = [NSImage imageWithSize:NSMakeSize(icon, icon) flipped:NO drawingHandler:^BOOL(NSRect r) {
+			[img drawInRect:r];
+			[(dark ? [NSColor whiteColor] : [NSColor blackColor]) set];
+			NSRectFillUsingOperation(r, NSCompositingOperationSourceAtop);
+			return YES;
+		}];
+		NSInteger c = i % cols, r = i / cols;
+		[tinted drawInRect:NSMakeRect(c * cell + (cell - icon) / 2, size.height - (r + 1) * cell + (cell - icon) / 2, icon, icon)];
+	}
+	[NSGraphicsContext restoreGraphicsState];
+	NSString *path = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%02ld-%@.png", (long)++shot, name]];
+	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
+	printf("  shot %s\n", [path UTF8String]);
+}
+
 - (void)key:(NSString *)chars code:(unsigned short)code down:(BOOL)down
 {
 	NSEvent *e = [NSEvent keyEventWithType:(down ? NSEventTypeKeyDown : NSEventTypeKeyUp)
@@ -224,8 +276,14 @@ static SWSelfTest *gSelfTest;
 
 - (NSUInteger)darkPixelsInViewRect:(NSRect)r
 {
+	return [self darkPixelsInViewRect:r layer:-1];
+}
+
+// Ink on one layer (-1: the active one); clear pixels on a layer aren't ink
+- (NSUInteger)darkPixelsInViewRect:(NSRect)r layer:(NSInteger)index
+{
 	SWImageDataSource *ds = [[[self view] canvasLayer] dataSource];
-	NSBitmapImageRep *img = [ds mainImage];
+	NSBitmapImageRep *img = (index < 0) ? [ds mainImage] : [[[ds paintLayers] objectAtIndex:index] bitmap];
 	NSRect world = NSMakeRect([[self view] visibleWorldRect].origin.x + r.origin.x / [[self view] scaleFactor],
 							  [[self view] visibleWorldRect].origin.y + r.origin.y / [[self view] scaleFactor],
 							  r.size.width / [[self view] scaleFactor], r.size.height / [[self view] scaleFactor]);
@@ -238,7 +296,7 @@ static SWSelfTest *gSelfTest;
 			if (ix < 0 || iy < 0 || ix >= [img pixelsWide] || iy >= h)
 				continue;
 			unsigned char *px = [img bitmapData] + (h - 1 - iy) * [img bytesPerRow] + ix * 4;
-			if (px[0] < 128 && px[1] < 128 && px[2] < 128)
+			if (px[0] < 128 && px[1] < 128 && px[2] < 128 && px[3] > 128)
 				count++;
 		}
 	return count;
@@ -811,6 +869,196 @@ static SWSelfTest *gSelfTest;
 	[self then:0.3 do:^{
 		[t check:[t darkPixelsInViewRect:NSMakeRect(200, 450, 60, 20)] > 40 what:@"dragging a selection's corner handle resizes it"];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(95, 445, 90, 10)] < 20 what:@"...leaving nothing behind at the old size"];
+	}];
+
+	// Layers (each action in a step of its own, so each is its own undo,
+	// the way real input would be)
+	__block NSUInteger baseInk = 0;
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:3];
+		baseInk = [t darkPixelsInViewRect:NSMakeRect(90, 550, 200, 30) layer:0];
+		[[t doc] newLayer:nil];
+		[t check:[ds layerCount] == 2 && [ds activeLayerIndex] == 1 && [[[ds activeLayer] name] isEqualToString:@"Layer 1"]
+			what:@"New Layer adds Layer 1 on top and makes it the one you draw on"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(100, 560)],
+				 [NSValue valueWithPoint:NSMakePoint(280, 565)], nil] flags:0];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(90, 550, 200, 30) layer:1] > 100 what:@"the brush draws on the new layer"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(90, 550, 200, 30) layer:0] == baseInk what:@"...and not on the Background"];
+		[t check:[t renderedDarkPixelsInViewRect:NSMakeRect(90, 550, 200, 30)] > 100 what:@"the layer shows on screen"];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[[t doc] setLayer:[ds activeLayer] visible:NO];
+		[t check:[t renderedDarkPixelsInViewRect:NSMakeRect(90, 550, 200, 30)] == 0 what:@"hiding the layer hides its ink"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t snap:@"layer-hidden"];
+		// Drawing on a hidden layer is refused rather than done blind
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(100, 615)],
+				 [NSValue valueWithPoint:NSMakePoint(280, 615)], nil] flags:0];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(90, 600, 200, 30) layer:1] == 0 what:@"a hidden layer can't be drawn on"];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[[t doc] setLayer:[ds activeLayer] visible:YES];
+		[t check:[t renderedDarkPixelsInViewRect:NSMakeRect(90, 550, 200, 30)] > 100 what:@"showing it brings the ink back"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWDocument *doc = [t doc];
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[[doc undoManager] undo];
+		[t check:![[ds activeLayer] visible] what:@"undo hides it again"];
+		[[doc undoManager] undo];
+		[t check:[[ds activeLayer] visible] what:@"...and again shows it"];
+		// Undo the stroke with the Background chosen: it comes off Layer 1
+		[doc selectLayerAtIndex:0];
+		[[doc undoManager] undo];
+		[t check:[ds layerCount] == 2 && [t darkPixelsInViewRect:NSMakeRect(90, 550, 200, 30) layer:1] == 0
+			what:@"undo takes the stroke off its own layer, whichever is chosen"];
+		[t check:[ds activeLayerIndex] == 0 what:@"...without changing which layer is chosen"];
+		[[doc undoManager] redo];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(90, 550, 200, 30) layer:1] > 100 what:@"...and redo puts it back there"];
+	}];
+	[self then:0.2 do:^{
+		// The eraser on a layer makes it clear again
+		SWDocument *doc = [t doc];
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[doc selectLayerAtIndex:1];
+		[tc selectToolNamed:@"Eraser"];
+		[tc setLineWidthDisplay:10];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(95, 562)],
+				 [NSValue valueWithPoint:NSMakePoint(190, 562)], nil] flags:0];
+		NSUInteger left = [t darkPixelsInViewRect:NSMakeRect(95, 550, 85, 30) layer:1];
+		NSBitmapImageRep *bmp = [[ds activeLayer] bitmap];
+		NSPoint o = [ds origin];
+		NSRect vis = [[t view] visibleWorldRect];
+		NSInteger ix = (NSInteger)(NSMinX(vis) + 140 - o.x), iy = (NSInteger)(NSMinY(vis) + 562 - o.y);
+		unsigned char *px = [bmp bitmapData] + ([bmp pixelsHigh] - 1 - iy) * [bmp bytesPerRow] + ix * 4;
+		[t check:left == 0 && px[3] == 0 what:@"the eraser on a layer clears it, rather than painting"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(200, 550, 80, 30) layer:1] > 20 what:@"...only where it went"];
+		[tc setLineWidthDisplay:3];
+
+		// Saved and opened again: same layers, same ink
+		NSString *path = [t->outDir stringByAppendingPathComponent:@"layers.compartment"];
+		NSError *error = nil;
+		[t check:[doc writeToURL:[NSURL fileURLWithPath:path] ofType:kSWCanvasDocumentType error:&error] what:@"a canvas with layers saves"];
+		SWDocument *copy = [[SWDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] ofType:kSWCanvasDocumentType error:&error];
+		SWImageDataSource *cds = [[copy valueForKey:@"rootLayer"] dataSource];
+		SWPaintLayer *l1 = [cds layerCount] > 1 ? [[cds paintLayers] objectAtIndex:1] : nil;
+		NSUInteger inkAfter = 0;
+		NSBitmapImageRep *b2 = [l1 bitmap];
+		for (NSInteger i = 0; b2 && i < [b2 bytesPerRow] * [b2 pixelsHigh]; i += 4)
+			if ([b2 bitmapData][i + 3] > 128) inkAfter++;
+		NSUInteger inkBefore = 0;
+		for (NSInteger i = 0; i < [bmp bytesPerRow] * [bmp pixelsHigh]; i += 4)
+			if ([bmp bitmapData][i + 3] > 128) inkBefore++;
+		[t check:[cds layerCount] == 2 && [[l1 name] isEqualToString:@"Layer 1"] && [cds activeLayerIndex] == 1
+			what:@"...and opens with its layers, names and chosen layer"];
+		[t check:inkBefore > 0 && inkAfter == inkBefore what:@"...and each layer's own ink"];
+		[copy release];
+
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWDocument *doc = [t doc];
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		// Merge down: one layer again, with the ink on the Background
+		NSUInteger baseBefore = [t darkPixelsInViewRect:NSMakeRect(200, 550, 80, 30) layer:0];
+		[doc mergeLayerDown:nil];
+		[t check:[ds layerCount] == 1 && [t darkPixelsInViewRect:NSMakeRect(200, 550, 80, 30) layer:0] > baseBefore + 20
+			what:@"Merge Down puts the layer's ink on the one below"];
+		[[doc undoManager] undo];
+		[t check:[ds layerCount] == 2 && [t darkPixelsInViewRect:NSMakeRect(200, 550, 80, 30) layer:0] == baseBefore
+			what:@"undoing the merge splits them again"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWDocument *doc = [t doc];
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[doc deleteLayer:nil];
+		[t check:[ds layerCount] == 1 && [ds activeLayerIndex] == 0 what:@"Delete Layer removes it"];
+		[doc deleteLayer:nil];
+		[t check:[ds layerCount] == 1 what:@"the Background can't be deleted"];
+		[[doc undoManager] undo];
+		[t check:[ds layerCount] == 2 what:@"undo brings a deleted layer back"];
+		[[t chrome] toggleLayersPanel:nil];
+	}];
+	[self then:0.5 do:^{
+		NSWindow *pop = nil;
+		for (NSWindow *w in [NSApp windows])
+			if ([w isVisible] && [NSStringFromClass([w class]) containsString:@"Popover"])
+				pop = w;
+		[t check:[[t chrome] layersPanelShown] && pop != nil what:@"the layers button opens the layers panel"];
+		if (pop)
+			[t snap:@"layers-panel" of:pop];
+		[[t chrome] toggleLayersPanel:nil];
+		[[t doc] deleteLayer:nil];	// back to one layer
+		[t finishEventCycle];
+	}];
+
+	// A right-drag draws a freehand selection, whatever the tool
+	[self then:0.4 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[t check:[ds layerCount] == 1 what:@"(back to just the Background)"];
+		[tc selectToolNamed:@"Brush"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(580, 556)],
+				 [NSValue valueWithPoint:NSMakePoint(600, 556)], nil] flags:0];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(720, 626)],
+				 [NSValue valueWithPoint:NSMakePoint(740, 626)], nil] flags:0];
+		[t rightDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(560, 540)],
+					  [NSValue valueWithPoint:NSMakePoint(760, 540)], [NSValue valueWithPoint:NSMakePoint(560, 640)],
+					  [NSValue valueWithPoint:NSMakePoint(561, 541)], nil]];
+		SWTool *tool = [[[t doc] toolbox] currentTool];
+		[t check:[tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected]
+			what:@"right-dragging with the brush makes a selection"];
+	}];
+	[self then:0.3 do:^{
+		[t snap:@"lasso"];
+		[t key:@"\x7f" code:51 down:YES];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(575, 548, 30, 16)] == 0 what:@"...a freehand one: deleting it clears inside the outline"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(715, 618, 30, 16)] > 20 what:@"...and keeps what's outside it, even inside its bounds"];
+		[t finishEventCycle];
+	}];
+
+	// Deleting a dream box: point at it with the Dream tool and press delete
+	[self then:0.3 do:^{
+		[tc selectToolNamed:@"Dream"];
+		[t mouse:NSEventTypeMouseMoved at:NSMakePoint(500, 300) flags:0];
+		[t check:[[t view] valueForKey:@"hoveredPortal"] == box1 what:@"(pointing at Box 1)"];
+		[t key:@"\x7f" code:51 down:YES];
+		[t check:[[[[t view] canvasLayer] portals] count] == 0 what:@"delete with a box under the pointer deletes the box"];
+		[t finishEventCycle];
+	}];
+	[self then:0.3 do:^{
+		[[[t doc] undoManager] undo];
+		[t check:[[[[t view] canvasLayer] portals] count] == 1 what:@"...and undo brings it back"];
+
+		// The brush keeps the ordinary pointer; controls get the pointing hand
+		[t check:[[[[t doc] toolbox] toolForLabel:@"Brush"] cursor] == [NSCursor arrowCursor] what:@"the brush keeps the normal pointer"];
+		[[t chrome] setPinned:NO];
+	}];
+	[self waitUntil:^BOOL{ return ![[t chrome] expanded] && [t morphSettled]; } timeout:4];
+	[self then:0.2 do:^{
+		[t check:[[t doc] chromeCursorAtWindowPoint:[t notchPoint]] == [NSCursor pointingHandCursor]
+			what:@"the pointer is a hand over the notch"];
+		[t check:[[t doc] chromeCursorAtWindowPoint:[t windowPoint:NSMakePoint(300, 650)]] == nil
+			what:@"...and the tool's own over the canvas"];
+		NSArray *icons = [NSArray arrayWithObjects:@"square-dashed", @"paintbrush", @"eraser", @"spray-can", @"paint-bucket",
+						  @"pipette", @"slash", @"spline", @"rectangle", @"rounded-rectangle", @"ellipse", @"type", @"bomb",
+						  @"zoom-in", @"box", @"lasso", @"style-outline", @"style-filled", @"style-both", @"transparent",
+						  @"pin", @"layers", @"eye", @"eye-off", @"plus", @"copy", @"arrow-up", @"arrow-down", @"merge", @"trash", nil];
+		BOOL all = YES;
+		for (NSString *n in icons)
+			all = all && SWIcon(n, 18) != nil;
+		[t check:all what:@"every icon is there"];
+		[t iconSheet:icons name:@"icons" dark:NO];
 	}];
 	[self then:0.2 do:^{ [t snap:@"final"]; }];
 	

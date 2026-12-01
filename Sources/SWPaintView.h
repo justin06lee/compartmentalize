@@ -54,6 +54,7 @@
 	BOOL spaceDown;
 	BOOL commandDown;
 	BOOL isPanning;
+	BOOL rightDragging;		// a right-drag drawing a freehand selection
 	NSPoint panStartMouse;
 	NSPoint panStartCenter;
 
@@ -61,8 +62,7 @@
 	SWPortal *hoveredPortal;
 
 	// What's on screen, cut into tiles
-	SWTileCache *mainTiles;
-	SWTileCache *bufferTiles;
+	SWTileCache *bufferTiles;	// each layer keeps its own tiles
 
 	// Diving in/out animation
 	NSTimer *transitionTimer;
@@ -112,6 +112,7 @@
 
 - (void)showToast:(NSString *)text;
 - (void)redisplay;	// new viewpoint, same pixels
+- (void)activeLayerDidChange;	// the active layer's pixels changed (anywhere)
 - (void)setBackgroundColor:(NSColor *)color;
 - (void)clearOverlay;
 - (void)refreshImage:(id)sender;

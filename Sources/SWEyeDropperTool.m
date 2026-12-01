@@ -19,6 +19,8 @@
 
 #import "SWEyeDropperTool.h"
 #import "SWToolboxController.h"
+#import "SWDocument.h"
+#import "SWImageDataSource.h"
 
 
 @implementation SWEyeDropperTool
@@ -29,7 +31,10 @@
 						  mouseEvent:(SWMouseEvent)event
 {
 	// This should happen regardless of the type of click
-	NSColor *colorClicked = [mainImage colorAtX:point.x y:([mainImage pixelsHigh] - point.y - 1)];
+	// The colour you see there, whichever layer it's on
+	NSColor *colorClicked = [document dataSource]
+		? [[document dataSource] visibleColorAtImagePoint:point]
+		: [mainImage colorAtX:point.x y:([mainImage pixelsHigh] - point.y - 1)];
 	
 	if (colorClicked != nil) {
 		NSColor *colorClickedConverted = [colorClicked colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];

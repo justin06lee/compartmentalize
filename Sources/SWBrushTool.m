@@ -88,13 +88,10 @@
 	return nil;
 }
 
+// The brush keeps the ordinary pointer: its tip is where the ink goes
 - (NSCursor *)cursor
 {
-	if (!customCursor) {
-		NSImage *customImage = [NSImage imageNamed:@"brush-cursor.png"];
-		customCursor = [[NSCursor alloc] initWithImage:customImage hotSpot:NSMakePoint(1,14)];
-	}
-	return customCursor;
+	return [NSCursor arrowCursor];
 }
 
 - (NSString *)description

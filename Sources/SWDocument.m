@@ -53,6 +53,7 @@ static const NSInteger kSWFileFormatVersion = 1;
 @synthesize toolbox;
 @synthesize paintView;
 @synthesize currentLayer;
+@synthesize dataSource;
 
 // TODO: Nasty hack
 static BOOL kSWDocumentWillShowSheet = YES;
@@ -220,6 +221,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[paintView setCanvasLayer:layer toolbox:toolbox];
 	[paintView setViewState:state];
 	[chrome setPath:[layer pathFromRoot]];
+	[chrome layersChanged];
 	[self viewStateDidChange];
 }
 
@@ -328,6 +330,28 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[l removePortal:p];
 	[paintView setNeedsDisplay:YES];
 	[paintView cursorUpdate:nil];
+}
+
+
+- (void)deletePortal:(SWPortal *)portal
+{
+	if (!portal)
+		return;
+	[self removePortal:portal fromLayer:currentLayer];
+	[[self undoManager] setActionName:NSLocalizedString(@"Delete Box", nil)];
+	[paintView showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ deleted (⌘Z to undo)", nil), [portal name]]];
+}
+
+
+- (void)deletePortalsInsideImageRect:(NSRect)rect
+{
+	if (NSIsEmptyRect(rect))
+		return;
+	NSPoint o = [dataSource origin];
+	NSRect world = NSOffsetRect(rect, o.x, o.y);
+	for (SWPortal *p in [[[currentLayer portals] copy] autorelease])
+		if (NSContainsRect(world, [p bounds]))
+			[self removePortal:p fromLayer:currentLayer];
 }
 
 
@@ -510,7 +534,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-// Writes the current canvas's drawing (not the boxes' tint) as a PNG, cropped
+// Writes the current canvas's drawing as you see it (its visible layers, not
+// the boxes' tint) as a PNG, cropped
 // to whatever has been drawn
 - (IBAction)exportLayerAsImage:(id)sender
 {
@@ -540,7 +565,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		NSBitmapImageRep *out = nil;
 		[SWImageTools initImageRep:&out withSize:content.size];
 		[SWImageTools drawToImage:out
-						fromImage:[dataSource mainImage]
+						fromImage:[dataSource visibleImage]
 						  atPoint:NSMakePoint(-NSMinX(content), -NSMinY(content))
 				  withComposition:NO];
 		[SWImageTools flipImageVertical:out];
@@ -556,23 +581,227 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 #pragma mark Handling undo
 
-// Tools call this with nil right before they change the pixels; undo and redo
-// call it back with the snapshot to restore.
-- (void)handleUndoWithImageData:(NSData *)mainImageData frame:(NSRect)frame
+// Snapshot a layer's pixels so the next undo puts them back. The snapshot
+// remembers its layer: undo restores that one, whichever is active by then.
+- (void)registerUndoForLayer:(SWPaintLayer *)sheet
 {
-	NSUndoManager *undo = [self undoManager];
-	NSData *current = [[dataSource copyMainImageData] autorelease];
-	[[undo prepareWithInvocationTarget:self] handleUndoWithImageData:current frame:[dataSource worldFrame]];
+	NSData *current = [[dataSource copyImageDataOfLayer:sheet] autorelease];
+	[[[self undoManager] prepareWithInvocationTarget:self] restoreLayer:sheet data:current frame:[dataSource worldFrame]];
+}
 
-	if (mainImageData == nil)
-	{
-		[undo setActionName:NSLocalizedString(@"Drawing", @"The standard undo command string for drawings")];
-		return;
-	}
 
-	[dataSource restoreMainImageFromData:mainImageData worldFrame:frame];
+- (void)restoreLayer:(SWPaintLayer *)sheet data:(NSData *)data frame:(NSRect)frame
+{
+	[self registerUndoForLayer:sheet];
+	[dataSource restoreLayer:sheet fromData:data worldFrame:frame];
 	[SWImageTools clearImage:[dataSource bufferImage]];
 	[paintView setNeedsDisplay:YES];
+}
+
+
+// Tools call this with nil right before they change the active layer's pixels
+- (void)handleUndoWithImageData:(NSData *)mainImageData frame:(NSRect)frame
+{
+	if (mainImageData == nil)
+	{
+		[self registerUndoForLayer:[dataSource activeLayer]];
+		[[self undoManager] setActionName:NSLocalizedString(@"Drawing", @"The standard undo command string for drawings")];
+		return;
+	}
+	[self restoreLayer:[dataSource activeLayer] data:mainImageData frame:frame];
+}
+
+
+#pragma mark Layers
+
+- (void)layersDidChange
+{
+	[paintView setNeedsDisplay:YES];
+	[paintView cursorUpdate:nil];
+	[chrome layersChanged];
+}
+
+
+- (BOOL)isDrawingOnBackground
+{
+	return [dataSource isBackgroundActive];
+}
+
+
+- (void)insertLayer:(SWPaintLayer *)sheet atIndex:(NSUInteger)index
+{
+	[[[self undoManager] prepareWithInvocationTarget:self] removeLayerAtIndex:index];
+	[dataSource insertLayer:sheet atIndex:index];
+	[dataSource setActiveLayerIndex:[[dataSource paintLayers] indexOfObjectIdenticalTo:sheet]];
+	[self layersDidChange];
+}
+
+
+- (void)removeLayerAtIndex:(NSUInteger)index
+{
+	if (index == 0 || index >= [dataSource layerCount])
+		return;
+	SWPaintLayer *sheet = [[dataSource paintLayers] objectAtIndex:index];
+	[[[self undoManager] prepareWithInvocationTarget:self] insertLayer:sheet atIndex:index];
+	[dataSource removeLayerAtIndex:index];
+	[self layersDidChange];
+}
+
+
+- (void)moveLayerFrom:(NSUInteger)from to:(NSUInteger)to
+{
+	[[[self undoManager] prepareWithInvocationTarget:self] moveLayerFrom:to to:from];
+	[dataSource moveLayerAtIndex:from toIndex:to];
+	[self layersDidChange];
+}
+
+
+- (void)setLayer:(SWPaintLayer *)sheet visible:(BOOL)visible
+{
+	if ([sheet visible] == visible)
+		return;
+	NSUndoManager *undo = [self undoManager];
+	[[undo prepareWithInvocationTarget:self] setLayer:sheet visible:!visible];
+	[undo setActionName:visible ? NSLocalizedString(@"Show Layer", nil) : NSLocalizedString(@"Hide Layer", nil)];
+	[sheet setVisible:visible];
+	[self layersDidChange];
+}
+
+
+- (void)renameLayer:(SWPaintLayer *)sheet to:(NSString *)name
+{
+	name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if ([name length] == 0 || [name isEqualToString:[sheet name]])
+	{
+		[chrome layersChanged];
+		return;
+	}
+	NSUndoManager *undo = [self undoManager];
+	[[undo prepareWithInvocationTarget:self] renameLayer:sheet to:[sheet name]];
+	[undo setActionName:NSLocalizedString(@"Rename Layer", nil)];
+	[sheet setName:name];
+	[chrome layersChanged];
+}
+
+
+- (void)selectLayerAtIndex:(NSInteger)index
+{
+	if (index < 0 || index >= (NSInteger)[dataSource layerCount] || index == [dataSource activeLayerIndex])
+		return;
+	// A floating selection belongs to the layer it was lifted from
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[dataSource setActiveLayerIndex:index];
+	[self layersDidChange];
+}
+
+
+- (IBAction)selectLayerAbove:(id)sender
+{
+	[self selectLayerAtIndex:[dataSource activeLayerIndex] + 1];
+}
+
+
+- (IBAction)selectLayerBelow:(id)sender
+{
+	[self selectLayerAtIndex:[dataSource activeLayerIndex] - 1];
+}
+
+
+- (IBAction)newLayer:(id)sender
+{
+	[toolbox tieUpLooseEndsForCurrentTool];
+	SWPaintLayer *sheet = [dataSource makeLayerNamed:[dataSource nextLayerName]];
+	[self insertLayer:sheet atIndex:[dataSource activeLayerIndex] + 1];
+	[[self undoManager] setActionName:NSLocalizedString(@"New Layer", nil)];
+}
+
+
+- (IBAction)duplicateLayer:(id)sender
+{
+	[toolbox tieUpLooseEndsForCurrentTool];
+	SWPaintLayer *original = [dataSource activeLayer];
+	SWPaintLayer *sheet = [dataSource makeLayerNamed:[NSString stringWithFormat:NSLocalizedString(@"%@ Copy", @"Name of a duplicated layer"), [original name]]];
+	[SWImageTools drawToImage:[sheet bitmap] fromImage:[original bitmap] withComposition:NO];
+	[sheet setVisible:[original visible]];
+	[self insertLayer:sheet atIndex:[dataSource activeLayerIndex] + 1];
+	[[self undoManager] setActionName:NSLocalizedString(@"Duplicate Layer", nil)];
+}
+
+
+- (IBAction)deleteLayer:(id)sender
+{
+	if ([dataSource isBackgroundActive])
+	{
+		NSBeep();
+		[paintView showToast:NSLocalizedString(@"The Background is the canvas itself; it can't be deleted", nil)];
+		return;
+	}
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[self removeLayerAtIndex:[dataSource activeLayerIndex]];
+	[[self undoManager] setActionName:NSLocalizedString(@"Delete Layer", nil)];
+}
+
+
+- (IBAction)moveLayerUp:(id)sender
+{
+	NSInteger i = [dataSource activeLayerIndex];
+	if (i < 1 || i + 1 >= (NSInteger)[dataSource layerCount])
+	{
+		NSBeep();
+		return;
+	}
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[self moveLayerFrom:i to:i + 1];
+	[[self undoManager] setActionName:NSLocalizedString(@"Move Layer", nil)];
+}
+
+
+- (IBAction)moveLayerDown:(id)sender
+{
+	NSInteger i = [dataSource activeLayerIndex];
+	if (i < 2)
+	{
+		NSBeep();
+		return;
+	}
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[self moveLayerFrom:i to:i - 1];
+	[[self undoManager] setActionName:NSLocalizedString(@"Move Layer", nil)];
+}
+
+
+// The active layer goes into the one below it
+- (IBAction)mergeLayerDown:(id)sender
+{
+	NSInteger i = [dataSource activeLayerIndex];
+	if (i < 1)
+	{
+		NSBeep();
+		return;
+	}
+	[toolbox tieUpLooseEndsForCurrentTool];
+	SWPaintLayer *upper = [dataSource activeLayer];
+	SWPaintLayer *lower = [[dataSource paintLayers] objectAtIndex:i - 1];
+	[self registerUndoForLayer:lower];
+	if ([upper visible])
+		[SWImageTools drawToImage:[lower bitmap] fromImage:[upper bitmap] withComposition:YES];
+	[self removeLayerAtIndex:i];
+	[dataSource setActiveLayerIndex:i - 1];
+	[[self undoManager] setActionName:NSLocalizedString(@"Merge Down", nil)];
+	[self layersDidChange];
+}
+
+
+- (IBAction)toggleActiveLayerVisible:(id)sender
+{
+	SWPaintLayer *sheet = [dataSource activeLayer];
+	[self setLayer:sheet visible:![sheet visible]];
+}
+
+
+- (IBAction)showLayers:(id)sender
+{
+	[chrome toggleLayersPanel:sender];
 }
 
 
@@ -724,6 +953,20 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		return [currentLayer parent] != nil && ![paintView isTransitioning];
 	else if (action == @selector(printDocument:) || action == @selector(runPageLayout:))
 		return NO;
+	else if (action == @selector(deleteLayer:) || action == @selector(mergeLayerDown:) || action == @selector(selectLayerBelow:))
+		return ![dataSource isBackgroundActive];
+	else if (action == @selector(moveLayerUp:) || action == @selector(selectLayerAbove:))
+		return [dataSource activeLayerIndex] > (action == @selector(moveLayerUp:) ? 0 : -1)
+			&& [dataSource activeLayerIndex] + 1 < (NSInteger)[dataSource layerCount];
+	else if (action == @selector(moveLayerDown:))
+		return [dataSource activeLayerIndex] >= 2;
+	else if (action == @selector(toggleActiveLayerVisible:))
+	{
+		if ([(id)anItem respondsToSelector:@selector(setTitle:)])
+			[(NSMenuItem *)anItem setTitle:[[dataSource activeLayer] visible] ? NSLocalizedString(@"Hide Layer", nil)
+										  : NSLocalizedString(@"Show Layer", nil)];
+		return YES;
+	}
 	else if (action == @selector(togglePinnedTools:))
 	{
 		if ([(id)anItem respondsToSelector:@selector(setState:)])
@@ -761,6 +1004,12 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
+- (NSCursor *)chromeCursorAtWindowPoint:(NSPoint)windowPoint
+{
+	return [chrome cursorAtWindowPoint:windowPoint];
+}
+
+
 - (IBAction)togglePinnedTools:(id)sender
 {
 	[chrome setPinned:![chrome pinned]];
@@ -792,10 +1041,16 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-- (void)fillWillPourAtImagePoint:(NSPoint)point color:(NSColor *)color
+- (NSBitmapImageRep *)bitmapToFillAtImagePoint:(NSPoint)point color:(NSColor *)color seen:(NSBitmapImageRep *)seen
 {
-	if (!SWImageRegionIsEnclosed([dataSource mainImage], point) && [dataSource isCanvasColorAtImagePoint:point])
-		[self setCanvasColor:color];
+	if (SWImageRegionIsEnclosed(seen, point) || ![dataSource isCanvasColorAtImagePoint:point inImage:seen])
+		return [dataSource mainImage];
+
+	// Open canvas: the paper changes colour, which is the Background's job
+	[self setCanvasColor:color];
+	if (![dataSource isBackgroundActive])
+		[self registerUndoForLayer:[[dataSource paintLayers] objectAtIndex:0]];
+	return [dataSource baseImage];
 }
 
 @end
