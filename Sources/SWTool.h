@@ -68,6 +68,7 @@ typedef enum
 - (NSColor *)drawingColor;
 - (void)setSavedPoint:(NSPoint)aPoint;
 - (void)tieUpLooseEnds;
+- (void)abandonStroke;	// forget a stroke that was started but won't be finished
 - (void)mouseHasMoved:(NSPoint)aPoint;
 - (BOOL)isEqualToTool:(SWTool *)aTool;
 - (void)deleteKey;

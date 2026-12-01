@@ -54,7 +54,12 @@
 	BOOL spaceDown;
 	BOOL commandDown;
 	BOOL isPanning;
-	BOOL rightDragging;		// a right-drag drawing a freehand selection
+	BOOL rightDragging;		// a right-drag, erasing with a borrowed eraser
+	
+	// Press and hold still: the press becomes a freehand selection
+	NSTimer *holdTimer;
+	NSPoint holdViewPoint;	// where the press was, on screen
+	NSPoint holdImagePoint;
 	NSPoint panStartMouse;
 	NSPoint panStartCenter;
 

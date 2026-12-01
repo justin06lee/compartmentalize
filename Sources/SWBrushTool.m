@@ -88,6 +88,12 @@
 	return nil;
 }
 
+- (void)abandonStroke
+{
+	[path release];
+	path = nil;
+}
+
 // The brush keeps the ordinary pointer: its tip is where the ink goes
 - (NSCursor *)cursor
 {
