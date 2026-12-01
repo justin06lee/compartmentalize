@@ -60,6 +60,12 @@ static BOOL SWTestWindowIsFocused(id self, SEL _cmd)
 {
 	return gPretendFocused ? YES : ((BOOL (*)(id, SEL))gRealWindowIsFocused)(self, _cmd);
 }
+static IMP gRealAcceptsFirstMouse;
+static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
+{
+	// A focused window never asks; standing in for one, take every click
+	return gPretendFocused ? YES : ((BOOL (*)(id, SEL, NSEvent *))gRealAcceptsFirstMouse)(self, _cmd, e);
+}
 
 @implementation SWSelfTest
 
@@ -80,6 +86,8 @@ static BOOL SWTestWindowIsFocused(id self, SEL _cmd)
 												  usingBlock:^(NSNotification *n) {
 		Method m = class_getInstanceMethod([SWPaintView class], @selector(windowIsFocused));
 		gRealWindowIsFocused = method_setImplementation(m, (IMP)SWTestWindowIsFocused);
+		Method fm = class_getInstanceMethod([SWPaintView class], @selector(acceptsFirstMouse:));
+		gRealAcceptsFirstMouse = method_setImplementation(fm, (IMP)SWTestAcceptsFirstMouse);
 		gSelfTest = [[SWSelfTest alloc] init];
 		[gSelfTest performSelector:@selector(start) withObject:nil afterDelay:1.0];
 	}];
@@ -1221,6 +1229,9 @@ static BOOL SWTestWindowIsFocused(id self, SEL _cmd)
 		NSUInteger before = [t darkPixelsInViewRect:spot];
 		[t click:NSMakePoint(580, 655) flags:0];
 		[t check:[t darkPixelsInViewRect:spot] == before what:@"clicking a window in the background only focuses it, no dot"];
+		// AppKit may focus the window before asking about the click: even
+		// then, the click that focused it mustn't draw
+		[t check:![[t view] acceptsFirstMouse:nil] what:@"...whatever the window's focus is when AppKit asks"];
 		[t mouse:NSEventTypeRightMouseDown at:NSMakePoint(580, 655) flags:0];
 		[t check:![[[t doc] toolbox] isBorrowing] what:@"...and a right-click there doesn't start erasing"];
 		[t mouse:NSEventTypeRightMouseUp at:NSMakePoint(580, 655) flags:0];

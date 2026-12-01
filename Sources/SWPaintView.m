@@ -1229,10 +1229,12 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 
 // The click that brings the window forward only does that: no stray dot.
-// (AppKit asks only when the window isn't the focused one.)
+// AppKit asks this only about a click on a window that isn't focused yet,
+// and may already have focused it by the time it asks, so the answer can't
+// depend on focus: it's always no.
 - (BOOL)acceptsFirstMouse:(NSEvent *)event
 {
-	return [self windowIsFocused];
+	return NO;
 }
 
 
