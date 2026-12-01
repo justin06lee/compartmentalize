@@ -44,12 +44,12 @@
 static CGFloat SWClampF(CGFloat v, CGFloat lo, CGFloat hi) { return MAX(lo, MIN(hi, v)); }
 static CGFloat SWSmooth(CGFloat a, CGFloat b, CGFloat x) { CGFloat t = SWClampF((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 
-// A damped spring from 0 to 1 (damping < 1 overshoots a little)
-static CGFloat SWSpring(CGFloat t, CGFloat response, CGFloat damping)
+// Ease out from 0 to 1 over a duration: fast to start, gliding to a stop
+// exactly at the end, never past it
+static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
-	CGFloat w = 2 * M_PI / response;
-	CGFloat wd = w * sqrt(1 - damping * damping);
-	return 1 - exp(-damping * w * t) * (cos(wd * t) + (damping * w / wd) * sin(wd * t));
+	CGFloat u = 1 - SWClampF(t / duration, 0, 1);
+	return 1 - u * u * u * u;
 }
 
 
@@ -752,14 +752,13 @@ static CGFloat SWSpring(CGFloat t, CGFloat response, CGFloat damping)
 	CGFloat toFlare = expanded ? kSWOpenFlare : kSWFoldedFlare;
 	CGFloat toRadius = expanded ? kSWOpenRadius : kSWFoldedRadius;
 
-	// One spring for the whole shape: opening settles with the faintest
-	// overshoot, closing tucks straight back in
-	CGFloat p = expanded ? SWSpring(t, 0.3, 0.84) : SWSpring(t, 0.22, 0.98);
-	CGFloat duration = expanded ? 0.4 : 0.26;
+	// One curve for the whole shape, landing exactly on its new size
+	CGFloat duration = expanded ? 0.3 : 0.22;
+	CGFloat p = SWEaseOut(t, duration);
 	bodyW = fromW + (toW - fromW) * p;
 	bodyH = MAX(2, fromH + (toH - fromH) * p);
-	flareNow = fromFlare + (toFlare - fromFlare) * SWClampF(p, 0, 1);
-	radiusNow = fromRadius + (toRadius - fromRadius) * SWClampF(p, 0, 1);
+	flareNow = fromFlare + (toFlare - fromFlare) * p;
+	radiusNow = fromRadius + (toRadius - fromRadius) * p;
 	// The tools fade in once there's room for them, and out straight away
 	alphaNow = expanded ? fromAlpha + (1 - fromAlpha) * SWSmooth(0.05, 0.18, t)
 						: fromAlpha * (1 - SWSmooth(0, 0.06, t));
