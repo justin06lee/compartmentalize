@@ -122,6 +122,7 @@
 - (void)clearOverlay;
 - (void)refreshImage:(id)sender;
 - (void)cursorUpdate:(NSEvent *)event;
+- (BOOL)windowIsFocused;	// the click that focuses the window does nothing else
 
 // Grid related
 - (void)setShowsGrid:(BOOL)shouldShowGrid;
