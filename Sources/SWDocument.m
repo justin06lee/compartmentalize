@@ -864,35 +864,52 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (IBAction)paste:(id)sender
 {
 	NSData *data = [SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]];
-	if (!data)
-		return;
+	if (data)
+		[self placeImageData:data centeredAt:NULL];
+}
 
-	// The pasted image lands in the top-left of the window
+
+// An image (pasted, or dropped at a point) lands on the canvas as a
+// selection, ready to be moved or resized; pasted ones go near the top left
+- (BOOL)placeImageData:(NSData *)data centeredAt:(const NSPoint *)worldCenter
+{
+	NSBitmapImageRep *temp = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
+	NSInteger w = [temp pixelsWide], h = [temp pixelsHigh];
+	if (!temp || w <= 0 || h <= 0)
+	{
+		NSBeep();
+		return NO;
+	}
+
 	NSRect visible = [paintView visibleWorldRect];
-	[paintView prepareCanvasAroundWorldPoint:NSMakePoint(NSMidX(visible), NSMidY(visible))];
+	NSRect world = worldCenter
+		? NSMakeRect(round(worldCenter->x - w / 2.0), round(worldCenter->y - h / 2.0), w, h)
+		: NSMakeRect(ceil(NSMinX(visible)) + 16, ceil(NSMinY(visible)) + 16, w, h);
+	[paintView prepareCanvasAroundWorldPoint:NSMakePoint(NSMidX(world), NSMidY(world))];
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[SWImageTools clearImage:[dataSource bufferImage]];
+	[dataSource ensureCoversWorldRect:world];
 
 	// Prepare for a paste by allowing an undo
 	[self handleUndoWithImageData:nil frame:NSZeroRect];
 	[toolboxController switchToScissors:nil];
-
 	[paintView cursorUpdate:nil];
-	NSBitmapImageRep *temp = [[NSBitmapImageRep alloc] initWithData:data];
 
-	NSRect visibleImage = [paintView visibleImageRect];
-	NSRect rect = NSZeroRect;
-	rect.origin = NSMakePoint(MAX(0, ceil(NSMinX(visibleImage)) + 16), MAX(0, ceil(NSMinY(visibleImage)) + 16));
-	rect.size = NSMakeSize(ceil([temp size].width), ceil([temp size].height));
+	// The image in the canvas's own pixel format and (flipped) layout
+	NSBitmapImageRep *image = nil;
+	[SWImageTools initImageRep:&image withSize:NSMakeSize(w, h)];
+	[temp setSize:NSMakeSize(w, h)];	// pixels, whatever its resolution
+	[SWImageTools drawToImage:image fromImage:temp withComposition:NO];
+	[SWImageTools flipImageVertical:image];
 
-	[dataSource restoreBufferImageFromData:data];
-
-	// As always, flip the image to be viewed in our flipped view
-	[SWImageTools flipImageVertical:[dataSource bufferImage]];
-
-	[(SWSelectionTool *)[toolbox currentTool] setClippingRect:rect
-													 forImage:[dataSource bufferImage]
-												withMainImage:[dataSource mainImage]];
-	[temp release];
+	NSPoint o = [dataSource origin];
+	NSRect rect = NSMakeRect(NSMinX(world) - o.x, NSMinY(world) - o.y, w, h);
+	[(SWSelectionTool *)[toolbox currentTool] placeImage:image inRect:rect
+										   withMainImage:[dataSource mainImage]
+											 bufferImage:[dataSource bufferImage]];
+	[image release];
 	[paintView setNeedsDisplay:YES];
+	return YES;
 }
 
 

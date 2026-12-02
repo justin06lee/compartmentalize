@@ -126,7 +126,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 		gridColor = [[NSColor gridColor] retain];
 
 		// Set up drag stuff
-		[[self window] registerForDraggedTypes:[NSArray arrayWithObjects:NSTIFFPboardType, nil]];
+		[self registerForDraggedTypes:[NSArray arrayWithObjects:NSPasteboardTypeFileURL, NSPasteboardTypeTIFF,
+									   NSPasteboardTypePNG, nil]];
 	}
 
 	[self cursorUpdate:nil];
@@ -1131,6 +1132,51 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)setBackgroundColor:(NSColor *)color
 {
 	// The infinite canvas is always white underneath; kept for compatibility
+}
+
+
+#pragma mark Dropping images
+
+- (NSDictionary *)imageFileOptions
+{
+	return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], NSPasteboardURLReadingFileURLsOnlyKey,
+			[NSArray arrayWithObject:@"public.image"], NSPasteboardURLReadingContentsConformToTypesKey, nil];
+}
+
+- (NSData *)imageDataFromDrag:(id <NSDraggingInfo>)info
+{
+	NSPasteboard *pb = [info draggingPasteboard];
+	NSArray *urls = [pb readObjectsForClasses:[NSArray arrayWithObject:[NSURL class]] options:[self imageFileOptions]];
+	if ([urls count] > 0)
+		return [NSData dataWithContentsOfURL:[urls objectAtIndex:0]];
+	NSString *type = [pb availableTypeFromArray:[NSArray arrayWithObjects:NSPasteboardTypePNG, NSPasteboardTypeTIFF, nil]];
+	return type ? [pb dataForType:type] : nil;
+}
+
+- (NSDragOperation)dragOperationFor:(id <NSDraggingInfo>)info
+{
+	if (transitionTimer)
+		return NSDragOperationNone;
+	NSPasteboard *pb = [info draggingPasteboard];
+	BOOL image = [pb canReadObjectForClasses:[NSArray arrayWithObject:[NSURL class]] options:[self imageFileOptions]]
+		|| [pb availableTypeFromArray:[NSArray arrayWithObjects:NSPasteboardTypePNG, NSPasteboardTypeTIFF, nil]] != nil;
+	return image ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)info	{ return [self dragOperationFor:info]; }
+- (NSDragOperation)draggingUpdated:(id <NSDraggingInfo>)info	{ return [self dragOperationFor:info]; }
+
+// A dropped image lands centred where it was let go, as a selection
+- (BOOL)performDragOperation:(id <NSDraggingInfo>)info
+{
+	NSData *data = [self imageDataFromDrag:info];
+	if (!data)
+		return NO;
+	NSPoint world = [self worldPointFromViewPoint:[self convertPoint:[info draggingLocation] fromView:nil]];
+	BOOL placed = [document placeImageData:data centeredAt:&world];
+	if (placed)
+		[[self window] makeFirstResponder:self];
+	return placed;
 }
 
 

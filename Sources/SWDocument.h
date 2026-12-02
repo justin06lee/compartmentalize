@@ -67,6 +67,7 @@ extern NSString * const kSWCanvasDocumentType;
 - (IBAction)cut:(id)sender;
 - (IBAction)copy:(id)sender;
 - (IBAction)paste:(id)sender;
+- (BOOL)placeImageData:(NSData *)data centeredAt:(const NSPoint *)worldCenter;	// NULL: near the top left
 - (IBAction)zoomIn:(id)sender;
 - (IBAction)zoomOut:(id)sender;
 - (IBAction)actualSize:(id)sender;
