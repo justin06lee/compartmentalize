@@ -34,10 +34,10 @@ It's dark by default. View ▸ Appearance switches between Dark, Light and follo
 
 | To | Do |
 |---|---|
-| Pan | Hold **space** and drag, two-finger scroll, or drag with the middle mouse button |
+| Pan | **⌘-drag** (with any tool), hold **space** and drag, two-finger scroll, or drag with the middle mouse button |
 | Zoom | Pinch, **⌘-scroll**, the Zoom tool, or **⌘=** / **⌘-**. Click the zoom % at the bottom right for 100% |
 | Make a dream box | Draw a closed outline with any tool (brush, rectangle, ellipse…), pick the **Dream** tool (the box, last in the toolbox, or **D**), and click inside the outline |
-| Dive into a box | Click it with the Dream tool, or **⌘-click** it with any tool |
+| Dive into a box | Click it with the Dream tool, or **⌘-click** it (without dragging) with any tool |
 | Come back out | **⌘↑** (Canvas ▸ Go Up a Level), **⇧⌘↑** for the top, or click a level in the breadcrumbs at the bottom left |
 | Delete a box | Point at it with the Dream tool and press **Delete** (or **⌥-click** it). Its drawing stays, as a plain shape; its inner canvas goes. Undoable. Deleting or cutting a selection that covers a whole box deletes the box with it |
 | Erase quickly | **Right-drag**, whatever tool you're holding: it erases while the button's down, and your tool is back when you let go |
