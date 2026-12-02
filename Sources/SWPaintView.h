@@ -62,6 +62,8 @@
 	NSPoint holdImagePoint;
 	NSPoint panStartMouse;
 	NSPoint panStartCenter;
+	BOOL panMoved;
+	SWPortal *panPortal;	// ⌘-pressed on this box: a ⌘-click without a drag dives in
 
 	// The dream box under the pointer, when it would be clickable
 	SWPortal *hoveredPortal;

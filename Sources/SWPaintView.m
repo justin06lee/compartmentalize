@@ -496,6 +496,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)startPanWithEvent:(NSEvent *)event
 {
 	isPanning = YES;
+	panMoved = NO;
+	panPortal = nil;
 	panStartMouse = [self convertPoint:[event locationInWindow] fromView:nil];
 	panStartCenter = view.center;
 	[[NSCursor closedHandCursor] set];
@@ -505,6 +507,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)continuePanWithEvent:(NSEvent *)event
 {
 	NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+	if (hypot(p.x - panStartMouse.x, p.y - panStartMouse.y) > 3)
+		panMoved = YES;
 	SWViewState state = view;
 	state.center = NSMakePoint(panStartCenter.x - (p.x - panStartMouse.x) / view.scale,
 							   panStartCenter.y - (p.y - panStartMouse.y) / view.scale);
@@ -515,7 +519,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)endPan
 {
 	isPanning = NO;
+	SWPortal *portal = panMoved ? nil : panPortal;
+	panPortal = nil;
 	[self cursorUpdate:nil];
+	if (portal)
+		[document enterPortal:portal];
 }
 
 
@@ -533,15 +541,12 @@ static CGFloat SWEaseInOut(CGFloat t)
 	NSPoint viewPoint = [self convertPoint:[event locationInWindow] fromView:nil];
 	NSPoint world = [self worldPointFromViewPoint:viewPoint];
 
-	// ⌘-click dives into a box, whatever the tool
-	if (([event modifierFlags] & NSEventModifierFlagCommand) && ![[toolbox currentTool] isKindOfClass:[SWDreamTool class]])
+	// ⌘-drag pans, whatever the tool; a ⌘-click (no drag) on a box dives in
+	if ([event modifierFlags] & NSEventModifierFlagCommand)
 	{
-		SWPortal *portal = [layer portalAtWorldPoint:world];
-		if (portal)
-		{
-			[document enterPortal:portal];
-			return;
-		}
+		[self startPanWithEvent:event];
+		panPortal = [layer portalAtWorldPoint:world];
+		return;
 	}
 
 	// Drawing on a layer you can't see would be drawing blind
@@ -873,6 +878,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (isPanning)
 		return [NSCursor closedHandCursor];
 	if (spaceDown)
+		return [NSCursor openHandCursor];
+	if (commandDown && !hoveredPortal)
 		return [NSCursor openHandCursor];
 	if (hoveredPortal)
 		return [NSCursor pointingHandCursor];

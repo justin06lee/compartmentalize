@@ -1221,6 +1221,22 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		[t finishEventCycle];
 	}];
 
+	// ⌘-drag pans with any tool, and draws nothing
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		SWViewState before = [[t view] viewState];
+		NSUInteger ink = [t darkPixelsInViewRect:NSMakeRect(0, 0, 1100, 740)];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(500, 400)],
+				 [NSValue valueWithPoint:NSMakePoint(400, 350)], nil] flags:NSEventModifierFlagCommand];
+		SWViewState after = [[t view] viewState];
+		[t check:fabs((after.center.x - before.center.x) - 100) < 1 && fabs((after.center.y - before.center.y) - 50) < 1
+			what:@"⌘-drag pans the view"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(400, 350)],
+				 [NSValue valueWithPoint:NSMakePoint(500, 400)], nil] flags:NSEventModifierFlagCommand];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(0, 0, 1100, 740)] == ink what:@"...without drawing"];
+		[t finishEventCycle];
+	}];
+
 	// Dropping an image: it lands centred where it's dropped, at its own size
 	[self then:0.2 do:^{
 		NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:40 pixelsHigh:30
