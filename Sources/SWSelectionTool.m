@@ -114,6 +114,25 @@
 
 #pragma mark Lifting pixels off the canvas
 
+// The selection keeps hold of the bitmaps it works on: the canvas can swap
+// them out (growing, undo) while a selection is still around, and a
+// pointer to a freed bitmap crashes the next time the selection is settled
+- (void)useMain:(NSBitmapImageRep *)m buffer:(NSBitmapImageRep *)b
+{
+	if (m != _mainImage)
+	{
+		[m retain];
+		[_mainImage release];
+		_mainImage = m;
+	}
+	if (b != _bufferImage)
+	{
+		[b retain];
+		[_bufferImage release];
+		_bufferImage = b;
+	}
+}
+
 // Blank canvas: the canvas colour on the Background, clear on a layer
 static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 {
@@ -522,8 +541,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 						 bufferImage:(NSBitmapImageRep *)bufferImage 
 						  mouseEvent:(SWMouseEvent)event
 {	
-	_bufferImage = bufferImage;
-	_mainImage = mainImage;
+	[self useMain:mainImage buffer:bufferImage];
 	
 	// Freehand or rectangle: decided when the button goes down
 	if (event == MOUSE_DOWN)
@@ -787,6 +805,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	if (_bufferImage)
 	{
 		[SWImageTools clearImage:_bufferImage];
+		[_bufferImage release];
 		_bufferImage = nil;
 	}
 	
@@ -798,7 +817,31 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	
 	// Clean up after ourselves
 	[mainImageCopy release];
+	[_mainImage release];
 	_mainImage = nil;
+}
+
+- (void)placeImage:(NSBitmapImageRep *)image inRect:(NSRect)rect
+	 withMainImage:(NSBitmapImageRep *)main bufferImage:(NSBitmapImageRep *)buffer
+{
+	[self useMain:main buffer:buffer];
+	[lassoPoints release];
+	lassoPoints = nil;
+	shapeRect = NSZeroRect;
+	[selectedImage release];
+	[selImageSansTransparency release];
+	[selImageWithTransparency release];
+	selImageSansTransparency = [image retain];
+	selImageWithTransparency = [image retain];
+	selectedImage = [image retain];
+	clippingRect = rect;
+	oldOrigin = rect.origin;
+	deltax = deltay = 0;
+	liftedRect = NSZeroRect;	// nothing was lifted off the canvas
+	isSelected = YES;
+	[super addRectToRedrawRect:[self redrawRectForSelection]];
+	[self drawNewBorder:nil];
+	[self startMarching];
 }
 
 - (BOOL)isOnSelection:(NSPoint)imagePoint
@@ -819,8 +862,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 // Called from the PaintView when an image is pasted
 - (void)setClippingRect:(NSRect)rect forImage:(NSBitmapImageRep *)image withMainImage:(NSBitmapImageRep *)mainImage
 {
-	_mainImage = mainImage;
-	_bufferImage = image;
+	[self useMain:mainImage buffer:image];
 	deltax = deltay = 0;
 	clippingRect = rect;
 	oldOrigin = rect.origin;
@@ -913,6 +955,8 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	[resizeSans release];
 	[resizeWith release];
 	[lassoPoints release];
+	[_mainImage release];
+	[_bufferImage release];
 	[super dealloc];
 }
 

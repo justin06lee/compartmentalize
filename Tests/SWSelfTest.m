@@ -1221,6 +1221,39 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		[t finishEventCycle];
 	}];
 
+	// Dropping an image: it lands centred where it's dropped, at its own size
+	[self then:0.2 do:^{
+		NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:40 pixelsHigh:30
+			bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+			bytesPerRow:0 bitsPerPixel:32] autorelease];
+		[rep setSize:NSMakeSize(20, 15)];	// a "Retina" image: 2 pixels per point
+		[NSGraphicsContext saveGraphicsState];
+		[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+		[[NSColor blackColor] setFill];
+		NSRectFill(NSMakeRect(0, 0, 20, 15));
+		[NSGraphicsContext restoreGraphicsState];
+		NSData *png = [rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+
+		// First, a selection tool left holding a canvas bitmap that then gets
+		// swapped out (what crashed a paste): settling it must be safe
+		[tc selectToolNamed:@"Selection"];
+		[t click:NSMakePoint(950, 120) flags:0];
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		NSRect f = [ds worldFrame];
+		[ds ensureCoversWorldRect:NSOffsetRect(f, NSWidth(f) + 600, 0)];
+
+		NSRect vis = [[t view] visibleWorldRect];
+		NSPoint at = NSMakePoint(NSMinX(vis) + 900, NSMinY(vis) + 150);
+		BOOL placed = [[t doc] placeImageData:png centeredAt:&at];
+		SWSelectionTool *sel = (SWSelectionTool *)[[[t doc] toolbox] currentTool];
+		[t check:placed && [sel isSelected] && NSEqualSizes([sel clippingRect].size, NSMakeSize(40, 30))
+			what:@"a dropped image becomes a selection at its full pixel size"];
+		[tc selectToolNamed:@"Brush"];	// sets it down
+		[t check:[t darkPixelsInViewRect:NSMakeRect(885, 140, 30, 20)] == 600 && [t darkPixelsInViewRect:NSMakeRect(925, 120, 20, 50)] == 0
+			what:@"...centred where it was dropped"];
+		[t finishEventCycle];
+	}];
+
 	// A window in the background: the click that focuses it draws nothing
 	[self then:0.2 do:^{
 		gPretendFocused = NO;

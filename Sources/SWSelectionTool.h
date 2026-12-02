@@ -69,6 +69,10 @@
 - (NSBitmapImageRep *)selectedImage;
 - (NSData *)imageData;
 - (void)setClippingRect:(NSRect)rect forImage:(NSBitmapImageRep *)image withMainImage:(NSBitmapImageRep *)image;
+// A pasted or dropped image, already in the canvas's (flipped) layout, as a
+// selection covering rect
+- (void)placeImage:(NSBitmapImageRep *)image inRect:(NSRect)rect
+	 withMainImage:(NSBitmapImageRep *)main bufferImage:(NSBitmapImageRep *)buffer;
 - (void)drawNewBorder:(NSTimer *)timer;
 - (void)updateBackgroundOmission;
 
