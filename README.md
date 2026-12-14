@@ -89,7 +89,7 @@ That builds `build/Compartmentalize.app`, installs it to `/Applications`, puts a
 - `make install` installs the built app and the launcher.
 - `make update` quits the running app, removes the installed one, rebuilds from scratch, reinstalls and relaunches.
 
-There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, layers (drawing, hiding, undoing across layers, erasing to clear, merging, saving), a press-and-hold freehand selection, a right-drag eraser, deleting a box, checks the toolbox opens on a click (not a hover or a drag), clicks a tool inside it, double-clicks it like a title bar, folds it, pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned under a dedicated test bundle ID (`com.justin06lee.compartmentalize.selftest`), so your own preferences aren't touched.
+There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, layers (drawing, hiding, undoing across layers, erasing to clear, merging, saving), a press-and-hold freehand selection, a right-drag eraser, deleting a box, checks the toolbox opens on a click (not a hover or a drag), clicks a tool inside it, double-clicks it like a title bar, folds it, pours the paint bucket into open canvas, prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned under a dedicated test bundle ID (`dev.justin06lee.compartmentalize.selftest`), so your own preferences aren't touched.
 
 ## How it works
 

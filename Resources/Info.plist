@@ -9,7 +9,7 @@
 	<key>CFBundleIconFile</key>
 	<string>newicon</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.justin06lee.compartmentalize</string>
+	<string>dev.justin06lee.compartmentalize</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -47,7 +47,7 @@
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.justin06lee.compartmentalize.canvas</string>
+				<string>dev.justin06lee.compartmentalize.canvas</string>
 			</array>
 			<key>NSDocumentClass</key>
 			<string>SWDocument</string>
@@ -75,7 +75,7 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.justin06lee.compartmentalize.canvas</string>
+			<string>dev.justin06lee.compartmentalize.canvas</string>
 			<key>UTTypeDescription</key>
 			<string>Compartmentalize Canvas</string>
 			<key>UTTypeConformsTo</key>

@@ -31,7 +31,8 @@
 #import "SWAppearance.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-NSString * const kSWCanvasDocumentType = @"com.justin06lee.compartmentalize.canvas";
+NSString * const kSWCanvasDocumentType = @"dev.justin06lee.compartmentalize.canvas";
+static NSString * const kSWLegacyCanvasDocumentType = @"com.justin06lee.compartmentalize.canvas";
 
 static NSString * const kSWFileFormatName = @"compartmentalize";
 static const NSInteger kSWFileFormatVersion = 1;
@@ -541,7 +542,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	SWLayer *layer = nil;
 	NSError *readError = nil;
 
-	if ([typeName isEqualToString:kSWCanvasDocumentType])
+	if ([typeName isEqualToString:kSWCanvasDocumentType] ||
+		[typeName isEqualToString:kSWLegacyCanvasDocumentType])
 	{
 		NSDictionary *file = [NSPropertyListSerialization propertyListWithData:data
 																	   options:NSPropertyListImmutable
