@@ -214,7 +214,7 @@
 							<object class="NSButtonCell" key="NSCell" id="671399271">
 								<int key="NSCellFlags">67239424</int>
 								<int key="NSCellFlags2">134217728</int>
-								<string key="NSContents">Place...</string>
+								<string key="NSContents">Place…</string>
 								<object class="NSFont" key="NSSupport" id="888179694">
 									<string key="NSName">LucidaGrande</string>
 									<double key="NSSize">1.300000e+01</double>
@@ -264,7 +264,7 @@
 							<object class="NSButtonCell" key="NSCell" id="399907942">
 								<int key="NSCellFlags">67239424</int>
 								<int key="NSCellFlags2">134217728</int>
-								<string key="NSContents">Font...</string>
+								<string key="NSContents">Font…</string>
 								<reference key="NSSupport" ref="888179694"/>
 								<reference key="NSControlView" ref="359327943"/>
 								<int key="NSButtonFlags">-2038284033</int>
