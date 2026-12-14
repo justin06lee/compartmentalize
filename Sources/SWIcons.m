@@ -47,7 +47,6 @@ static NSDictionary *SWIconTable(void)
 			@"paint-bucket": @[@"path:M11 7 6 2", @"path:M18.992 12H2.041", @"path:M21.145 18.38A3.34 3.34 0 0 1 20 16.5a3.3 3.3 0 0 1-1.145 1.88c-.575.46-.855 1.02-.855 1.595A2 2 0 0 0 20 22a2 2 0 0 0 2-2.025c0-.58-.285-1.13-.855-1.595", @"path:m8.5 4.5 2.148-2.148a1.205 1.205 0 0 1 1.704 0l7.296 7.296a1.205 1.205 0 0 1 0 1.704l-7.592 7.592a3.615 3.615 0 0 1-5.112 0l-3.888-3.888a3.615 3.615 0 0 1 0-5.112L5.67 7.33"],
 			@"paintbrush": @[@"path:m14.622 17.897-10.68-2.913", @"path:M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z", @"path:M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15"],
 			@"pin": @[@"path:M12 17v5", @"path:M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"],
-			@"pin-off": @[@"path:M12 17v5", @"path:M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89", @"path:m2 2 20 20", @"path:M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"],
 			@"pipette": @[@"path:m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12", @"path:m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z", @"path:m2 22 .414-.414"],
 			@"plus": @[@"path:M5 12h14", @"path:M12 5v14"],
 			@"rectangle": @[@"rect:3 5 18 14 0"],
@@ -100,22 +99,31 @@ static CGFloat SWNumber(SWScanner *sc)
 	if (p < sc->end && (*p == '-' || *p == '+'))
 		buf[n++] = *p++;
 	BOOL dot = NO, exp = NO;
-	while (p < sc->end && n < 62)
+	while (p < sc->end)
 	{
 		char c = *p;
 		if (c >= '0' && c <= '9')
-			buf[n++] = c;
+		{
+			if (n < 62)
+				buf[n++] = c;
+		}
 		else if (c == '.' && !dot && !exp)
 		{
 			dot = YES;
-			buf[n++] = c;
+			if (n < 62)
+				buf[n++] = c;
 		}
 		else if ((c == 'e' || c == 'E') && !exp)
 		{
 			exp = YES;
-			buf[n++] = c;
+			if (n < 62)
+				buf[n++] = c;
 			if (p + 1 < sc->end && (p[1] == '-' || p[1] == '+'))
-				buf[n++] = *++p;
+			{
+				p++;
+				if (n < 62)
+					buf[n++] = *p;
+			}
 		}
 		else
 			break;
@@ -201,6 +209,8 @@ static NSBezierPath *SWPathFromSVG(NSString *d)
 {
 	NSBezierPath *path = [NSBezierPath bezierPath];
 	const char *str = [d UTF8String];
+	if (!str)
+		return path;
 	SWScanner sc = { str, str + strlen(str) };
 	NSPoint cur = NSZeroPoint, start = NSZeroPoint, lastControl = NSZeroPoint;
 	char cmd = 0, prev = 0;
@@ -211,6 +221,7 @@ static NSBezierPath *SWPathFromSVG(NSString *d)
 		SWSkip(&sc);
 		if (sc.s >= sc.end)
 			break;
+		const char *before = sc.s;
 		char c = *sc.s;
 		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
 		{
@@ -238,21 +249,25 @@ static NSBezierPath *SWPathFromSVG(NSString *d)
 			}
 			case 'L':
 			{
+				if (!open) { [path moveToPoint:cur]; open = YES; }
 				CGFloat x = SWNumber(&sc), y = SWNumber(&sc);
 				cur = NSMakePoint(o.x + x, o.y + y);
 				[path lineToPoint:cur];
 				break;
 			}
 			case 'H':
+				if (!open) { [path moveToPoint:cur]; open = YES; }
 				cur.x = (rel ? cur.x : 0) + SWNumber(&sc);
 				[path lineToPoint:cur];
 				break;
 			case 'V':
+				if (!open) { [path moveToPoint:cur]; open = YES; }
 				cur.y = (rel ? cur.y : 0) + SWNumber(&sc);
 				[path lineToPoint:cur];
 				break;
 			case 'C':
 			{
+				if (!open) { [path moveToPoint:cur]; open = YES; }
 				CGFloat v[6];
 				for (int i = 0; i < 6; i++) v[i] = SWNumber(&sc);
 				NSPoint c1 = NSMakePoint(o.x + v[0], o.y + v[1]);
@@ -264,6 +279,7 @@ static NSBezierPath *SWPathFromSVG(NSString *d)
 			}
 			case 'S':
 			{
+				if (!open) { [path moveToPoint:cur]; open = YES; }
 				CGFloat v[4];
 				for (int i = 0; i < 4; i++) v[i] = SWNumber(&sc);
 				char P = (char)((prev >= 'a') ? prev - 32 : prev);
@@ -276,6 +292,7 @@ static NSBezierPath *SWPathFromSVG(NSString *d)
 			}
 			case 'Q':
 			{
+				if (!open) { [path moveToPoint:cur]; open = YES; }
 				CGFloat v[4];
 				for (int i = 0; i < 4; i++) v[i] = SWNumber(&sc);
 				NSPoint qc = NSMakePoint(o.x + v[0], o.y + v[1]);
@@ -288,6 +305,7 @@ static NSBezierPath *SWPathFromSVG(NSString *d)
 			}
 			case 'A':
 			{
+				if (!open) { [path moveToPoint:cur]; open = YES; }
 				CGFloat rx = SWNumber(&sc), ry = SWNumber(&sc), angle = SWNumber(&sc);
 				BOOL large = SWFlag(&sc), sweep = SWFlag(&sc);
 				CGFloat x = SWNumber(&sc), y = SWNumber(&sc);
@@ -300,10 +318,13 @@ static NSBezierPath *SWPathFromSVG(NSString *d)
 				if (open)
 					[path closePath];
 				cur = start;
+				cmd = 0;
 				break;
 			default:
 				return path;	// a command we don't use
 		}
+		if (sc.s == before)
+			break;
 		prev = cmd;
 	}
 	return path;
@@ -321,44 +342,76 @@ static NSArray *SWNumbers(NSString *s)
 	return a;
 }
 
-static void SWStroke(NSBezierPath *p)
+static NSBezierPath *SWConfigureStroke(NSBezierPath *p)
 {
 	[p setLineWidth:2.0];
 	[p setLineCapStyle:NSLineCapStyleRound];
 	[p setLineJoinStyle:NSLineJoinStyleRound];
-	[p stroke];
+	return p;
 }
 
-static void SWDrawShape(NSString *spec)
+// Parse a list of shape specs once into @[ @[NSBezierPath, @(isFilled)], ... ]
+static NSArray *SWParseShapes(NSArray *specs)
 {
-	NSRange colon = [spec rangeOfString:@":"];
-	if (colon.location == NSNotFound)
-		return;
-	NSString *kind = [spec substringToIndex:colon.location];
-	NSString *body = [spec substringFromIndex:colon.location + 1];
-	if ([kind isEqualToString:@"path"])
+	NSMutableArray *parsed = [NSMutableArray arrayWithCapacity:[specs count]];
+	for (NSString *spec in specs)
 	{
-		SWStroke(SWPathFromSVG(body));
-		return;
+		NSRange colon = [spec rangeOfString:@":"];
+		if (colon.location == NSNotFound)
+			continue;
+		NSString *kind = [spec substringToIndex:colon.location];
+		NSString *body = [spec substringFromIndex:colon.location + 1];
+		NSBezierPath *p = nil;
+		BOOL filled = NO;
+		if ([kind isEqualToString:@"path"])
+		{
+			p = SWConfigureStroke(SWPathFromSVG(body));
+		}
+		else
+		{
+			NSArray *v = SWNumbers(body);
+			#define V(i) ([v count] > (i) ? [[v objectAtIndex:(i)] doubleValue] : 0)
+			if ([kind isEqualToString:@"circle"])
+				p = SWConfigureStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(V(0) - V(2), V(1) - V(2), 2 * V(2), 2 * V(2))]);
+			else if ([kind isEqualToString:@"ellipse"])
+				p = SWConfigureStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(V(0) - V(2), V(1) - V(3), 2 * V(2), 2 * V(3))]);
+			else if ([kind isEqualToString:@"rect"])
+				p = SWConfigureStroke([NSBezierPath bezierPathWithRoundedRect:NSMakeRect(V(0), V(1), V(2), V(3)) xRadius:V(4) yRadius:V(4)]);
+			else if ([kind isEqualToString:@"fillrect"])
+			{
+				p = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(V(0), V(1), V(2), V(3)) xRadius:V(4) yRadius:V(4)];
+				filled = YES;
+			}
+			else if ([kind isEqualToString:@"line"])
+			{
+				p = [NSBezierPath bezierPath];
+				[p moveToPoint:NSMakePoint(V(0), V(1))];
+				[p lineToPoint:NSMakePoint(V(2), V(3))];
+				SWConfigureStroke(p);
+			}
+			#undef V
+		}
+		if (p)
+			[parsed addObject:[NSArray arrayWithObjects:p, [NSNumber numberWithBool:filled], nil]];
 	}
-	NSArray *v = SWNumbers(body);
-	#define V(i) ([v count] > (i) ? [[v objectAtIndex:(i)] doubleValue] : 0)
-	if ([kind isEqualToString:@"circle"])
-		SWStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(V(0) - V(2), V(1) - V(2), 2 * V(2), 2 * V(2))]);
-	else if ([kind isEqualToString:@"ellipse"])
-		SWStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(V(0) - V(2), V(1) - V(3), 2 * V(2), 2 * V(3))]);
-	else if ([kind isEqualToString:@"rect"])
-		SWStroke([NSBezierPath bezierPathWithRoundedRect:NSMakeRect(V(0), V(1), V(2), V(3)) xRadius:V(4) yRadius:V(4)]);
-	else if ([kind isEqualToString:@"fillrect"])
-		[[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(V(0), V(1), V(2), V(3)) xRadius:V(4) yRadius:V(4)] fill];
-	else if ([kind isEqualToString:@"line"])
+	return parsed;
+}
+
+static NSArray *SWParsedShapesForIcon(NSString *name)
+{
+	static NSMutableDictionary *pathCache = nil;
+	if (!pathCache)
+		pathCache = [[NSMutableDictionary alloc] init];
+	NSArray *parsed = [pathCache objectForKey:name];
+	if (!parsed)
 	{
-		NSBezierPath *p = [NSBezierPath bezierPath];
-		[p moveToPoint:NSMakePoint(V(0), V(1))];
-		[p lineToPoint:NSMakePoint(V(2), V(3))];
-		SWStroke(p);
+		NSArray *specs = [SWIconTable() objectForKey:name];
+		if (!specs)
+			return nil;
+		parsed = SWParseShapes(specs);
+		[pathCache setObject:parsed forKey:name];
 	}
-	#undef V
+	return parsed;
 }
 
 
@@ -370,19 +423,36 @@ BOOL SWIconExists(NSString *name)
 
 NSImage *SWIcon(NSString *name, CGFloat size)
 {
-	NSArray *shapes = [SWIconTable() objectForKey:name];
-	if (!shapes)
+	if (!name)
+		return nil;
+	static NSMutableDictionary *imageCache = nil;
+	if (!imageCache)
+		imageCache = [[NSMutableDictionary alloc] init];
+	NSString *cacheKey = [NSString stringWithFormat:@"%@:%.1f", name, (double)size];
+	NSImage *cached = [imageCache objectForKey:cacheKey];
+	if (cached)
+		return cached;
+
+	NSArray *parsed = SWParsedShapesForIcon(name);
+	if (!parsed)
 		return nil;
 	NSImage *image = [NSImage imageWithSize:NSMakeSize(size, size) flipped:YES drawingHandler:^BOOL(NSRect r) {
 		NSAffineTransform *t = [NSAffineTransform transform];
 		[t scaleBy:size / 24.0];
 		[t concat];
 		[[NSColor blackColor] set];
-		for (NSString *spec in shapes)
-			SWDrawShape(spec);
+		for (NSArray *entry in parsed)
+		{
+			NSBezierPath *p = [entry objectAtIndex:0];
+			if ([[entry objectAtIndex:1] boolValue])
+				[p fill];
+			else
+				[p stroke];
+		}
 		return YES;
 	}];
 	[image setTemplate:YES];
 	[image setAccessibilityDescription:name];
+	[imageCache setObject:image forKey:cacheKey];
 	return image;
 }

@@ -35,6 +35,7 @@
 	CGFloat flare;
 	CGFloat bottomRadius;
 	BOOL capsule;
+	BOOL deferShapeUpdate;
 	id clickTarget;		// weak
 	SEL clickAction;
 }
@@ -44,6 +45,7 @@
 // Notch geometry: the shoulders' curve, and the bottom corners. The body is
 // the frame less a flare on either side.
 - (void)setFlare:(CGFloat)f bottomRadius:(CGFloat)r;
+- (void)setFrame:(NSRect)frameRect flare:(CGFloat)fl bottomRadius:(CGFloat)br;
 
 @property (readonly) NSView *contentView;	// clipped to the shape, opposite appearance
 @property (readonly) CGFloat flare;

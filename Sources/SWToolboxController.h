@@ -25,53 +25,37 @@ typedef enum {
 	FILL_AND_STROKE
 } SWFillStyle;
 
-@class SWColorSelector;
-@class SWMatrix;
-@class SWToolbox;
 @class SWDocument;
 
-@interface SWToolboxController : NSWindowController {	
+@interface SWToolboxController : NSObject {
 	NSColor *foregroundColor;
 	NSColor *backgroundColor;
 	NSString *currentTool;
 	NSInteger lineWidth;
 	SWFillStyle fillStyle;
 	BOOL selectionTransparency;
-	
-	IBOutlet SWMatrix *toolMatrix;
-	IBOutlet SWMatrix *transparencyMatrix;
-	IBOutlet SWMatrix *fillMatrix;	
-	
-	// My toolbox -- used when there's no active document
-	SWToolbox *toolbox;
-    
-    // Active Document
-    SWDocument *activeDocument;
+
+	// Active Document (weak; cleared on window close)
+	SWDocument *activeDocument;
 }
 
 // Accessors
 + (id)sharedToolboxPanelController;
-
-// Mutators
-- (IBAction)changeCurrentTool:(id)sender;
-- (IBAction)changeFillStyle:(id)sender;
-- (IBAction)changeSelectionTransparency:(id)sender;
 
 // Other stuff
 - (void)updateInfo;
 - (void)switchToScissors:(id)sender;
 - (void)selectToolNamed:(NSString *)name;
 - (IBAction)flipColors:(id)sender;
+- (void)handleKeyEvent:(NSEvent *)event;
 
 @property (assign) NSInteger lineWidthDisplay;
-@property (assign,nonatomic) NSInteger lineWidth;
+@property (assign, nonatomic) NSInteger lineWidth;
 @property (assign) BOOL selectionTransparency;
-@property (assign,nonatomic) NSString *currentTool;
+@property (copy, nonatomic) NSString *currentTool;
 @property (assign) SWFillStyle fillStyle;
 @property (retain) NSColor *foregroundColor;
 @property (retain) NSColor *backgroundColor;
-//
 @property (readonly) SWDocument *activeDocument;
-//@property (readonly) NSMutableArray *toolListArray;
 
 @end
