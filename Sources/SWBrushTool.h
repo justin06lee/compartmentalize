@@ -21,5 +21,9 @@
 #import "SWTool.h"
 
 @interface SWBrushTool : SWTool
+{
+	BOOL strokeIsOpaque;
+	NSRect strokeDirtyRect;
+}
 
 @end

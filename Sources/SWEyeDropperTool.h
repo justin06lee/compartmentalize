@@ -21,8 +21,6 @@
 #import "SWTool.h"
 
 
-@interface SWEyeDropperTool : SWTool {
-	NSBitmapImageRep *imageRep;
-}
+@interface SWEyeDropperTool : SWTool
 
 @end

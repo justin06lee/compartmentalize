@@ -29,27 +29,40 @@
 - (id)initWithDocument:(SWDocument *)doc
 {
 	self = [super init];
-	
-	sharedController = [SWToolboxController sharedToolboxPanelController];
-	
-	// Create the dictionary
-	toolList = [[NSMutableDictionary alloc] initWithCapacity:14];
-	for (Class c in [SWToolbox toolClassList]) 
-	{
-		SWTool *tool = [[c alloc] initWithController:sharedController];
-		[tool setDocument:doc];
-		[toolList setObject:tool forKey:[tool description]];
+	if (self) {
+		document = doc;
+		sharedController = [SWToolboxController sharedToolboxPanelController];
+		
+		// Create the dictionary
+		NSArray *classes = [SWToolbox toolClassList];
+		toolList = [[NSMutableDictionary alloc] initWithCapacity:[classes count]];
+		for (Class c in classes) 
+		{
+			SWTool *tool = [[c alloc] initWithController:sharedController];
+			[tool setDocument:doc];
+			[toolList setObject:tool forKey:[tool description]];
+			[tool release];
+		}
+		
+		[sharedController addObserver:self 
+						   forKeyPath:@"currentTool" 
+							  options:NSKeyValueObservingOptionNew 
+							  context:NULL];
+		
+		// Set the initial tool info
+		[sharedController updateInfo];
 	}
-	
-	[sharedController addObserver:self 
-					   forKeyPath:@"currentTool" 
-						  options:NSKeyValueObservingOptionNew 
-						  context:NULL];
-	
-	// Set the initial tool info
-	[sharedController updateInfo];
-	
 	return self;
+}
+
+
+- (void)detachFromDocument
+{
+	[self tieUpLooseEndsForCurrentTool];
+	for (SWTool *tool in [toolList allValues]) {
+		[tool setDocument:nil];
+	}
+	document = nil;
 }
 
 
@@ -57,9 +70,6 @@
 - (void)dealloc
 {
 	[sharedController removeObserver:self forKeyPath:@"currentTool"];
-	for (id key in toolList) {
-		[[toolList objectForKey:key] release];
-	}
 	[toolList release];
 	[currentTool release];
 	[borrowedTool release];
@@ -75,7 +85,6 @@
 
 - (void)updateCursor
 {
-	SWDocument *document = [[SWToolboxController sharedToolboxPanelController] activeDocument];
 	[[document paintView] cursorUpdate:nil];
 }
 
@@ -116,13 +125,8 @@
 	[tool retain];
 	[currentTool release];
 	currentTool = tool;
-    
-    
-    SWToolboxController *controller = [SWToolboxController sharedToolboxPanelController];
-    SWDocument *document = [controller activeDocument];
-    SWPaintView *view = [document paintView];
-    [view cursorUpdate:nil];
-    
+	
+	[self updateCursor];
 }
 
 
@@ -146,7 +150,10 @@
 // Which tool comes from which label?
 - (SWTool *)toolForLabel:(NSString *)label
 {
-	return [toolList objectForKey:[NSString stringWithString:label]];
+	if (![label isKindOfClass:[NSString class]]) {
+		return nil;
+	}
+	return [toolList objectForKey:label];
 }
 
 

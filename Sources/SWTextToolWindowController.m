@@ -24,53 +24,68 @@
 
 @implementation SWTextToolWindowController
 
+@synthesize enteredString;
+
 - (id)initWithDocument:(SWDocument *)doc
 {
 	self = [super initWithWindowNibName:@"TextEntry"];
-	document = doc;
+	if (self) {
+		document = doc;
+	}
 	return self;
 }
 
 - (void)awakeFromNib
 {
 	[textView setFont:[NSFont fontWithName:@"Helvetica" size:16.0]];
+	[textView setDrawsBackground:YES];
+	[textView setBackgroundColor:[NSColor textBackgroundColor]];
+	[textView setTextColor:[NSColor textColor]];
+	[textView setInsertionPointColor:[NSColor textColor]];
 	[textView selectAll:textView];
+}
+
+- (void)endSheetWithReturnCode:(NSModalResponse)code
+{
+	NSWindow *win = [self window];
+	NSWindow *parent = [win sheetParent];
+	if (parent) {
+		[parent endSheet:win returnCode:code];
+	} else {
+		[NSApp endSheet:win returnCode:code];
+		[self close];
+	}
 }
 
 // When the user clicks "OK"
 - (IBAction)enterText:(id)sender
 {
-	NSRange range;
-	range.length = [[textView string] length];
-	range.location = 0;
-	NSAttributedString *attrString = [[[NSAttributedString alloc] initWithAttributedString:
-									  [textView attributedSubstringFromRange:range]] autorelease];
-	NSDictionary *d = [NSDictionary dictionaryWithObject:attrString forKey:@"newText"];
-	NSNotification *n = [NSNotification notificationWithName:@"SWTextEntered"
-													  object:self
-													userInfo:d];
-	
-	// Notify the text tool that I have clicked OK
-	[[NSNotificationCenter defaultCenter] postNotification:n];
+	NSTextStorage *storage = [textView textStorage];
+	if (!storage || [storage length] == 0) {
+		[self cancel:sender];
+		return;
+	}
+	[enteredString release];
+	enteredString = [[NSAttributedString alloc] initWithAttributedString:storage];
 	[textView selectAll:textView];
-	[self close];
-	[NSApp endSheet:[self window]];
+	[self endSheetWithReturnCode:NSModalResponseOK];
 }
 
 // A cancel click calls this method
 - (IBAction)cancel:(id)sender
 {
+	[enteredString release];
+	enteredString = nil;
 	[textView selectAll:textView];
-	[self close];
-	[NSApp endSheet:[self window]];
+	[self endSheetWithReturnCode:NSModalResponseCancel];
 	if (document)
 		[[document toolbox] tieUpLooseEndsForCurrentTool];
 }
 
-//- (void)dealloc
-//{
-//	[textView release];
-//	[super dealloc];
-//}
+- (void)dealloc
+{
+	[enteredString release];
+	[super dealloc];
+}
 
 @end

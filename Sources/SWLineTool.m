@@ -24,9 +24,8 @@
 
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
 {
-	path = [NSBezierPath bezierPath];
-	[path setLineWidth:lineWidth];
-	[path moveToPoint:begin];
+	NSBezierPath *p = [NSBezierPath bezierPath];
+	[p setLineWidth:lineWidth];
 	if (lineWidth <= 1) 
 	{
 		begin.x += 0.5;
@@ -34,36 +33,31 @@
 		end.x += 0.5;
 		end.y += 0.5;
 	}
+	[p moveToPoint:begin];
 	if (flags & NSShiftKeyMask) {
-		// x and y are either positive or negative 1
-		NSInteger x = (end.x-begin.x) / abs(end.x-begin.x);
-		NSInteger y = (end.y-begin.y) / abs(end.y-begin.y);
-		
-		// Theta is the angle formed by the mouse, in degrees (rad * 180/�)
-		// atan()'s result is in radians
-		CGFloat theta = 180*atan((end.y-begin.y)/(end.x-begin.x)) / pi;
-		
-		// Deciding whether it should be horizontal, vertical, or at 45�
-		NSPoint newPoint = NSZeroPoint;
-		CGFloat size = fmin(abs(end.x-begin.x),abs(end.y-begin.y));
-		
-		if (abs(theta) <= 67.5 && abs(theta) >= 22.5) {
-			// �/4
-			newPoint = NSMakePoint(size*x, size*y);
-		} else if (abs(theta) > 67.5) {
-			// �/2
-			newPoint = NSMakePoint(0, (end.y-begin.y));
-		} else {
-			// 0
-			newPoint = NSMakePoint((end.x - begin.x), 0);
+		CGFloat dx = end.x - begin.x;
+		CGFloat dy = end.y - begin.y;
+		CGFloat sx = (dx >= 0) ? 1.0 : -1.0;
+		CGFloat sy = (dy >= 0) ? 1.0 : -1.0;
+		CGFloat theta = fabs(atan2(dy, dx) * 180.0 / M_PI);
+		if (theta > 90.0) {
+			theta = 180.0 - theta;
 		}
-		
-		[path relativeLineToPoint:newPoint];
+		CGFloat size = fmin(fabs(dx), fabs(dy));
+		NSPoint newPoint = NSZeroPoint;
+		if (theta <= 67.5 && theta >= 22.5) {
+			newPoint = NSMakePoint(size * sx, size * sy);
+		} else if (theta > 67.5) {
+			newPoint = NSMakePoint(0, dy);
+		} else {
+			newPoint = NSMakePoint(dx, 0);
+		}
+		[p relativeLineToPoint:newPoint];
 	} else {
-		[path lineToPoint:end];
+		[p lineToPoint:end];
 	}
 	
-	return path;
+	return p;
 }
 
 - (NSBezierPath *)performDrawAtPoint:(NSPoint)point 
@@ -85,8 +79,12 @@
 		drawToMe = bufferImage;
 	
 	// Which color do we use?
-	if (event == MOUSE_DOWN)
-		primaryColor = (flags & NSAlternateKeyMask) ? backColor : frontColor;
+	if (event == MOUSE_DOWN) {
+		NSColor *chosen = (flags & NSAlternateKeyMask) ? backColor : frontColor;
+		NSColor *newPrimary = [chosen copy];
+		[primaryColor release];
+		primaryColor = newPrimary;
+	}
 	
 	SWLockFocus(drawToMe); 
 	[[NSGraphicsContext currentContext] setShouldAntialias:NO];
@@ -110,6 +108,12 @@
 - (NSString *)description
 {
 	return @"Line";
+}
+
+- (void)dealloc
+{
+	[primaryColor release];
+	[super dealloc];
 }
 
 @end

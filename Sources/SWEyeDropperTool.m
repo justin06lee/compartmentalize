@@ -32,16 +32,25 @@
 {
 	// This should happen regardless of the type of click
 	// The colour you see there, whichever layer it's on
-	NSColor *colorClicked = [document dataSource]
-		? [[document dataSource] visibleColorAtImagePoint:point]
-		: [mainImage colorAtX:point.x y:([mainImage pixelsHigh] - point.y - 1)];
+	NSColor *colorClicked = nil;
+	if ([document dataSource]) {
+		colorClicked = [[document dataSource] visibleColorAtImagePoint:point];
+	} else if (mainImage) {
+		NSInteger ix = (NSInteger)floor(point.x);
+		NSInteger iy = [mainImage pixelsHigh] - (NSInteger)floor(point.y) - 1;
+		if (ix >= 0 && ix < [mainImage pixelsWide] && iy >= 0 && iy < [mainImage pixelsHigh]) {
+			colorClicked = [mainImage colorAtX:ix y:iy];
+		}
+	}
 	
 	if (colorClicked != nil) {
 		NSColor *colorClickedConverted = [colorClicked colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
-		if (flags & NSAlternateKeyMask) {
-			[[SWToolboxController sharedToolboxPanelController] setBackgroundColor:colorClickedConverted];
-		} else {
-			[[SWToolboxController sharedToolboxPanelController] setForegroundColor:colorClickedConverted];
+		if (colorClickedConverted != nil) {
+			if (flags & NSAlternateKeyMask) {
+				[[SWToolboxController sharedToolboxPanelController] setBackgroundColor:colorClickedConverted];
+			} else {
+				[[SWToolboxController sharedToolboxPanelController] setForegroundColor:colorClickedConverted];
+			}
 		}
 	}
 

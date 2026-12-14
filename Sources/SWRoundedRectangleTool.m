@@ -24,10 +24,9 @@
 
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
 {
-	path = [NSBezierPath bezierPath];
-	[path setLineWidth:lineWidth];
-	[path setLineCapStyle:NSSquareLineCapStyle];
-	[path moveToPoint:begin];
+	NSBezierPath *p = [NSBezierPath bezierPath];
+	[p setLineWidth:lineWidth];
+	[p setLineCapStyle:NSLineCapStyleSquare];
 	if (lineWidth <= 1) 
 	{
 		begin.x += 0.5;
@@ -36,56 +35,46 @@
 		end.y += 0.5;
 	}
 	
-//	// Normally this would work, but there are problems with the NSBezierPath rounded rect
-//	if (flags & NSShiftKeyMask) {
-//		CGFloat size = fmin(abs(end.x-begin.x),abs(end.y-begin.y));
-//		NSInteger x = (end.x-begin.x) / abs(end.x-begin.x);
-//		NSInteger y = (end.y-begin.y) / abs(end.y-begin.y);
-//		[path appendBezierPathWithRoundedRect:NSMakeRect(begin.x, begin.y, x*size, y*size) xRadius:30 yRadius:30];
-//	} else {
-//		[path appendBezierPathWithRoundedRect:NSMakeRect(begin.x, begin.y, (end.x - begin.x), (end.y - begin.y)) xRadius:30 yRadius:30];
-//	}
-	
-	// Some weird stuff, since roundedRects are picky and require positive widths and heights
-	NSPoint temp = begin;
-	BOOL negX = NO, negY = NO;
-	if ((end.x - begin.x) < 0) 
-	{
-		negX = YES;
-		temp.x = begin.x;
+	// Rounded rects require non-negative width and height
+	BOOL negX = (end.x - begin.x) < 0;
+	BOOL negY = (end.y - begin.y) < 0;
+	if (negX) {
+		CGFloat tmp = begin.x;
 		begin.x = end.x;
-		end.x = temp.x;
+		end.x = tmp;
 	}
-	
-	if ((end.y - begin.y) < 0) 
-	{
-		negY = YES;
-		temp.y = begin.y;
+	if (negY) {
+		CGFloat tmp = begin.y;
 		begin.y = end.y;
-		end.y = temp.y;
+		end.y = tmp;
 	}
 	
+	CGFloat w = end.x - begin.x;
+	CGFloat h = end.y - begin.y;
 	if (flags & NSShiftKeyMask)
 	{
-		CGFloat size = fmin(abs(end.x-begin.x),abs(end.y-begin.y));
-		
-		if (negX) 
-			begin.x -= size - abs(end.x - begin.x);
-		if (negY) 
-			begin.y -= size - abs(end.y - begin.y);
-		
-		[path appendBezierPathWithRoundedRect:NSMakeRect(begin.x, begin.y, size, size) 
-									  xRadius:(NSInteger)MIN(size/5, 15)
-									  yRadius:(NSInteger)MIN(size/5, 15)];
+		CGFloat size = fmin(w, h);
+		if (negX) {
+			begin.x += (w - size);
+		}
+		if (negY) {
+			begin.y += (h - size);
+		}
+		CGFloat r = floor(fmin(size / 5.0, 15.0));
+		[p appendBezierPathWithRoundedRect:NSMakeRect(begin.x, begin.y, size, size) 
+								   xRadius:r
+								   yRadius:r];
 	} 
 	else
 	{
-		[path appendBezierPathWithRoundedRect:NSMakeRect(begin.x, begin.y, (end.x - begin.x), (end.y - begin.y)) 
-									  xRadius:(NSInteger)MIN(((end.x - begin.x)/5), 15)  
-									  yRadius:(NSInteger)MIN(((end.y - begin.y)/5), 15)];
+		CGFloat rx = floor(fmin(w / 5.0, 15.0));
+		CGFloat ry = floor(fmin(h / 5.0, 15.0));
+		[p appendBezierPathWithRoundedRect:NSMakeRect(begin.x, begin.y, w, h) 
+								   xRadius:rx  
+								   yRadius:ry];
 	}
 	
-	return path;	
+	return p;
 }
 
 - (NSBezierPath *)performDrawAtPoint:(NSPoint)point 
@@ -111,32 +100,31 @@
 	
 	// Which colors should we draw with?
 	if (event == MOUSE_DOWN) {
-		if (flags & NSAlternateKeyMask) {
-			primaryColor = backColor;
-			secondaryColor = frontColor;
-		} else {
-			primaryColor = frontColor;
-			secondaryColor = backColor;
-		}
+		NSColor *newPrimary = [(flags & NSAlternateKeyMask) ? backColor : frontColor copy];
+		NSColor *newSecondary = [(flags & NSAlternateKeyMask) ? frontColor : backColor copy];
+		[primaryColor release];
+		primaryColor = newPrimary;
+		[secondaryColor release];
+		secondaryColor = newSecondary;
 	}
 	
-	[self pathFromPoint:savedPoint toPoint:point];
+	NSBezierPath *p = [self pathFromPoint:savedPoint toPoint:point];
 	if (shouldFill && shouldStroke)
 	{
 		[primaryColor setStroke];
 		[secondaryColor setFill];
-		[path fill];
-		[path stroke];
+		[p fill];
+		[p stroke];
 	}
 	else if (shouldFill) 
 	{
 		[primaryColor setFill];
-		[path fill];
+		[p fill];
 	}
 	else if (shouldStroke) 
 	{
 		[primaryColor setStroke];
-		[path stroke];
+		[p stroke];
 	}
 	
 	SWUnlockFocus(drawToMe);
@@ -159,6 +147,13 @@
 - (NSString *)description
 {
 	return @"Rounded Rectangle";
+}
+
+- (void)dealloc
+{
+	[primaryColor release];
+	[secondaryColor release];
+	[super dealloc];
 }
 
 @end

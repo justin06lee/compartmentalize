@@ -22,14 +22,17 @@
 #import "SWDocument.h"
 #import "SWPaintView.h"
 #import "SWImageDataSource.h"
+#import <stdint.h>
+#import <stdlib.h>
+#import <string.h>
 
 @implementation SWSelectionTool
 
 @synthesize oldOrigin;
 
-- (id)initWithController:(SWToolboxController *)controller;
+- (id)initWithController:(SWToolboxController *)controller
 {
-	if (self = [super initWithController:controller]) {
+	if ((self = [super initWithController:controller])) {
 		[controller addObserver:self
 					 forKeyPath:@"selectionTransparency" 
 						options:NSKeyValueObservingOptionNew 
@@ -37,6 +40,8 @@
 		deltax = deltay = 0;
 		dottedLineOffset = 0;
 		isSelected = NO;
+		movingSelection = NO;
+		lastDrawnRect = NSZeroRect;
 		dottedLineArray[0] = 5.0;
 		dottedLineArray[1] = 3.0;
 	}
@@ -52,6 +57,9 @@
 	[super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 	
 	id thing = [change objectForKey:NSKeyValueChangeNewKey];
+	if (!thing || thing == [NSNull null]) {
+		return;
+	}
 	
 	if ([keyPath isEqualToString:@"selectionTransparency"]) 
 	{
@@ -72,9 +80,9 @@
 	NSBezierPath *p = [NSBezierPath bezierPath];
 	const NSPoint *pts = [lassoPoints bytes];
 	NSUInteger n = [self lassoCount];
-	BOOL mapped = isSelected && !NSIsEmptyRect(shapeRect);
-	CGFloat sx = mapped ? NSWidth(clippingRect) / NSWidth(shapeRect) : 1;
-	CGFloat sy = mapped ? NSHeight(clippingRect) / NSHeight(shapeRect) : 1;
+	BOOL mapped = isSelected && !NSIsEmptyRect(shapeRect) && NSWidth(shapeRect) > 0 && NSHeight(shapeRect) > 0;
+	CGFloat sx = mapped ? NSWidth(clippingRect) / NSWidth(shapeRect) : 1.0;
+	CGFloat sy = mapped ? NSHeight(clippingRect) / NSHeight(shapeRect) : 1.0;
 	for (NSUInteger i = 0; i < n; i++)
 	{
 		NSPoint q = pts[i];
@@ -95,20 +103,23 @@
 
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
 {
-	if (lassoPoints && (isSelected || lassoing))
-		path = [self lassoOutline];
-	else
-	{
-		path = [NSBezierPath bezierPath];
+	NSBezierPath *p = nil;
+	if (lassoPoints && (isSelected || lassoing)) {
+		p = [self lassoOutline];
+	} else {
+		p = [NSBezierPath bezierPath];
 		// The 0.5s help because the width is 1, and that does weird stuff
-		[path appendBezierPathWithRect:
-			NSMakeRect(clippingRect.origin.x+0.5, clippingRect.origin.y+0.5, clippingRect.size.width-1, clippingRect.size.height-1)];
+		[p appendBezierPathWithRect:
+			NSMakeRect(clippingRect.origin.x + 0.5,
+					   clippingRect.origin.y + 0.5,
+					   MAX(0.0, clippingRect.size.width - 1.0),
+					   MAX(0.0, clippingRect.size.height - 1.0))];
 	}
-	[path setLineWidth:1.0];
-	[path setLineDash:dottedLineArray count:2 phase:dottedLineOffset];
-	[path setLineCapStyle:NSSquareLineCapStyle];	
+	[p setLineWidth:1.0];
+	[p setLineDash:dottedLineArray count:2 phase:dottedLineOffset];
+	[p setLineCapStyle:NSLineCapStyleSquare];
 
-	return path;	
+	return p;
 }
 
 
@@ -130,6 +141,7 @@
 		[b retain];
 		[_bufferImage release];
 		_bufferImage = b;
+		lastDrawnRect = NSZeroRect;
 	}
 }
 
@@ -156,22 +168,62 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 - (void)liftRect:(NSRect)r mask:(const unsigned char *)mask
 {
 	NSBitmapImageRep *main = _mainImage;
-	NSRect full = r;
-	r = NSIntersectionRect(NSIntegralRect(r), NSMakeRect(0, 0, [main pixelsWide], [main pixelsHigh]));
-	if (NSIsEmptyRect(r) || [main bitsPerPixel] != 32)
+	if (!main || [main bitsPerPixel] != 32 || [main isPlanar] || ![main bitmapData]) {
 		return;
-	NSInteger H = [main pixelsHigh], bpr = [main bytesPerRow];
-	unsigned char *data = [main bitmapData];
+	}
+	NSInteger W = [main pixelsWide];
+	NSInteger H = [main pixelsHigh];
+	NSInteger bpr = [main bytesPerRow];
+	if (W <= 0 || H <= 0 || bpr < W * 4) {
+		return;
+	}
+
+	NSRect full = NSIntegralRect(r);
+	r = NSIntersectionRect(full, NSMakeRect(0, 0, W, H));
+	if (NSIsEmptyRect(r)) {
+		return;
+	}
 	NSInteger x0 = (NSInteger)NSMinX(r), y0 = (NSInteger)NSMinY(r);
 	NSInteger bw = (NSInteger)NSWidth(r), bh = (NSInteger)NSHeight(r);
-	NSInteger mx = x0 - (NSInteger)NSMinX(full), my = y0 - (NSInteger)NSMinY(full), mw = (NSInteger)NSWidth(full);
+	NSInteger mx = x0 - (NSInteger)NSMinX(full);
+	NSInteger my = y0 - (NSInteger)NSMinY(full);
+	NSInteger mw = (NSInteger)NSWidth(full);
+	NSInteger mh = (NSInteger)NSHeight(full);
+	if (bw <= 0 || bh <= 0) {
+		return;
+	}
 
-	[originalImageCopy release];
-	originalImageCopy = [[NSBitmapImageRep alloc] initWithData:[main TIFFRepresentation]];
+	unsigned char *data = [main bitmapData];
+
+	// Direct bitmap copy instead of TIFF encode/decode round-trip
+	NSBitmapImageRep *origCopy = nil;
+	[SWImageTools initImageRep:&origCopy withSize:NSMakeSize(W, H)];
+	if (!origCopy || ![origCopy bitmapData]) {
+		[origCopy release];
+		return;
+	}
+	unsigned char *origData = [origCopy bitmapData];
+	NSInteger origBpr = [origCopy bytesPerRow];
+	size_t copyRowBytes = (size_t)MIN(bpr, origBpr);
+	for (NSInteger y = 0; y < H; y++) {
+		memcpy(origData + (size_t)y * (size_t)origBpr,
+			   data + (size_t)y * (size_t)bpr,
+			   copyRowBytes);
+	}
 
 	NSBitmapImageRep *sans = nil, *with = nil;
 	[SWImageTools initImageRep:&sans withSize:r.size];
 	[SWImageTools initImageRep:&with withSize:r.size];
+	if (!sans || ![sans bitmapData] || !with || ![with bitmapData]) {
+		[origCopy release];
+		[sans release];
+		[with release];
+		return;
+	}
+
+	[originalImageCopy release];
+	originalImageCopy = origCopy;
+
 	NSInteger sbpr = [sans bytesPerRow], wbpr = [with bytesPerRow];
 	unsigned char *sdata = [sans bitmapData], *wdata = [with bitmapData];
 	BOOL background = [self onBackground];
@@ -182,10 +234,15 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		uint32_t *src = (uint32_t *)(data + (H - 1 - (y0 + ly)) * bpr) + x0;
 		uint32_t *s = (uint32_t *)(sdata + (bh - 1 - ly) * sbpr);
 		uint32_t *w = (uint32_t *)(wdata + (bh - 1 - ly) * wbpr);
+		NSInteger myi = my + ly;
 		for (NSInteger lx = 0; lx < bw; lx++)
 		{
-			if (mask && !mask[(my + ly) * mw + (mx + lx)])
-				continue;
+			if (mask) {
+				NSInteger mxi = mx + lx;
+				if (mxi < 0 || mxi >= mw || myi < 0 || myi >= mh || !mask[(size_t)myi * (size_t)mw + (size_t)mxi]) {
+					continue;
+				}
+			}
 			uint32_t px = src[lx];
 			s[lx] = px;
 			if (!SWIsBlank(px, background, blank))
@@ -209,9 +266,13 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 
 - (void)startMarching
 {
-	if (!animationTimer)
-		animationTimer = [NSTimer scheduledTimerWithTimeInterval:0.075 target:self selector:@selector(drawNewBorder:)
-														userInfo:nil repeats:YES];
+	if (isSelected && !animationTimer) {
+		animationTimer = [NSTimer scheduledTimerWithTimeInterval:0.075
+														  target:self
+														selector:@selector(drawNewBorder:)
+														userInfo:nil
+														 repeats:YES];
+	}
 }
 
 // A click on (or near) a drawing selects all of it: every bit of ink joined
@@ -219,10 +280,13 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 - (BOOL)selectComponentAt:(NSPoint)p
 {
 	NSBitmapImageRep *main = _mainImage;
-	if (!main || [main bitsPerPixel] != 32)
+	if (!main || [main bitsPerPixel] != 32 || [main isPlanar])
 		return NO;
 	NSInteger W = [main pixelsWide], H = [main pixelsHigh], bpr = [main bytesPerRow];
 	unsigned char *data = [main bitmapData];
+	if (!data || W <= 0 || H <= 0 || bpr < W * 4 || (size_t)W > SIZE_MAX / (size_t)H)
+		return NO;
+
 	BOOL background = [self onBackground];
 	uint32_t blank = [self blankPixel];
 	#define SW_INK(x, y) (!SWIsBlank(*((uint32_t *)(data + (H - 1 - (y)) * bpr) + (x)), background, blank))
@@ -243,11 +307,19 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		return NO;
 
 	const NSInteger gap = 2;
-	unsigned char *seen = calloc(W * H, 1);
-	NSInteger cap = 4096, len = 0;
-	NSInteger *stack = malloc(sizeof(NSInteger) * 2 * cap);
+	unsigned char *seen = (unsigned char *)calloc((size_t)W * (size_t)H, 1);
+	if (!seen)
+		return NO;
+
+	size_t cap = 4096, len = 0;
+	NSInteger *stack = (NSInteger *)malloc(sizeof(NSInteger) * 2 * cap);
+	if (!stack) {
+		free(seen);
+		return NO;
+	}
+
 	NSInteger minX = sx, maxX = sx, minY = sy, maxY = sy;
-	seen[sy * W + sx] = 1;
+	seen[(size_t)sy * (size_t)W + (size_t)sx] = 1;
 	stack[len * 2] = sx; stack[len * 2 + 1] = sy; len++;
 	while (len > 0)
 	{
@@ -257,11 +329,28 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		for (NSInteger dy = -gap; dy <= gap; dy++)
 			for (NSInteger dx = -gap; dx <= gap; dx++)
 			{
-				NSInteger nx = x + dx, ny = y + dy;
-				if (nx < 0 || ny < 0 || nx >= W || ny >= H || seen[ny * W + nx] || !SW_INK(nx, ny))
+				if (dx == 0 && dy == 0)
 					continue;
-				seen[ny * W + nx] = 1;
-				if (len == cap) { cap *= 2; stack = realloc(stack, sizeof(NSInteger) * 2 * cap); }
+				NSInteger nx = x + dx, ny = y + dy;
+				if (nx < 0 || ny < 0 || nx >= W || ny >= H || seen[(size_t)ny * (size_t)W + (size_t)nx] || !SW_INK(nx, ny))
+					continue;
+				seen[(size_t)ny * (size_t)W + (size_t)nx] = 1;
+				if (len == cap) {
+					if (cap > SIZE_MAX / 4 / sizeof(NSInteger)) {
+						free(stack);
+						free(seen);
+						return NO;
+					}
+					size_t newCap = cap * 2;
+					NSInteger *grown = (NSInteger *)realloc(stack, sizeof(NSInteger) * 2 * newCap);
+					if (!grown) {
+						free(stack);
+						free(seen);
+						return NO;
+					}
+					stack = grown;
+					cap = newCap;
+				}
 				stack[len * 2] = nx; stack[len * 2 + 1] = ny; len++;
 			}
 	}
@@ -269,17 +358,33 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	#undef SW_INK
 
 	NSInteger bw = maxX - minX + 1, bh = maxY - minY + 1;
-	unsigned char *mask = malloc(bw * bh);
+	if (bw <= 0 || bh <= 0 || (size_t)bw > SIZE_MAX / (size_t)bh) {
+		free(seen);
+		return NO;
+	}
+	unsigned char *mask = (unsigned char *)malloc((size_t)bw * (size_t)bh);
+	if (!mask) {
+		free(seen);
+		return NO;
+	}
 	for (NSInteger ly = 0; ly < bh; ly++)
-		memcpy(mask + ly * bw, seen + (minY + ly) * W + minX, bw);
+		memcpy(mask + (size_t)ly * (size_t)bw, seen + (size_t)(minY + ly) * (size_t)W + (size_t)minX, (size_t)bw);
 	free(seen);
 
 	[lassoPoints release];
 	lassoPoints = nil;
 	shapeRect = NSZeroRect;
-	[SWImageTools clearImage:_bufferImage];
+	if (!NSIsEmptyRect(lastDrawnRect)) {
+		[SWImageTools clearImage:_bufferImage inRect:lastDrawnRect];
+		lastDrawnRect = NSZeroRect;
+	} else {
+		[SWImageTools clearImage:_bufferImage];
+	}
 	[self liftRect:NSMakeRect(minX, minY, bw, bh) mask:mask];
 	free(mask);
+	if (!isSelected) {
+		return NO;
+	}
 	[super addRectToRedrawRect:[self redrawRectForSelection]];
 	[self drawNewBorder:nil];
 	[self startMarching];
@@ -296,7 +401,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 
 // The outline as a CG path, in the coordinates of a bitmap whose origin is at
 // image point o
-- (CGPathRef)newLassoPathFrom:(NSPoint)o
+- (CGPathRef)newLassoPathFrom:(NSPoint)o CF_RETURNS_RETAINED
 {
 	CGMutablePathRef p = CGPathCreateMutable();
 	const NSPoint *pts = [lassoPoints bytes];
@@ -327,28 +432,9 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	return NSMakeRect(floor(x0), floor(y0), ceil(x1) - floor(x0), ceil(y1) - floor(y0));
 }
 
-// The pixels of image inside the outline, as an image the size of the
-// outline's bounds, clear outside the outline (retained)
-- (NSBitmapImageRep *)newLassoCutOf:(NSBitmapImageRep *)image inRect:(NSRect)r
-{
-	NSBitmapImageRep *out = nil;
-	[SWImageTools initImageRep:&out withSize:r.size];
-	SWLockFocus(out);
-	CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
-	CGContextSetShouldAntialias(ctx, false);
-	CGPathRef p = [self newLassoPathFrom:r.origin];
-	CGContextAddPath(ctx, p);
-	CGContextClip(ctx);
-	CGPathRelease(p);
-	CGContextSetBlendMode(ctx, kCGBlendModeCopy);
-	CGContextDrawImage(ctx, CGRectMake(-NSMinX(r), -NSMinY(r), [image pixelsWide], [image pixelsHigh]), [image CGImage]);
-	SWUnlockFocus(out);
-	return out;
-}
-
 - (void)lassoToPoint:(NSPoint)point event:(SWMouseEvent)event
 {
-	NSSize s = [_mainImage size];
+	NSSize s = NSMakeSize([_mainImage pixelsWide], [_mainImage pixelsHigh]);
 	point.x = MAX(0, MIN(s.width, point.x));
 	point.y = MAX(0, MIN(s.height, point.y));
 	if (!lassoPoints)
@@ -379,36 +465,75 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		NSPoint start = ((const NSPoint *)[lassoPoints bytes])[0];
 		[lassoPoints release];
 		lassoPoints = nil;
-		[SWImageTools clearImage:_bufferImage];
+		if (!NSIsEmptyRect(lastDrawnRect)) {
+			[SWImageTools clearImage:_bufferImage inRect:lastDrawnRect];
+			lastDrawnRect = NSZeroRect;
+		} else {
+			[SWImageTools clearImage:_bufferImage];
+		}
 		if (![self selectComponentAt:start])
 			[super addRectToRedrawRect:NSInsetRect(bounds, -3, -3)];
 		return;
 	}
 
-	[SWImageTools clearImage:_bufferImage];
+	if (!NSIsEmptyRect(lastDrawnRect)) {
+		[SWImageTools clearImage:_bufferImage inRect:lastDrawnRect];
+		lastDrawnRect = NSZeroRect;
+	} else {
+		[SWImageTools clearImage:_bufferImage];
+	}
 	shapeRect = bounds;
 	NSInteger bw = (NSInteger)NSWidth(bounds), bh = (NSInteger)NSHeight(bounds);
+	if (bw <= 0 || bh <= 0 || (size_t)bw > SIZE_MAX / (size_t)bh) {
+		[lassoPoints release];
+		lassoPoints = nil;
+		shapeRect = NSZeroRect;
+		return;
+	}
+
 	CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
-	CGContextRef mctx = CGBitmapContextCreate(NULL, bw, bh, 8, 0, gray, (CGBitmapInfo)kCGImageAlphaNone);
+	if (!gray) {
+		[lassoPoints release];
+		lassoPoints = nil;
+		shapeRect = NSZeroRect;
+		return;
+	}
+	CGContextRef mctx = CGBitmapContextCreate(NULL, (size_t)bw, (size_t)bh, 8, 0, gray, (CGBitmapInfo)kCGImageAlphaNone);
 	CGColorSpaceRelease(gray);
+	if (!mctx) {
+		[lassoPoints release];
+		lassoPoints = nil;
+		shapeRect = NSZeroRect;
+		return;
+	}
 	CGContextSetShouldAntialias(mctx, false);
 	CGPathRef outline = [self newLassoPathFrom:bounds.origin];
 	CGContextAddPath(mctx, outline);
 	CGContextSetGrayFillColor(mctx, 1, 1);
 	CGContextFillPath(mctx);
 	CGPathRelease(outline);
-	const unsigned char *bits = CGBitmapContextGetData(mctx);
+	const unsigned char *bits = (const unsigned char *)CGBitmapContextGetData(mctx);
 	size_t mbpr = CGBitmapContextGetBytesPerRow(mctx);
-	unsigned char *mask = malloc(bw * bh);
+	unsigned char *mask = bits ? (unsigned char *)malloc((size_t)bw * (size_t)bh) : NULL;
+	if (!mask) {
+		CGContextRelease(mctx);
+		[lassoPoints release];
+		lassoPoints = nil;
+		shapeRect = NSZeroRect;
+		return;
+	}
 	for (NSInteger ly = 0; ly < bh; ly++)
 		for (NSInteger lx = 0; lx < bw; lx++)
-			mask[ly * bw + lx] = bits[(bh - 1 - ly) * mbpr + lx] > 127;
+			mask[(size_t)ly * (size_t)bw + (size_t)lx] = bits[(size_t)(bh - 1 - ly) * mbpr + (size_t)lx] > 127;
 	CGContextRelease(mctx);
 	[self liftRect:bounds mask:mask];
 	free(mask);
 
-	[super addRectToRedrawRect:[self redrawRectForSelection]];
-	[self drawNewBorder:nil];
+	if (isSelected) {
+		[super addRectToRedrawRect:[self redrawRectForSelection]];
+		[self drawNewBorder:nil];
+		[self startMarching];
+	}
 }
 
 #pragma mark Resize handles
@@ -449,6 +574,9 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 {
 	NSBitmapImageRep *out = nil;
 	[SWImageTools initImageRep:&out withSize:clippingRect.size];
+	if (!out) {
+		return nil;
+	}
 	[SWImageTools clearImage:out];
 	if (image)
 	{
@@ -463,12 +591,17 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 {
 	NSBitmapImageRep *out = nil;
 	[SWImageTools initImageRep:&out withSize:size];
+	if (!out) {
+		return nil;
+	}
 	[SWImageTools clearImage:out];
-	SWLockFocus(out);
-	[[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
-	[image drawInRect:NSMakeRect(0, 0, size.width, size.height) fromRect:NSZeroRect
-			operation:NSCompositingOperationCopy fraction:1.0 respectFlipped:NO hints:nil];
-	SWUnlockFocus(out);
+	if (image) {
+		SWLockFocus(out);
+		[[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+		[image drawInRect:NSMakeRect(0, 0, size.width, size.height) fromRect:NSZeroRect
+				operation:NSCompositingOperationCopy fraction:1.0 respectFlipped:NO hints:nil];
+		SWUnlockFocus(out);
+	}
 	return out;
 }
 
@@ -488,7 +621,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	NSPoint anchor = [self corner:5 - resizeCorner ofRect:resizeStart];
 	CGFloat w = MAX(1, round(fabs(p.x - anchor.x)));
 	CGFloat h = MAX(1, round(fabs(p.y - anchor.y)));
-	if (flags & NSEventModifierFlagShift)
+	if ((flags & NSEventModifierFlagShift) && NSWidth(resizeStart) > 0 && NSHeight(resizeStart) > 0)
 	{
 		CGFloat s = MAX(w / NSWidth(resizeStart), h / NSHeight(resizeStart));
 		w = MAX(1, round(NSWidth(resizeStart) * s));
@@ -504,14 +637,19 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 {
 	NSBitmapImageRep *sans = [self newImage:resizeSans scaledTo:clippingRect.size];
 	NSBitmapImageRep *with = [self newImage:resizeWith scaledTo:clippingRect.size];
-	[selectedImage release];
-	[selImageSansTransparency release];
-	[selImageWithTransparency release];
-	selImageSansTransparency = sans;
-	selImageWithTransparency = with;
-	selectedImage = [(shouldOmitBackground ? with : sans) retain];
-	oldOrigin = clippingRect.origin;
-	deltax = deltay = 0;
+	if (sans && with) {
+		[selectedImage release];
+		[selImageSansTransparency release];
+		[selImageWithTransparency release];
+		selImageSansTransparency = sans;
+		selImageWithTransparency = with;
+		selectedImage = [(shouldOmitBackground ? with : sans) retain];
+		oldOrigin = clippingRect.origin;
+		deltax = deltay = 0;
+	} else {
+		[sans release];
+		[with release];
+	}
 	[resizeSans release]; resizeSans = nil;
 	[resizeWith release]; resizeWith = nil;
 	resizeCorner = 0;
@@ -550,21 +688,12 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		lassoNext = NO;
 	}
 	
-	// Running the selection animator
+	// Pause the selection animator while dragging
 	if (event == MOUSE_DOWN && animationTimer) 
 	{
 		[animationTimer invalidate];
 		animationTimer = nil;
 	}
-	else if (event == MOUSE_UP && !NSEqualPoints(point, savedPoint)) 
-	{
-		// We are drawing the frame for the first time
-		animationTimer = [NSTimer scheduledTimerWithTimeInterval:0.075 // 75 ms, or 13.33 Hz
-														  target:self
-														selector:@selector(drawNewBorder:)
-														userInfo:nil
-														 repeats:YES];		
-	} 
 	
 	// Resizing by a corner handle
 	if (isSelected && event == MOUSE_DOWN && !resizeCorner)
@@ -577,51 +706,50 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	{
 		if (event != MOUSE_DOWN)
 			[self resizeToPoint:point];
-		if (event == MOUSE_UP)
+		if (event == MOUSE_UP) {
 			[self endResize];
+			[self startMarching];
+		}
 		return nil;
 	}
 	
-	// If the rectangle has already been drawn
+	// If a selection is already active
 	if (isSelected)
 	{
-		// We checked for the drag because it's possible that the cursor has been dragged outside the 
-		// clipping rect in one single event
-		if (event == MOUSE_DRAGGED || [[NSBezierPath bezierPathWithRect:clippingRect] containsPoint:point]) 
+		if (event == MOUSE_DOWN)
 		{
-			if (event == MOUSE_DOWN)
+			if (NSPointInRect(point, clippingRect))
+			{
+				movingSelection = YES;
 				previousPoint = point;
-
+			}
+			else
+			{
+				[self tieUpLooseEnds];
+				return nil;
+			}
+		}
+		if (movingSelection)
+		{
 			deltax += point.x - previousPoint.x;
 			deltay += point.y - previousPoint.y;
-			
 			previousPoint = point;
 			
-			// Do the moving thing
-			[SWImageTools clearImage:bufferImage];
 			clippingRect.origin.x = oldOrigin.x + deltax;
 			clippingRect.origin.y = oldOrigin.y + deltay;
-			
-			// Check for the shift key
-//			if (flags & NSShiftKeyMask) {				
-//				NSUInteger dx = abs(point.x - previousPoint.x);
-//				NSUInteger dy = abs(point.y - previousPoint.y);
-//				
-//				if (dx > dy) {
-//					clippingRect.origin.x -= deltax;
-//				} else {
-//					clippingRect.origin.y -= deltay;
-//				}		
-//			}
 			
 			// The clipping rect (and its handles) is the new redraw rect
 			[super addRectToRedrawRect:[self redrawRectForSelection]];
 			
 			// Finally, move the image and stroke it
 			[self drawNewBorder:nil];
-		} 
-		else
-			[self tieUpLooseEnds];
+
+			if (event == MOUSE_UP) {
+				movingSelection = NO;
+				[self startMarching];
+			}
+		}
+		return nil;
 	} 
 	else if (lassoing)
 	{
@@ -631,22 +759,22 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	}
 	else
 	{
-		// Still drawing the dotted line
+		// Still drawing the dotted rectangle
 		deltax = deltay = 0;
 		[lassoPoints release];
 		lassoPoints = nil;
-
-		[SWImageTools clearImage:bufferImage];
 		
 		// Taking care of the outer bounds of the image
+		CGFloat imgW = (CGFloat)[mainImage pixelsWide];
+		CGFloat imgH = (CGFloat)[mainImage pixelsHigh];
 		if (point.x < 0)
 			point.x = 0.0;
 		if (point.y < 0)
 			point.y = 0.0;
-		if (point.x > [mainImage size].width)
-			point.x = [mainImage size].width;
-		if (point.y > [mainImage size].height)
-			point.y = [mainImage size].height;
+		if (point.x > imgW)
+			point.x = imgW;
+		if (point.y > imgH)
+			point.y = imgH;
 				
 		// If this check fails, then they didn't draw a rectangle
 		if (!NSEqualPoints(point, savedPoint)) 
@@ -656,24 +784,39 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 			
 			// Create the clipping rect based on these two new points
 			clippingRect = NSMakeRect(fmin(savedPoint.x, point.x), fmin(savedPoint.y, point.y), 
-									  abs(point.x - savedPoint.x), abs(point.y - savedPoint.y));
+									  fabs(point.x - savedPoint.x), fabs(point.y - savedPoint.y));
 
 			if (event == MOUSE_UP) 
 			{
-				[SWImageTools clearImage:bufferImage];
+				if (!NSIsEmptyRect(lastDrawnRect)) {
+					[SWImageTools clearImage:bufferImage inRect:lastDrawnRect];
+					lastDrawnRect = NSZeroRect;
+				} else {
+					[SWImageTools clearImage:bufferImage];
+				}
 				[self liftRect:clippingRect mask:NULL];
 			}
 			oldOrigin = clippingRect.origin;
 			
 			// Finally, draw the image and the selection
 			[self drawNewBorder:nil];
+			if (event == MOUSE_UP && isSelected) {
+				[self startMarching];
+			}
 		}
-		else if (event == MOUSE_UP)
+		else
 		{
-			// A click, not a drag: select the drawing under it
-			[lassoPoints release];
-			lassoPoints = nil;
-			[self selectComponentAt:point];
+			if (!NSIsEmptyRect(lastDrawnRect)) {
+				[SWImageTools clearImage:bufferImage inRect:lastDrawnRect];
+				lastDrawnRect = NSZeroRect;
+			}
+			if (event == MOUSE_UP)
+			{
+				// A click, not a drag: select the drawing under it
+				[lassoPoints release];
+				lassoPoints = nil;
+				[self selectComponentAt:point];
+			}
 		}
 	}
 	return nil;
@@ -687,7 +830,12 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	// Draw the backed image to the overlay
 	if (_bufferImage) 
 	{
-		[SWImageTools clearImage:_bufferImage];
+		NSRect currentDrawRect = NSIntegralRect(NSInsetRect([self redrawRectForSelection], -4, -4));
+		if (!NSIsEmptyRect(lastDrawnRect)) {
+			[SWImageTools clearImage:_bufferImage inRect:lastDrawnRect];
+		} else {
+			[SWImageTools clearImage:_bufferImage];
+		}
 		SWLockFocus(_bufferImage);
 		if (resizeCorner)
 		{
@@ -708,12 +856,11 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		if (isSelected)
 			[self drawHandles];
 		SWUnlockFocus(_bufferImage);
+		lastDrawnRect = currentDrawRect;
 	}
 	
 	// Get the view to perform a redraw to see the new border
-	[NSApp sendAction:@selector(refreshImage:)
-				   to:nil
-				 from:self];
+	[[document paintView] refreshImage:self];
 }
 
 - (void)deleteKey
@@ -729,6 +876,9 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 
 - (void)updateBackgroundOmission
 {
+	if (!isSelected) {
+		return;
+	}
 	// Switch the image that selectedImage points to, if it exists
 	if (shouldOmitBackground)
 	{
@@ -750,6 +900,8 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 
 - (void)tieUpLooseEnds
 {
+	movingSelection = NO;
+	lassoing = NO;
 	if (resizeCorner)
 		[self endResize];
 	[super tieUpLooseEnds];
@@ -760,54 +912,69 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		animationTimer = nil;
 	}
 	
-	// Before making an undo happen, copy _mainImage to mainImageCopy -- the undo-ing process will revert mainImage
-	NSBitmapImageRep *mainImageCopy = nil;
-	if (_mainImage)
+	if (_mainImage && (isSelected || selectedImage))
 	{
-		[SWImageTools initImageRep:&mainImageCopy withSize:[_mainImage size]];
-		[SWImageTools drawToImage:mainImageCopy fromImage:_mainImage withComposition:NO];
-	}
-
-	// Make an undo happen if there's an active selection
-	if (isSelected)
-	{
-		isSelected = NO;
-		if (originalImageCopy)
-		{
-			// Re-set the _mainImage to originalImageCopy for the undo to work properly
-			[SWImageTools drawToImage:_mainImage fromImage:originalImageCopy withComposition:NO];
-			[document handleUndoWithImageData:nil frame:NSZeroRect];
-			
-			// Clean up!
-			[originalImageCopy release];
-			originalImageCopy = nil;
+		// Before making an undo happen, copy _mainImage to mainImageCopy -- the undo-ing process will revert mainImage
+		NSBitmapImageRep *mainImageCopy = nil;
+		[SWImageTools initImageRep:&mainImageCopy withSize:NSMakeSize([_mainImage pixelsWide], [_mainImage pixelsHigh])];
+		if (mainImageCopy) {
+			[SWImageTools drawToImage:mainImageCopy fromImage:_mainImage withComposition:NO];
 		}
-	}
 
-	// Checking to see if references have been made; otherwise causes strange drawing bugs
-	if (_mainImage)
-	{
-		[SWImageTools drawToImage:mainImageCopy
-						fromImage:selectedImage 
-						  atPoint:NSMakePoint(oldOrigin.x + deltax, oldOrigin.y + deltay)
-				  withComposition:YES];
+		// Make an undo happen if there's an active selection
+		if (isSelected)
+		{
+			isSelected = NO;
+			if (originalImageCopy)
+			{
+				// Re-set the _mainImage to originalImageCopy for the undo to work properly
+				[SWImageTools drawToImage:_mainImage fromImage:originalImageCopy withComposition:NO];
+				[document handleUndoWithImageData:nil frame:NSZeroRect];
+				
+				// Clean up!
+				[originalImageCopy release];
+				originalImageCopy = nil;
+			}
+		}
 
-		// Redraw the entire image
-		[super addRectToRedrawRect:NSMakeRect(0,0,[mainImageCopy size].width,[mainImageCopy size].height)];
-		
-		// Finally, move all of mainImageCopy to _mainImage
-		[SWImageTools drawToImage:_mainImage fromImage:mainImageCopy withComposition:NO];
+		if (mainImageCopy)
+		{
+			if (selectedImage)
+			{
+				[SWImageTools drawToImage:mainImageCopy
+								fromImage:selectedImage 
+								  atPoint:NSMakePoint(oldOrigin.x + deltax, oldOrigin.y + deltay)
+						  withComposition:YES];
+			}
+
+			// Redraw the entire image
+			[super addRectToRedrawRect:NSMakeRect(0, 0, [mainImageCopy pixelsWide], [mainImageCopy pixelsHigh])];
+			
+			// Finally, move all of mainImageCopy to _mainImage
+			[SWImageTools drawToImage:_mainImage fromImage:mainImageCopy withComposition:NO];
+			[mainImageCopy release];
+		}
 	} 
 	else
+	{
+		isSelected = NO;
+		[originalImageCopy release];
+		originalImageCopy = nil;
 		[super resetRedrawRect];
+	}
 	
-	// Now nuke the buffer image
+	// Now clear the buffer image
 	if (_bufferImage)
 	{
-		[SWImageTools clearImage:_bufferImage];
+		if (!NSIsEmptyRect(lastDrawnRect)) {
+			[SWImageTools clearImage:_bufferImage inRect:lastDrawnRect];
+		} else {
+			[SWImageTools clearImage:_bufferImage];
+		}
 		[_bufferImage release];
 		_bufferImage = nil;
 	}
+	lastDrawnRect = NSZeroRect;
 	
 	// Get rid of references to the selected image
 	[self deleteKey];
@@ -815,8 +982,6 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	lassoPoints = nil;
 	shapeRect = NSZeroRect;
 	
-	// Clean up after ourselves
-	[mainImageCopy release];
 	[_mainImage release];
 	_mainImage = nil;
 }
@@ -839,6 +1004,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	deltax = deltay = 0;
 	liftedRect = NSZeroRect;	// nothing was lifted off the canvas
 	isSelected = YES;
+	movingSelection = NO;
 	[super addRectToRedrawRect:[self redrawRectForSelection]];
 	[self drawNewBorder:nil];
 	[self startMarching];
@@ -857,57 +1023,6 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 - (NSRect)clippingRect
 {
 	return clippingRect;
-}
-
-// Called from the PaintView when an image is pasted
-- (void)setClippingRect:(NSRect)rect forImage:(NSBitmapImageRep *)image withMainImage:(NSBitmapImageRep *)mainImage
-{
-	[self useMain:mainImage buffer:image];
-	deltax = deltay = 0;
-	clippingRect = rect;
-	oldOrigin = rect.origin;
-	isSelected = YES;
-	liftedRect = NSZeroRect;	// pasted: nothing was lifted off the canvas
-	[lassoPoints release];
-	lassoPoints = nil;
-	
-	// Create the image to paste
-	[SWImageTools initImageRep:&selectedImage withSize:[_bufferImage size]];
-	SWLockFocus(selectedImage);
-	[[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
-	// Create the point to paste at
-	NSPoint point = NSMakePoint(clippingRect.origin.x, clippingRect.origin.y + (clippingRect.size.height - selectedImage.size.height));
-	[image drawAtPoint:point];
-	SWUnlockFocus(selectedImage);
-	
-	// Make the copies of the image for with/without transparency
-	selImageSansTransparency = [selectedImage retain];
-	[SWImageTools initImageRep:&selImageWithTransparency withSize:[_bufferImage size]];
-	[SWImageTools drawToImage:selImageWithTransparency
-					fromImage:selImageSansTransparency 
-			  withComposition:NO];
-	[SWImageTools stripImage:selImageWithTransparency ofColor:backColor];
-
-	// Which one should we be using?  Let this method decide
-	[self updateBackgroundOmission];
-	
-	// Draw the dotted line around the selected region
-	[self drawNewBorder:nil];
-	
-	// Set the redraw rect!
-	[super addRectToRedrawRect:[self redrawRectForSelection]];
-	
-	// Manually create the timer
-	animationTimer = [NSTimer scheduledTimerWithTimeInterval:0.075 // 75 ms, or 13.33 Hz
-													  target:self
-													selector:@selector(drawNewBorder:)
-													userInfo:nil
-													 repeats:YES];	
-}
-
-- (NSData *)imageData
-{
-	return [originalImageCopy TIFFRepresentation];
 }
 
 - (NSBitmapImageRep *)selectedImage
@@ -934,12 +1049,6 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	return YES;
 }
 
-// Overridden for right-click
-- (BOOL)shouldShowContextualMenu
-{
-	return YES;
-}
-
 - (NSString *)description
 {
 	return @"Selection";
@@ -947,6 +1056,8 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 
 - (void)dealloc
 {
+	[animationTimer invalidate];
+	animationTimer = nil;
 	[toolboxController removeObserver:self forKeyPath:@"selectionTransparency"];
 	[originalImageCopy release];
 	[selectedImage release];

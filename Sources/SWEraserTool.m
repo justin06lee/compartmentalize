@@ -30,15 +30,12 @@
 		path = [[NSBezierPath bezierPath] retain];
 		[path setLineWidth:lineWidth];		
 	}
-	//if (lineWidth <= 1) 
-	//{
 	// Off-by-half: Cocoa drawing is done based on gridlines AROUND pixels.  
 	// We want to actually fill the pixels themselves!
 	begin.x += 0.5;
 	begin.y += 0.5;
 	end.x += 0.5;
 	end.y += 0.5;
-	//}
 	[path moveToPoint:begin];
 	[path lineToPoint:end];
 	
@@ -67,9 +64,21 @@
 		}
 		if (event == MOUSE_UP)
 		{
-			erasing = NO;
-			[path release];
-			path = nil;
+			if (!erasing)
+			{
+				[document handleUndoWithImageData:nil frame:NSZeroRect];
+				CGFloat w = MAX(1.0, lineWidth);
+				NSRect dotRect = NSMakeRect(floor(point.x + 0.5 - w / 2.0),
+											floor(point.y + 0.5 - w / 2.0),
+											w, w);
+				SWLockFocus(mainImage);
+				[[NSGraphicsContext currentContext] setShouldAntialias:NO];
+				[[NSColor clearColor] setFill];
+				NSRectFillUsingOperation(dotRect, NSCompositingOperationClear);
+				SWUnlockFocus(mainImage);
+				[super addRectToRedrawRect:dotRect];
+			}
+			[self abandonStroke];
 			return nil;
 		}
 		if (!erasing)
@@ -77,11 +86,16 @@
 			[document handleUndoWithImageData:nil frame:NSZeroRect];
 			erasing = YES;
 		}
+		NSBezierPath *segment = [NSBezierPath bezierPath];
+		[segment setLineWidth:lineWidth];
+		[segment moveToPoint:NSMakePoint(savedPoint.x + 0.5, savedPoint.y + 0.5)];
+		[segment lineToPoint:NSMakePoint(point.x + 0.5, point.y + 0.5)];
+
 		SWLockFocus(mainImage);
 		[[NSGraphicsContext currentContext] setShouldAntialias:NO];
 		CGContextSetBlendMode([[NSGraphicsContext currentContext] CGContext], kCGBlendModeClear);
 		[[NSColor blackColor] setStroke];
-		[[self pathFromPoint:savedPoint toPoint:point] stroke];
+		[segment stroke];
 		SWUnlockFocus(mainImage);
 		savedPoint = point;
 		return nil;
@@ -91,32 +105,59 @@
 	{
 		[document handleUndoWithImageData:nil frame:NSZeroRect];
 		[SWImageTools drawToImage:mainImage fromImage:bufferImage withComposition:YES];
-		[SWImageTools clearImage:bufferImage];
+		if (!NSIsEmptyRect(strokeDirtyRect)) {
+			[SWImageTools clearImage:bufferImage inRect:strokeDirtyRect];
+			[super addRectToRedrawRect:strokeDirtyRect];
+		} else {
+			[SWImageTools clearImage:bufferImage];
+		}
 
-		[path release];
-		path = nil;
+		[self abandonStroke];
 	} 
 	else 
-	{		
-		SWLockFocus(bufferImage);
-		
-		// The best way I can come up with to clear the image
-		[SWImageTools clearImage:bufferImage];
-		
-		[[NSGraphicsContext currentContext] setShouldAntialias:NO];
-		
-		[NSGraphicsContext saveGraphicsState];
-		[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositeCopy];
-		if (flags & NSAlternateKeyMask)
-			[frontColor setStroke];
-		else
-			[backColor setStroke];	
-		
-		[[self pathFromPoint:savedPoint toPoint:point] stroke];
-		[NSGraphicsContext restoreGraphicsState];
+	{
+		NSColor *strokeColor = (flags & NSAlternateKeyMask) ? frontColor : backColor;
+		if (event == MOUSE_DOWN) {
+			[self abandonStroke];
+			strokeIsOpaque = (!strokeColor || [strokeColor alphaComponent] >= 0.999);
+		}
+
+		CGFloat pad = ceil(lineWidth / 2.0) + 2.0;
+		NSRect segRect = NSMakeRect(floor(fmin(savedPoint.x, point.x) - pad),
+									floor(fmin(savedPoint.y, point.y) - pad),
+									ceil(fabs(point.x - savedPoint.x) + 2.0 * pad),
+									ceil(fabs(point.y - savedPoint.y) + 2.0 * pad));
+
+		if (strokeIsOpaque) {
+			NSBezierPath *segment = [NSBezierPath bezierPath];
+			[segment setLineWidth:lineWidth];
+			[segment moveToPoint:NSMakePoint(savedPoint.x + 0.5, savedPoint.y + 0.5)];
+			[segment lineToPoint:NSMakePoint(point.x + 0.5, point.y + 0.5)];
+
+			SWLockFocus(bufferImage);
+			[[NSGraphicsContext currentContext] setShouldAntialias:NO];
+			[NSGraphicsContext saveGraphicsState];
+			[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositingOperationCopy];
+			[strokeColor setStroke];
+			[segment stroke];
+			[NSGraphicsContext restoreGraphicsState];
+			SWUnlockFocus(bufferImage);
+		} else {
+			if (!NSIsEmptyRect(strokeDirtyRect)) {
+				[SWImageTools clearImage:bufferImage inRect:strokeDirtyRect];
+			}
+			SWLockFocus(bufferImage);
+			[[NSGraphicsContext currentContext] setShouldAntialias:NO];
+			[NSGraphicsContext saveGraphicsState];
+			[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositingOperationCopy];
+			[strokeColor setStroke];
+			[[self pathFromPoint:savedPoint toPoint:point] stroke];
+			[NSGraphicsContext restoreGraphicsState];
+			SWUnlockFocus(bufferImage);
+		}
+
+		strokeDirtyRect = NSIsEmptyRect(strokeDirtyRect) ? segRect : NSUnionRect(strokeDirtyRect, segRect);
 		savedPoint = point;
-		
-		SWUnlockFocus(bufferImage);
 	}
 	return nil;
 }
@@ -124,8 +165,16 @@
 - (void)abandonStroke
 {
 	erasing = NO;
+	strokeIsOpaque = NO;
+	strokeDirtyRect = NSZeroRect;
 	[path release];
 	path = nil;
+}
+
+- (void)tieUpLooseEnds
+{
+	[self abandonStroke];
+	[super tieUpLooseEnds];
 }
 
 - (NSCursor *)cursor
@@ -145,6 +194,12 @@
 - (NSString *)description
 {
 	return @"Eraser";
+}
+
+- (void)dealloc
+{
+	[self abandonStroke];
+	[super dealloc];
 }
 
 @end
