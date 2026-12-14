@@ -31,9 +31,12 @@
 	NSView *listView;
 	NSScrollView *scroller;
 	NSArray *footerButtons;
+	BOOL tornDown;
+	BOOL selectingRowInPlace;
 }
 
 - (id)initWithDocument:(SWDocument *)doc;
+- (void)teardown;
 - (void)showRelativeToView:(NSView *)view;
 - (void)close;
 - (BOOL)isShown;

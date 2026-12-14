@@ -27,10 +27,9 @@ typedef NS_ENUM(NSInteger, SWAppearanceMode) {
 };
 
 extern NSString * const kSWAppearanceKey;
-extern NSString * const kSWAppearanceDidChangeNotification;
 
 SWAppearanceMode SWCurrentAppearanceMode(void);
-void SWSetAppearanceMode(SWAppearanceMode mode);	// saves, applies to NSApp, notifies
+void SWSetAppearanceMode(SWAppearanceMode mode);	// saves and applies to NSApp
 void SWApplyAppearance(void);
 BOOL SWAppearanceIsDark(void);
 

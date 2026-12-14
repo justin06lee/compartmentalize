@@ -52,12 +52,17 @@
 	BOOL pinned;
 	BOOL observing;
 	BOOL editingInk;		// which colour the Colors panel is changing
+	BOOL ownsColorPanel;
+	NSInteger openMenuCount;
+	NSInteger lastFillStyle;
+	NSInteger lastLineWidthDisplay;
 
 	// The notch's shape, as it is and where it's going
 	id morphTimer;			// a display link (macOS 14+) or a timer; either way, -invalidate
 	NSTimer *collapseTimer;
 	CFTimeInterval morphStart;
 	CFTimeInterval openedAt;
+	NSPoint openedAtPoint;
 	CGFloat bodyW, bodyH, flareNow, radiusNow, alphaNow;
 	CGFloat fromW, fromH, fromFlare, fromRadius, fromAlpha;
 

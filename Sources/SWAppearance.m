@@ -20,12 +20,18 @@
 #import "SWAppearance.h"
 
 NSString * const kSWAppearanceKey = @"Appearance";
-NSString * const kSWAppearanceDidChangeNotification = @"SWAppearanceDidChange";
 
 SWAppearanceMode SWCurrentAppearanceMode(void)
 {
 	NSNumber *n = [[NSUserDefaults standardUserDefaults] objectForKey:kSWAppearanceKey];
-	return n ? (SWAppearanceMode)[n integerValue] : SWAppearanceDark;
+	if (!n)
+		return SWAppearanceDark;
+	NSInteger mode = [n integerValue];
+	if (mode < SWAppearanceSystem)
+		mode = SWAppearanceSystem;
+	else if (mode > SWAppearanceDark)
+		mode = SWAppearanceDark;
+	return (SWAppearanceMode)mode;
 }
 
 
@@ -50,7 +56,6 @@ void SWSetAppearanceMode(SWAppearanceMode mode)
 {
 	[[NSUserDefaults standardUserDefaults] setInteger:mode forKey:kSWAppearanceKey];
 	SWApplyAppearance();
-	[[NSNotificationCenter defaultCenter] postNotificationName:kSWAppearanceDidChangeNotification object:nil];
 }
 
 

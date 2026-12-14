@@ -55,27 +55,40 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 
 #pragma mark - One layer's row
 
+@class SWLayerRow;
+
+@interface SWLayersPanel (RowCallbacks)
+- (SWDocument *)activeDocument;
+- (void)selectRow:(SWLayerRow *)row;
+@end
+
 @interface SWLayerRow : NSView <NSTextFieldDelegate>
 {
 	SWDocument *document;	// weak
+	SWLayersPanel *panel;	// weak
 	SWPaintLayer *sheet;
 	NSInteger index;
 	BOOL active;
 	BOOL hovering;
+	BOOL cancelledRename;
 	NSButton *eye;
 	NSTextField *label;
 }
-- (id)initWithFrame:(NSRect)frame document:(SWDocument *)doc sheet:(SWPaintLayer *)s index:(NSInteger)i active:(BOOL)a;
+- (id)initWithFrame:(NSRect)frame document:(SWDocument *)doc panel:(SWLayersPanel *)p sheet:(SWPaintLayer *)s index:(NSInteger)i active:(BOOL)a;
+- (void)detach;
+- (NSInteger)layerIndex;
+- (void)setActive:(BOOL)flag;
 @end
 
 @implementation SWLayerRow
 
-- (id)initWithFrame:(NSRect)frame document:(SWDocument *)doc sheet:(SWPaintLayer *)s index:(NSInteger)i active:(BOOL)a
+- (id)initWithFrame:(NSRect)frame document:(SWDocument *)doc panel:(SWLayersPanel *)p sheet:(SWPaintLayer *)s index:(NSInteger)i active:(BOOL)a
 {
 	self = [super initWithFrame:frame];
 	if (self)
 	{
 		document = doc;
+		panel = p;
 		sheet = [s retain];
 		index = i;
 		active = a;
@@ -113,13 +126,33 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 	return self;
 }
 
+- (void)detach
+{
+	cancelledRename = YES;
+	document = nil;
+	panel = nil;
+	[label setDelegate:nil];
+	[eye setTarget:nil];
+}
+
 - (void)dealloc
 {
-	[label setDelegate:nil];
+	[self detach];
 	[sheet release];
 	[eye release];
 	[label release];
 	[super dealloc];
+}
+
+- (NSInteger)layerIndex { return index; }
+
+- (void)setActive:(BOOL)flag
+{
+	if (active == flag)
+		return;
+	active = flag;
+	[label setFont:[NSFont systemFontOfSize:13 weight:active ? NSFontWeightSemibold : NSFontWeightRegular]];
+	[self setNeedsDisplay:YES];
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -151,8 +184,13 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 
 - (void)mouseDown:(NSEvent *)event
 {
+	if (!document)
+		return;
 	if ([event clickCount] == 2)
 	{
+		if (index == 0)
+			return;
+		cancelledRename = NO;
 		[label setEditable:YES];
 		[label setSelectable:YES];
 		[label setDrawsBackground:YES];
@@ -162,12 +200,25 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 		[[self window] invalidateCursorRectsForView:self];
 		return;
 	}
-	[document selectLayerAtIndex:index];
+	[panel selectRow:self];
 }
 
 - (void)eyeClicked:(id)sender
 {
-	[document setLayer:sheet visible:![sheet visible]];
+	if (document)
+		[document setLayer:sheet visible:![sheet visible]];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector
+{
+	if (commandSelector == @selector(cancelOperation:))
+	{
+		cancelledRename = YES;
+		[label setStringValue:[sheet name] ? [sheet name] : @""];
+		[[self window] makeFirstResponder:nil];
+		return YES;
+	}
+	return NO;
 }
 
 - (void)controlTextDidEndEditing:(NSNotification *)note
@@ -176,11 +227,22 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 	[label setEditable:NO];
 	[label setSelectable:NO];
 	[label setDrawsBackground:NO];
+	[[self window] invalidateCursorRectsForView:self];
+	if (cancelledRename || !document || !panel)
+	{
+		cancelledRename = NO;
+		[label setStringValue:[sheet name] ? [sheet name] : @""];
+		return;
+	}
 	// Renaming reloads the panel, which removes this row: not while it's
 	// still inside its own text field's notification
-	SWDocument *doc = document;
-	SWPaintLayer *s = [[sheet retain] autorelease];
-	dispatch_async(dispatch_get_main_queue(), ^{ [doc renameLayer:s to:name]; });
+	SWLayersPanel *p = panel;
+	SWPaintLayer *s = sheet;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		SWDocument *doc = [p activeDocument];
+		if (doc && [[[doc dataSource] paintLayers] containsObject:s])
+			[doc renameLayer:s to:name];
+	});
 }
 
 @end
@@ -209,10 +271,40 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 }
 
 
+- (SWDocument *)activeDocument
+{
+	return tornDown ? nil : document;
+}
+
+
+- (void)teardown
+{
+	tornDown = YES;
+	for (NSView *v in [[[listView subviews] copy] autorelease])
+	{
+		if ([v isKindOfClass:[SWLayerRow class]])
+			[(SWLayerRow *)v detach];
+	}
+	if (popover)
+	{
+		[popover setAnimates:NO];
+		[popover setDelegate:nil];
+		NSWindow *popWin = [[[popover contentViewController] view] window];
+		if (popWin)
+			[popWin endEditingFor:nil];
+		[popover close];
+	}
+	for (NSView *v in [[[listView subviews] copy] autorelease])
+		[v removeFromSuperview];
+	for (NSButton *b in footerButtons)
+		[b setTarget:nil];
+	document = nil;
+}
+
+
 - (void)dealloc
 {
-	[popover setDelegate:nil];
-	[popover close];
+	[self teardown];
 	[popover release];
 	[listView release];
 	[scroller release];
@@ -284,16 +376,50 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 }
 
 
-- (void)reload
+- (void)updateFooterForCount:(NSInteger)n active:(NSInteger)active
 {
-	if (!popover)
+	BOOL enabled[6] = { YES, YES, active >= 1 && active + 1 < n, active >= 2, active >= 1, active >= 1 };
+	for (NSUInteger i = 0; i < [footerButtons count] && i < 6; i++)
+		[[footerButtons objectAtIndex:i] setEnabled:enabled[i]];
+}
+
+
+- (void)selectRow:(SWLayerRow *)row
+{
+	if (tornDown || !document)
+		return;
+	selectingRowInPlace = YES;
+	[document selectLayerAtIndex:[row layerIndex]];
+	selectingRowInPlace = NO;
+}
+
+
+- (void)reloadRows
+{
+	if (tornDown || !popover || !document)
 		return;
 	SWImageDataSource *ds = [document dataSource];
 	NSArray *sheets = [ds paintLayers];
 	NSInteger n = [sheets count], active = [ds activeLayerIndex];
 
+	if (selectingRowInPlace && (NSInteger)[[listView subviews] count] == n)
+	{
+		for (NSView *v in [listView subviews])
+			if ([v isKindOfClass:[SWLayerRow class]])
+			{
+				SWLayerRow *r = (SWLayerRow *)v;
+				[r setActive:([r layerIndex] == active)];
+			}
+		[self updateFooterForCount:n active:active];
+		return;
+	}
+
 	for (NSView *v in [[[listView subviews] copy] autorelease])
+	{
+		if ([v isKindOfClass:[SWLayerRow class]])
+			[(SWLayerRow *)v detach];
 		[v removeFromSuperview];
+	}
 
 	CGFloat listH = n * kSWRowHeight + 2 * kSWListPad;
 	[listView setFrame:NSMakeRect(0, 0, kSWPanelWidth, listH)];
@@ -301,7 +427,7 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 	{
 		NSInteger i = n - 1 - row;	// top layer first
 		SWLayerRow *r = [[SWLayerRow alloc] initWithFrame:NSMakeRect(6, kSWListPad + row * kSWRowHeight, kSWPanelWidth - 12, kSWRowHeight)
-												 document:document sheet:[sheets objectAtIndex:i] index:i active:(i == active)];
+												 document:document panel:self sheet:[sheets objectAtIndex:i] index:i active:(i == active)];
 		[listView addSubview:r];
 		[r release];
 	}
@@ -309,23 +435,30 @@ static NSImage *SWPanelSymbol(NSString *name, CGFloat size)
 	CGFloat visibleH = MIN(listH, kSWMaxRows * kSWRowHeight + 2 * kSWListPad);
 	[scroller setFrame:NSMakeRect(0, kSWFooterHeight + 1, kSWPanelWidth, visibleH)];
 	[popover setContentSize:NSMakeSize(kSWPanelWidth, visibleH + kSWFooterHeight + 1)];
-	[[popover contentViewController] view];
 
 	// Keep the active row in sight
 	NSInteger activeRow = n - 1 - active;
 	[listView scrollRectToVisible:NSMakeRect(0, kSWListPad + activeRow * kSWRowHeight, 10, kSWRowHeight)];
 
-	BOOL enabled[6] = { YES, YES, active >= 1 && active + 1 < n, active >= 2, active >= 1, active >= 1 };
-	for (NSUInteger i = 0; i < [footerButtons count]; i++)
-		[[footerButtons objectAtIndex:i] setEnabled:enabled[i]];
+	[self updateFooterForCount:n active:active];
+}
+
+
+- (void)reload
+{
+	if (tornDown || !popover || ![popover isShown])
+		return;
+	[self reloadRows];
 }
 
 
 - (void)showRelativeToView:(NSView *)view
 {
+	if (tornDown || !document)
+		return;
 	if (!popover)
 		[self build];
-	[self reload];
+	[self reloadRows];
 	[popover showRelativeToRect:[view bounds] ofView:view preferredEdge:NSRectEdgeMaxY];
 }
 

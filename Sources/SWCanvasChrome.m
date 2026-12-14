@@ -46,6 +46,10 @@
 static CGFloat SWClampF(CGFloat v, CGFloat lo, CGFloat hi) { return MAX(lo, MIN(hi, v)); }
 static CGFloat SWSmooth(CGFloat a, CGFloat b, CGFloat x) { CGFloat t = SWClampF((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 
+static void *kSWChromeKVOContext = &kSWChromeKVOContext;
+static SWCanvasChrome *sColorPanelOwner = nil;
+static NSString * const kSWSelectionLassoDidChangeNotification = @"SWSelectionLassoDidChange";
+
 // Ease out from 0 to 1 over a duration: fast to start, gliding to a stop
 // exactly at the end, never past it
 static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
@@ -72,6 +76,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)setChosen:(BOOL)flag
 {
+	if (flag == chosen)
+		return;
 	chosen = flag;
 	[self setContentTintColor:flag ? SWNotchFillColor() : [NSColor labelColor]];
 	[self setNeedsDisplay:YES];
@@ -122,11 +128,13 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	SWCanvasChrome *chrome;	// weak
 }
 - (id)initWithChrome:(SWCanvasChrome *)c;
+- (void)setChrome:(SWCanvasChrome *)c;
 - (void)setFront:(NSColor *)f back:(NSColor *)b;
 @end
 
 @interface SWCanvasChrome (Colors)
 - (void)showColorMenuForInk:(BOOL)ink from:(NSView *)view;
+- (BOOL)shouldIgnoreToolbarHitsAtWindowPoint:(NSPoint)winPt;
 @end
 
 @implementation SWColorDots
@@ -143,6 +151,11 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	return self;
 }
 
+- (void)setChrome:(SWCanvasChrome *)c
+{
+	chrome = c;
+}
+
 - (void)dealloc
 {
 	[front release];
@@ -152,8 +165,12 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)setFront:(NSColor *)f back:(NSColor *)b
 {
-	[front release]; front = [f retain];
-	[back release]; back = [b retain];
+	[f retain];
+	[front release];
+	front = f;
+	[b retain];
+	[back release];
+	back = b;
 	[self setNeedsDisplay:YES];
 }
 
@@ -259,7 +276,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	a = [a colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
 	return a && b && fabs([a redComponent] - [b redComponent]) < 0.01 && fabs([a greenComponent] - [b greenComponent]) < 0.01
-		&& fabs([a blueComponent] - [b blueComponent]) < 0.01;
+		&& fabs([a blueComponent] - [b blueComponent]) < 0.01 && fabs([a alphaComponent] - [b alphaComponent]) < 0.02;
 }
 
 - (void)drawRect:(NSRect)dirtyRect
@@ -326,9 +343,24 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 // Clicks between the tools pass up to the notch, which handles drags and
 // double-clicks like a title bar
 @interface SWToolbarStrip : NSView
+{
+	SWCanvasChrome *chrome;	// weak
+}
+- (void)setChrome:(SWCanvasChrome *)c;
 @end
 
 @implementation SWToolbarStrip
+- (void)setChrome:(SWCanvasChrome *)c { chrome = c; }
+- (NSView *)hitTest:(NSPoint)point
+{
+	if (chrome && [self superview])
+	{
+		NSPoint winPt = [[self superview] convertPoint:point toView:nil];
+		if ([chrome shouldIgnoreToolbarHitsAtWindowPoint:winPt])
+			return nil;
+	}
+	return [super hitTest:point];
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 @end
@@ -341,7 +373,10 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 - (NSImage *)symbol:(NSString *)name;
 - (void)morphToExpanded:(BOOL)expand;
 - (void)applyShape;
+- (void)layoutCrumbs;
+- (void)layoutToast;
 - (void)refreshFromToolbox;
+- (void)relinquishColorPanel;
 - (void)updateToastPill;
 - (CGFloat)openBodyWidth;
 @end
@@ -400,6 +435,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	{
 		document = doc;
 		window = aWindow;
+		lastFillStyle = -1;
+		lastLineWidthDisplay = -1;
 		toolButtons = [[NSMutableDictionary alloc] init];
 		NSView *content = [window contentView];
 
@@ -447,6 +484,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		[toastLabel setFont:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium]];
 		[toastLabel setTextColor:[NSColor labelColor]];
 		[toastLabel setAlignment:NSTextAlignmentCenter];
+		[toastLabel setLineBreakMode:NSLineBreakByTruncatingTail];
 		[[toast contentView] addSubview:toastLabel];
 		[toast setAlphaValue:0];
 		[toast setHidden:YES];
@@ -455,16 +493,24 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
 		for (NSString *key in [NSArray arrayWithObjects:@"currentTool", @"foregroundColor", @"backgroundColor",
 							   @"lineWidth", @"fillStyle", @"selectionTransparency", nil])
-			[tc addObserver:self forKeyPath:key options:0 context:NULL];
+			[tc addObserver:self forKeyPath:key options:0 context:kSWChromeKVOContext];
 		observing = YES;
-		[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowDidResize:)
-													 name:NSWindowDidResizeNotification object:window];
+		NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+		[nc addObserver:self selector:@selector(windowDidResize:)
+				   name:NSWindowDidResizeNotification object:window];
+		[nc addObserver:self selector:@selector(windowWillClose:)
+				   name:NSWindowWillCloseNotification object:window];
+		[nc addObserver:self selector:@selector(windowDidResignMain:)
+				   name:NSWindowDidResignMainNotification object:window];
+		[nc addObserver:self selector:@selector(windowWillBeginSheet:)
+				   name:NSWindowWillBeginSheetNotification object:window];
+		[nc addObserver:self selector:@selector(lassoDidChange:)
+				   name:kSWSelectionLassoDidChangeNotification object:nil];
 		[self refreshFromToolbox];
 
 		pinned = [[NSUserDefaults standardUserDefaults] boolForKey:@"KeepToolsVisible"];
 		expanded = pinned;
 		[(SWChromeButton *)pinButton setChosen:pinned];
-		[pinButton setImage:[self symbol:@"pin"]];
 		[toolStack layoutSubtreeIfNeeded];
 		bodyW = expanded ? [self openBodyWidth] : kSWFoldedWidth;
 		bodyH = expanded ? kSWOpenHeight : kSWFoldedHeight;
@@ -487,6 +533,45 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 }
 
 
+- (void)relinquishColorPanel
+{
+	if (ownsColorPanel)
+	{
+		if (sColorPanelOwner == self)
+		{
+			NSColorPanel *panel = [NSColorPanel sharedColorPanelExists] ? [NSColorPanel sharedColorPanel] : nil;
+			[panel setTarget:nil];
+			sColorPanelOwner = nil;
+		}
+		ownsColorPanel = NO;
+	}
+}
+
+
+- (void)windowWillClose:(NSNotification *)note
+{
+	[self relinquishColorPanel];
+}
+
+
+- (void)windowDidResignMain:(NSNotification *)note
+{
+	[self relinquishColorPanel];
+}
+
+
+- (void)windowWillBeginSheet:(NSNotification *)note
+{
+	[self relinquishColorPanel];
+}
+
+
+- (void)lassoDidChange:(NSNotification *)note
+{
+	[self refreshFromToolbox];
+}
+
+
 - (void)teardown
 {
 	if (observing)
@@ -494,17 +579,43 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
 		for (NSString *key in [NSArray arrayWithObjects:@"currentTool", @"foregroundColor", @"backgroundColor",
 							   @"lineWidth", @"fillStyle", @"selectionTransparency", nil])
-			[tc removeObserver:self forKeyPath:key];
+			[tc removeObserver:self forKeyPath:key context:kSWChromeKVOContext];
 		observing = NO;
 	}
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
-	NSColorPanel *panel = [NSColorPanel sharedColorPanelExists] ? [NSColorPanel sharedColorPanel] : nil;
-	if ([panel target] == self)
-		[panel setTarget:nil];
-	[layersPanel close];
+	[self relinquishColorPanel];
+	[layersPanel teardown];
 	[morphTimer invalidate]; morphTimer = nil;
 	[collapseTimer invalidate]; collapseTimer = nil;
 	[toastTimer invalidate]; toastTimer = nil;
+
+	for (NSTrackingArea *a in [[[toolbar trackingAreas] copy] autorelease])
+		[toolbar removeTrackingArea:a];
+	[toolbar setClickTarget:nil];
+	[toolbar setClickAction:NULL];
+	[(SWToolbarStrip *)toolbarContent setChrome:nil];
+	[colorDots setChrome:nil];
+
+	for (NSButton *b in [toolButtons allValues])
+		[b setTarget:nil];
+	[fillControl setTarget:nil];
+	[transparencyButton setTarget:nil];
+	[lassoButton setTarget:nil];
+	[strokeButton setTarget:nil];
+	[pinButton setTarget:nil];
+	[zoomButton setTarget:nil];
+	[layersButton setTarget:nil];
+	for (NSView *v in [crumbs arrangedSubviews])
+		if ([v isKindOfClass:[NSControl class]])
+			[(NSControl *)v setTarget:nil];
+
+	[toolbar removeFromSuperview];
+	[crumbs removeFromSuperview];
+	[zoomButton removeFromSuperview];
+	[layersButton removeFromSuperview];
+	[toast removeFromSuperview];
+	window = nil;
+	document = nil;
 }
 
 
@@ -541,39 +652,6 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	if (SWIconExists(name))
 		return SWIcon(name, 18);
 	NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightMedium];
-	if ([name length] == 0)
-	{
-		// There's no paint-bucket symbol; draw one in the same spirit
-		NSImage *bucket = [NSImage imageWithSize:NSMakeSize(19, 18) flipped:YES drawingHandler:^BOOL(NSRect r) {
-			[[NSColor blackColor] set];
-			NSAffineTransform *tilt = [NSAffineTransform transform];
-			[tilt translateXBy:8 yBy:9];
-			[tilt rotateByDegrees:-35];
-			NSBezierPath *body = [NSBezierPath bezierPath];
-			[body moveToPoint:NSMakePoint(-5.5, -3.5)];
-			[body lineToPoint:NSMakePoint(5.5, -3.5)];
-			[body lineToPoint:NSMakePoint(4.5, 6)];
-			[body curveToPoint:NSMakePoint(-4.5, 6) controlPoint1:NSMakePoint(2.5, 7.5) controlPoint2:NSMakePoint(-2.5, 7.5)];
-			[body closePath];
-			[body transformUsingAffineTransform:tilt];
-			[body setLineWidth:1.6];
-			[body setLineJoinStyle:NSLineJoinStyleRound];
-			[body stroke];
-			NSBezierPath *handle = [NSBezierPath bezierPath];
-			[handle appendBezierPathWithArcWithCenter:NSMakePoint(0, -3.5) radius:4.2 startAngle:180 endAngle:0 clockwise:NO];
-			[handle transformUsingAffineTransform:tilt];
-			[handle setLineWidth:1.4];
-			[handle stroke];
-			NSBezierPath *drip = [NSBezierPath bezierPath];
-			[drip moveToPoint:NSMakePoint(15.5, 9)];
-			[drip curveToPoint:NSMakePoint(15.5, 16) controlPoint1:NSMakePoint(13, 12.5) controlPoint2:NSMakePoint(13, 16)];
-			[drip curveToPoint:NSMakePoint(15.5, 9) controlPoint1:NSMakePoint(18, 16) controlPoint2:NSMakePoint(18, 12.5)];
-			[drip fill];
-			return YES;
-		}];
-		[bucket setTemplate:YES];
-		return bucket;
-	}
 	NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
 	return [image imageWithSymbolConfiguration:config];
 }
@@ -658,7 +736,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 											tip:NSLocalizedString(@"Ink only: moving a selection leaves the canvas behind (off: take the canvas along)", nil)] retain];
 	[toolStack addArrangedSubview:transparencyButton];
 	lassoButton = [[self buttonWithImage:[self symbol:@"lasso"] action:@selector(lassoClicked:)
-									 tip:NSLocalizedString(@"Freehand selection (or right-drag anywhere, with any tool)", nil)] retain];
+									 tip:NSLocalizedString(@"Freehand selection (or press and hold with a drawing tool)", nil)] retain];
 	[toolStack addArrangedSubview:lassoButton];
 	strokeButton = [[self buttonWithImage:[self strokeImage:3 length:20] action:@selector(strokeClicked:)
 									  tip:NSLocalizedString(@"Stroke width (⌥↑ / ⌥↓)", nil)] retain];
@@ -673,6 +751,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[toolStack addArrangedSubview:pinButton];
 
 	toolbarContent = [[SWToolbarStrip alloc] initWithFrame:NSMakeRect(0, 0, 100, kSWOpenHeight)];
+	[(SWToolbarStrip *)toolbarContent setChrome:self];
 	[toolbarContent addSubview:toolStack];
 
 	toolbar = [[SWNotchView alloc] initWithFrame:NSMakeRect(0, 0, kSWFoldedWidth + 2 * kSWFoldedFlare, kSWFoldedHeight) capsule:NO];
@@ -721,10 +800,12 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 // toolbar riding its bottom edge, so the tools come down with it
 - (void)applyShape
 {
+	if (!window)
+		return;
 	NSRect cb = [[window contentView] bounds];
 	CGFloat w = bodyW + 2 * flareNow;
-	[toolbar setFrame:NSMakeRect(round([self toolbarMidX] - w / 2), NSMaxY(cb) - bodyH, round(w), bodyH)];
-	[toolbar setFlare:flareNow bottomRadius:radiusNow];
+	[toolbar setFrame:NSMakeRect(round([self toolbarMidX] - w / 2), NSMaxY(cb) - bodyH, round(w), bodyH)
+				flare:flareNow bottomRadius:radiusNow];
 
 	CGFloat cw = [self contentWidth];
 	[toolbarContent setFrame:NSMakeRect(round((NSWidth([toolbar bounds]) - cw) / 2), 0, cw, kSWOpenHeight)];
@@ -738,6 +819,9 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	if (!morphTimer)
 		[self applyShape];
+	[self layoutCrumbs];
+	if (![toast isHidden])
+		[self layoutToast];
 }
 
 
@@ -764,10 +848,13 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		if (@available(macOS 14.0, *))
 		{
 			CADisplayLink *link = [toolbar displayLinkWithTarget:self selector:@selector(morphTick:)];
-			[link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
-			morphTimer = link;
+			if (link)
+			{
+				[link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
+				morphTimer = link;
+			}
 		}
-		else
+		if (!morphTimer)
 		{
 			morphTimer = [NSTimer timerWithTimeInterval:1.0 / 120.0 target:self selector:@selector(morphTick:) userInfo:nil repeats:YES];
 			[[NSRunLoop currentRunLoop] addTimer:morphTimer forMode:NSRunLoopCommonModes];
@@ -815,7 +902,20 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	if (expanded)
 		return;
 	openedAt = CACurrentMediaTime();
+	NSEvent *ev = [NSApp currentEvent];
+	openedAtPoint = ev ? [ev locationInWindow] : [window mouseLocationOutsideOfEventStream];
 	[self morphToExpanded:YES];
+}
+
+
+- (BOOL)shouldIgnoreToolbarHitsAtWindowPoint:(NSPoint)winPt
+{
+	if (morphTimer && expanded)
+		return YES;
+	if (openedAt > 0 && (CACurrentMediaTime() - openedAt) < [NSEvent doubleClickInterval]
+		&& hypot(winPt.x - openedAtPoint.x, winPt.y - openedAtPoint.y) <= 4.0)
+		return YES;
+	return NO;
 }
 
 
@@ -830,6 +930,11 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (BOOL)isNearToolbar:(NSPoint)p
 {
+	if (!window)
+		return NO;
+	NSRect cb = [[window contentView] bounds];
+	if (!NSPointInRect(p, cb))
+		return NO;
 	return NSPointInRect(p, NSInsetRect([self expandedFrame], -24, -24));
 }
 
@@ -844,7 +949,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)pointerMovedTo:(NSPoint)windowPoint
 {
-	if (!expanded)
+	if (!expanded || !window)
 		return;
 	NSPoint p = [[window contentView] convertPoint:windowPoint fromView:nil];
 	if ([self isNearToolbar:p])
@@ -860,6 +965,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 - (NSCursor *)cursorAtWindowPoint:(NSPoint)windowPoint
 {
 	NSView *content = [window contentView];
+	if (!content || ![content superview])
+		return nil;
 	NSView *hit = [content hitTest:[[content superview] convertPoint:windowPoint fromView:nil]];
 	if (!hit || hit == content || [hit isDescendantOf:(NSView *)[document paintView]])
 		return nil;
@@ -867,7 +974,10 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	for (NSView *v = hit; v && v != content; v = [v superview])
 	{
 		if ([v isKindOfClass:[NSControl class]])
-			return [(NSControl *)v isEnabled] ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor];
+		{
+			NSControl *ctrl = (NSControl *)v;
+			return ([ctrl isEnabled] && [ctrl action] != NULL) ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor];
+		}
 		if ([v isKindOfClass:[SWColorDots class]])
 			return [NSCursor pointingHandCursor];
 		if (v == toolbar)
@@ -882,17 +992,13 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 - (void)collapseIfAway:(NSTimer *)timer
 {
 	collapseTimer = nil;
-	if (pinned || !expanded)
+	if (pinned || !expanded || !window)
 		return;
 
-	// Not while a menu or the Colors panel is open from the toolbox
-	NSColorPanel *panel = [NSColorPanel sharedColorPanelExists] ? [NSColorPanel sharedColorPanel] : nil;
-	if ([[window childWindows] count] > 0 || ([panel isVisible] && [panel target] == self))
-	{
-		collapseTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(collapseIfAway:)
-													   userInfo:nil repeats:NO];
+	// Not while a toolbar menu is open
+	if (openMenuCount > 0)
 		return;
-	}
+
 	NSPoint p = [[window contentView] convertPoint:[window mouseLocationOutsideOfEventStream] fromView:nil];
 	if ([self isNearToolbar:p] && [window isKeyWindow])
 		return;
@@ -918,7 +1024,6 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	pinned = flag;
 	[[NSUserDefaults standardUserDefaults] setBool:flag forKey:@"KeepToolsVisible"];
 	[(SWChromeButton *)pinButton setChosen:flag];
-	[pinButton setImage:[self symbol:@"pin"]];
 	if (flag)
 		[self morphToExpanded:YES];
 	else
@@ -931,7 +1036,12 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context
 {
-	[self refreshFromToolbox];
+	if (context == kSWChromeKVOContext)
+	{
+		[self refreshFromToolbox];
+		return;
+	}
+	[super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 }
 
 
@@ -950,10 +1060,20 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[transparencyButton setHidden:!showTransparency];
 	[lassoButton setHidden:!showTransparency];
 	[(SWChromeButton *)lassoButton setChosen:[[NSUserDefaults standardUserDefaults] boolForKey:kSWSelectionLassoKey]];
-	NSString *styleSymbols[3] = { @"style-outline", @"style-filled", @"style-both" };
-	[fillControl setImage:[self symbol:styleSymbols[MIN(2, MAX(0, (int)[tc fillStyle]))]]];
+	NSInteger fillStyleNow = MIN(2, MAX(0, (int)[tc fillStyle]));
+	if (fillStyleNow != lastFillStyle)
+	{
+		lastFillStyle = fillStyleNow;
+		NSString *styleSymbols[3] = { @"style-outline", @"style-filled", @"style-both" };
+		[fillControl setImage:[self symbol:styleSymbols[fillStyleNow]]];
+	}
 	[(SWChromeButton *)transparencyButton setChosen:[tc selectionTransparency]];
-	[strokeButton setImage:[self strokeImage:[tc lineWidthDisplay] length:20]];
+	NSInteger widthNow = [tc lineWidthDisplay];
+	if (widthNow != lastLineWidthDisplay)
+	{
+		lastLineWidthDisplay = widthNow;
+		[strokeButton setImage:[self strokeImage:widthNow length:20]];
+	}
 	[colorDots setFront:[tc foregroundColor] back:[tc backgroundColor]];
 
 	if (changed)
@@ -988,7 +1108,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
 	[d setBool:![d boolForKey:kSWSelectionLassoKey] forKey:kSWSelectionLassoKey];
-	[self refreshFromToolbox];
+	[[NSNotificationCenter defaultCenter] postNotificationName:kSWSelectionLassoDidChangeNotification object:nil];
 }
 
 - (void)pinClicked:(id)sender
@@ -1000,8 +1120,18 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 // A menu dropping from below a control in the toolbox
 - (void)popUpMenu:(NSMenu *)menu under:(NSView *)view
 {
+	openMenuCount++;
+	[collapseTimer invalidate];
+	collapseTimer = nil;
 	NSPoint at = [view isFlipped] ? NSMakePoint(-6, NSMaxY([view bounds]) + 6) : NSMakePoint(-6, -6);
 	[menu popUpMenuPositioningItem:nil atLocation:at inView:view];
+	openMenuCount = MAX(0, openMenuCount - 1);
+	if (openMenuCount == 0 && expanded && !pinned && window)
+	{
+		NSPoint p = [[window contentView] convertPoint:[window mouseLocationOutsideOfEventStream] fromView:nil];
+		if (![self isNearToolbar:p] || ![window isKeyWindow])
+			[self scheduleCollapse];
+	}
 }
 
 
@@ -1024,7 +1154,6 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 - (void)strokeChosen:(NSMenuItem *)item
 {
 	[[SWToolboxController sharedToolboxPanelController] setLineWidthDisplay:[item tag]];
-	[self refreshFromToolbox];
 }
 
 
@@ -1076,15 +1205,21 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
 	NSColorPanel *panel = [NSColorPanel sharedColorPanel];
+	if (sColorPanelOwner && sColorPanelOwner != self)
+		sColorPanelOwner->ownsColorPanel = NO;
 	[panel setTarget:nil];
 	[panel setColor:editingInk ? [tc foregroundColor] : [tc backgroundColor]];
 	[panel setTarget:self];
 	[panel setAction:@selector(panelColorChanged:)];
+	ownsColorPanel = YES;
+	sColorPanelOwner = self;
 	[panel orderFront:self];
 }
 
 - (void)panelColorChanged:(NSColorPanel *)panel
 {
+	if (sColorPanelOwner != self || !ownsColorPanel)
+		return;
 	[self setEditedColor:[panel color]];
 }
 
@@ -1093,7 +1228,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (NSButton *)crumbTitled:(NSString *)title current:(BOOL)isCurrent index:(NSUInteger)i
 {
-	NSButton *b = [NSButton buttonWithTitle:title target:self action:@selector(crumbClicked:)];
+	title = title ? title : @"";
+	NSButton *b = [NSButton buttonWithTitle:title target:isCurrent ? nil : self action:isCurrent ? NULL : @selector(crumbClicked:)];
 	[b setBordered:NO];
 	[b setTag:i];
 	[b setRefusesFirstResponder:YES];
@@ -1107,6 +1243,17 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 }
 
 
+- (void)layoutCrumbs
+{
+	if (!window)
+		return;
+	NSRect f = [crumbs frame];
+	CGFloat maxW = MAX(0, NSWidth([[window contentView] bounds]) * 0.6);
+	f.size.width = MIN([crumbs fittingSize].width, maxW);
+	[crumbs setFrame:f];
+}
+
+
 - (void)setPath:(NSArray *)layersFromRoot
 {
 	[layersFromRoot retain];
@@ -1115,6 +1262,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 	for (NSView *v in [[[crumbs arrangedSubviews] copy] autorelease])
 	{
+		if ([v isKindOfClass:[NSControl class]])
+			[(NSControl *)v setTarget:nil];
 		[crumbs removeArrangedSubview:v];
 		[v removeFromSuperview];
 	}
@@ -1130,12 +1279,11 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 			[crumbs addArrangedSubview:chevron];
 		}
 		NSString *title = (i == 0) ? [[document displayName] stringByDeletingPathExtension] : [l displayName];
+		title = title ? title : @"";
 		[crumbs addArrangedSubview:[self crumbTitled:title current:(i == n - 1) index:i]];
 		i++;
 	}
-	NSRect f = [crumbs frame];
-	f.size.width = MIN([crumbs fittingSize].width, NSWidth([[window contentView] bounds]) * 0.6);
-	[crumbs setFrame:f];
+	[self layoutCrumbs];
 }
 
 
@@ -1156,7 +1304,10 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	if ([ds layerCount] > 1)
 		title = [[ds activeLayer] name] ? [[ds activeLayer] name] : @"";
 	if ([title length] > 24)
-		title = [[title substringToIndex:23] stringByAppendingString:@"…"];
+	{
+		NSRange r = [title rangeOfComposedCharacterSequenceAtIndex:23];
+		title = [[title substringToIndex:r.location] stringByAppendingString:@"…"];
+	}
 	BOOL hidden = [ds layerCount] > 1 && ![[ds activeLayer] visible];
 	NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
 						   [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSFontAttributeName,
@@ -1199,17 +1350,26 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 }
 
 
+- (void)layoutToast
+{
+	if (!window)
+		return;
+	NSSize s = [toastLabel fittingSize];
+	NSRect cb = [[window contentView] bounds];
+	CGFloat maxW = MAX(40, NSWidth(cb) - 2 * kSWEdgeInset);
+	CGFloat w = MIN(ceil(s.width) + 28, maxW);
+	[toast setFrame:NSMakeRect(round(NSMidX(cb) - w / 2), kSWEdgeInset, w, kSWToastHeight)];
+	[toastLabel setFrame:NSMakeRect(14, round((kSWToastHeight - s.height) / 2), MAX(0, w - 28), ceil(s.height))];
+}
+
+
 - (void)updateToastPill
 {
 	NSString *text = toastText ? toastText : hintText;
 	if (text)
 	{
 		[toastLabel setStringValue:text];
-		NSSize s = [toastLabel fittingSize];
-		NSRect cb = [[window contentView] bounds];
-		CGFloat w = ceil(s.width) + 28;
-		[toast setFrame:NSMakeRect(round(NSMidX(cb) - w / 2), kSWEdgeInset, w, kSWToastHeight)];
-		[toastLabel setFrame:NSMakeRect(14, round((kSWToastHeight - s.height) / 2), w - 28, ceil(s.height))];
+		[self layoutToast];
 		[toast setHidden:NO];
 		[NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
 			[context setDuration:0.18];
@@ -1231,8 +1391,9 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)showToast:(NSString *)text
 {
+	NSString *copy = [text copy];
 	[toastText release];
-	toastText = [text copy];
+	toastText = copy;
 	[toastTimer invalidate];
 	toastTimer = [NSTimer scheduledTimerWithTimeInterval:2.8 target:self selector:@selector(hideToast:) userInfo:nil repeats:NO];
 	[self updateToastPill];
@@ -1252,8 +1413,9 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 {
 	if (text == hintText || [text isEqualToString:hintText])
 		return;
+	NSString *copy = [text copy];
 	[hintText release];
-	hintText = [text copy];
+	hintText = copy;
 	[self updateToastPill];
 }
 

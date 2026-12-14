@@ -19,7 +19,6 @@
 
 #import "SWPreferenceController.h"
 #import "SWAppController.h"
-#import "SWDocument.h"
 
 @implementation SWPreferenceController
 
@@ -27,60 +26,55 @@
 {
 	if (self = [super initWithWindowNibName:@"Preferences"]) {
 	}
- 	return self;
+	return self;
+}
+
+- (void)dealloc
+{
+	[generalPrefsView release];
+	[advancedPrefsView release];
+	[super dealloc];
 }
 
 - (void)awakeFromNib
 {
-	NSArray *fileTypes = [SWDocument writableTypes];
-	for (NSString *type in fileTypes)
-		[fileTypeButton addItemWithTitle:type];
-	
 	NSToolbar *toolbar = [[self window] toolbar];
-	[toolbar setSelectedItemIdentifier:[[[toolbar items] objectAtIndex:0] itemIdentifier]];
-	
+	if ([[toolbar items] count] > 0)
+		[toolbar setSelectedItemIdentifier:[[[toolbar items] objectAtIndex:0] itemIdentifier]];
+
 	// Set the initial preference view
-	[[self window] setContentSize:[generalPrefsView frame].size];
-	[[[self window] contentView] addSubview:generalPrefsView];
+	if (generalPrefsView) {
+		[[self window] setContentSize:[generalPrefsView frame].size];
+		[[[self window] contentView] addSubview:generalPrefsView];
+	}
 	[[self window] setTitle:NSLocalizedString(@"General", @"Preferences window: general prefs")];
 	currentViewTag = 0;
-	//[[[self window] contentView] setWantsLayer:YES];
 }
 
 - (void)windowDidLoad
 {
 	// Load current defaults into the various fields
-	[undoStepper setIntValue:[[[NSUserDefaults standardUserDefaults] valueForKey:kSWUndoKey] integerValue]];
-	[undoTextField setIntValue:[[[NSUserDefaults standardUserDefaults] valueForKey:kSWUndoKey] integerValue]];
-	[fileTypeButton selectItemWithTitle:[[NSUserDefaults standardUserDefaults] valueForKey:@"FileType"]];
+	NSInteger undoLimit = [[[NSUserDefaults standardUserDefaults] objectForKey:kSWUndoKey] integerValue];
+	[undoStepper setIntegerValue:undoLimit];
+	[undoTextField setIntegerValue:undoLimit];
 }
-
-// Sets the default fileType for new documents (can always be set in the save dialog, however)
-- (IBAction)changeFileType:(id)sender {
-	[[NSUserDefaults standardUserDefaults] setValue:[sender titleOfSelectedItem]
-											 forKey:@"FileType"];
-}
-
 
 - (IBAction)changeUndoLimit:(id)sender {
-	if ([sender integerValue] == 0) {
-		[undoStepper setIntegerValue:0];
-		[undoTextField setIntegerValue:0];
-	} else if ([sender integerValue] < 0) {
+	NSInteger limit = [sender integerValue];
+	if (limit < 0) {
 		NSBeep();
-		[undoStepper setIntegerValue:0];
-		[undoTextField setIntegerValue:0];
-	} else {
-		[undoStepper setIntegerValue:[sender integerValue]];
-		[undoTextField setIntegerValue:[sender integerValue]];
+		limit = 0;
 	}
-	
-	[[NSUserDefaults standardUserDefaults] setObject:[NSNumber numberWithInt:[sender integerValue]]
+	[undoStepper setIntegerValue:limit];
+	[undoTextField setIntegerValue:limit];
+
+	NSNumber *value = [NSNumber numberWithInteger:limit];
+	[[NSUserDefaults standardUserDefaults] setObject:value
 											  forKey:kSWUndoKey];
-	
+
 	// Post a notification that the level has changed
-	[[NSNotificationCenter defaultCenter] postNotificationName:kSWUndoKey 
-														object:[NSNumber numberWithInteger:[sender integerValue]]];
+	[[NSNotificationCenter defaultCenter] postNotificationName:kSWUndoKey
+														object:value];
 }
 
 - (void)controlTextDidChange:(NSNotification *)aNotification
@@ -127,23 +121,22 @@
 - (IBAction)selectPrefPane:(id)sender
 {
 	NSInteger tag = [sender tag];
-	NSView *view;
-	NSString *title;
-	[self viewForTag:tag view:&view title:&title];
-	[[self window] setTitle:title];
+	if (tag == currentViewTag)
+		return;
+	NSView *view = nil;
+	NSString *title = nil;
+	[self viewForTag:(int)tag view:&view title:&title];
+	if (!view)
+		return;
 
-	NSView *previousView;
-	[self viewForTag:currentViewTag view:&previousView title:&title];
-	currentViewTag = tag;
+	NSView *previousView = nil;
+	NSString *previousTitle = nil;
+	[self viewForTag:currentViewTag view:&previousView title:&previousTitle];
+
+	[[self window] setTitle:title ? title : @""];
+	currentViewTag = (int)tag;
 	NSRect newFrame = [self newFrameForNewContentView:view];
-	
-	// With Core Animation
-//	[NSAnimationContext beginGrouping];
-//	[[[self window] animator] setFrame:newFrame display:YES];
-//	[[[[self window] contentView] animator] replaceSubview:previousView with:view];
-//	[NSAnimationContext endGrouping];
-	
-	// Without Core Animation
+
 	[previousView removeFromSuperview];
 	[[self window] setFrame:newFrame display:YES animate:YES];
 	[[[self window] contentView] addSubview:view];
@@ -152,11 +145,11 @@
 - (NSArray *)toolbarSelectableItemIdentifiers:(NSToolbar *)toolbar
 {
 	NSMutableArray *selectable = [[NSMutableArray alloc] initWithCapacity:[[toolbar items] count]];
-	for (NSToolbarItem *nsti in [toolbar items]) 
+	for (NSToolbarItem *nsti in [toolbar items])
 	{
 		[selectable addObject:[nsti itemIdentifier]];
 	}
-	return selectable;
+	return [selectable autorelease];
 }
 
 
