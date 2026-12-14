@@ -36,7 +36,11 @@
 #define kSWHoldToSelect 0.45
 #define kSWHoldSlop 4.0
 
-static CGFloat SWClamp(CGFloat v, CGFloat lo, CGFloat hi) { return MAX(lo, MIN(hi, v)); }
+static CGFloat SWClamp(CGFloat v, CGFloat lo, CGFloat hi)
+{
+	if (!isfinite(v)) return lo;
+	return v < lo ? lo : (v > hi ? hi : v);
+}
 
 static CGFloat SWSmoothstep(CGFloat a, CGFloat b, CGFloat x)
 {
@@ -62,7 +66,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (NSCursor *)currentCursor;
 - (BOOL)wantsPortalHover;
 - (void)drawTransitionInContext:(CGContextRef)ctx;
-- (CGImageRef)createSnapshotOfLayer:(SWLayer *)l state:(SWViewState)state;
+- (CGImageRef)newSnapshotOfLayer:(SWLayer *)l state:(SWViewState)state CF_RETURNS_RETAINED;
+- (void)cancelTransitionWithoutCompletion;
+- (void)handlePrimaryMouseDown:(NSEvent *)event;
+- (void)handlePrimaryMouseDragged:(NSEvent *)event;
+- (void)handlePrimaryMouseUp:(NSEvent *)event;
 @end
 
 
@@ -80,13 +88,86 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
+- (id)initWithCoder:(NSCoder *)coder
+{
+	self = [super initWithCoder:coder];
+	if (self)
+	{
+		view.center = NSZeroPoint;
+		view.scale = 1.0;
+	}
+	return self;
+}
+
+
 - (void)awakeFromNib
 {
-	if (view.scale <= 0)
+	if (!isfinite(view.scale) || view.scale <= 0)
 		view.scale = 1.0;
 	
 	// Since macOS 14 views may draw outside their bounds; the canvas mustn't
 	[self setClipsToBounds:YES];
+}
+
+
+- (void)cancelTransitionWithoutCompletion
+{
+	[transitionTimer invalidate];
+	transitionTimer = nil;
+	if (transitionParentImage) {
+		CGImageRelease(transitionParentImage);
+		transitionParentImage = NULL;
+	}
+	if (transitionChildImage) {
+		CGImageRelease(transitionChildImage);
+		transitionChildImage = NULL;
+	}
+	[transitionPortal release];
+	transitionPortal = nil;
+	[transitionCompletion release];
+	transitionCompletion = nil;
+}
+
+
+- (void)windowDidResignKey:(NSNotification *)note
+{
+	spaceDown = NO;
+	commandDown = NO;
+	[holdTimer invalidate];
+	holdTimer = nil;
+	if (isPanning) {
+		isPanning = NO;
+		[panPortal release];
+		panPortal = nil;
+	}
+	[self cursorUpdate:nil];
+}
+
+
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow
+{
+	NSWindow *oldWindow = [self window];
+	if (oldWindow) {
+		[[NSNotificationCenter defaultCenter] removeObserver:self
+														name:NSWindowDidResignKeyNotification
+													  object:oldWindow];
+	}
+	if (newWindow == nil) {
+		[self cancelTransitionWithoutCompletion];
+		[holdTimer invalidate];
+		holdTimer = nil;
+		isPanning = NO;
+		spaceDown = NO;
+		commandDown = NO;
+		[panPortal release];
+		panPortal = nil;
+	} else {
+		[[NSNotificationCenter defaultCenter] addObserver:self
+												 selector:@selector(windowDidResignKey:)
+													 name:NSWindowDidResignKeyNotification
+												   object:newWindow];
+	}
+	[super viewWillMoveToWindow:newWindow];
 }
 
 
@@ -105,7 +186,10 @@ static CGFloat SWEaseInOut(CGFloat t)
 	[dataSource release];
 	dataSource = [[layer dataSource] retain];
 
+	[hoveredPortal release];
 	hoveredPortal = nil;
+	[panPortal release];
+	panPortal = nil;
 
 	if (!toolboxController)
 	{
@@ -143,13 +227,12 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)dealloc
 {
-	[transitionTimer invalidate];
+	[self cancelTransitionWithoutCompletion];
 	[holdTimer invalidate];
+	holdTimer = nil;
+	[hoveredPortal release];
+	[panPortal release];
 	[bufferTiles release];
-	if (transitionParentImage) CGImageRelease(transitionParentImage);
-	if (transitionChildImage) CGImageRelease(transitionChildImage);
-	[transitionCompletion release];
-	[transitionPortal release];
 	[layer release];
 	[dataSource release];
 	[toolbox release];
@@ -218,10 +301,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (NSRect)visibleWorldRectForState:(SWViewState)state
 {
+	CGFloat scale = (isfinite(state.scale) && state.scale > 0) ? state.scale : 1.0;
 	NSSize s = [self bounds].size;
-	return NSMakeRect(state.center.x - s.width / (2 * state.scale),
-					  state.center.y - s.height / (2 * state.scale),
-					  s.width / state.scale, s.height / state.scale);
+	return NSMakeRect(state.center.x - s.width / (2 * scale),
+					  state.center.y - s.height / (2 * scale),
+					  s.width / scale, s.height / scale);
 }
 
 
@@ -251,9 +335,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)setViewState:(SWViewState)state
 {
-	if (state.scale <= 0)
+	if (!isfinite(state.scale) || state.scale <= 0)
 		state.scale = 1.0;
 	state.scale = SWClamp(state.scale, kSWMinScale, kSWMaxScale);
+	if (!isfinite(state.center.x) || !isfinite(state.center.y))
+		state.center = view.center;
 	view = state;
 	[document viewStateDidChange];
 	[self redisplay];
@@ -289,6 +375,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)zoomBy:(CGFloat)factor aroundWorldPoint:(NSPoint)p
 {
+	if (!isfinite(factor) || factor <= 0)
+		return;
 	// Keep p under the same spot on screen
 	CGFloat newScale = SWClamp(view.scale * factor, kSWMinScale, kSWMaxScale);
 	CGFloat ratio = view.scale / newScale;
@@ -352,22 +440,42 @@ static CGFloat SWEaseInOut(CGFloat t)
 	// The grid lines sit on pixel boundaries
 	if (showsGrid && view.scale > 2.0)
 	{
-		CGFloat spacing = MAX(1, gridSpacing);
-		NSBezierPath *gridPath = [NSBezierPath bezierPath];
-		for (CGFloat x = floor(NSMinX(worldRect) / spacing) * spacing; x <= NSMaxX(worldRect); x += spacing)
+		CGFloat spacing = MAX(1.0, gridSpacing);
+		CGFloat xStart = floor(NSMinX(worldRect) / spacing) * spacing;
+		CGFloat yStart = floor(NSMinY(worldRect) / spacing) * spacing;
+		CGFloat xEnd = NSMaxX(worldRect);
+		CGFloat yEnd = NSMaxY(worldRect);
+		NSInteger nx = (xEnd >= xStart) ? (NSInteger)floor((xEnd - xStart) / spacing) + 1 : 0;
+		NSInteger ny = (yEnd >= yStart) ? (NSInteger)floor((yEnd - yStart) / spacing) + 1 : 0;
+		NSInteger totalLines = nx + ny;
+		if (totalLines > 0 && totalLines <= 100000)
 		{
-			[gridPath moveToPoint:NSMakePoint(x, NSMinY(worldRect))];
-			[gridPath lineToPoint:NSMakePoint(x, NSMaxY(worldRect))];
+			size_t pointCount = (size_t)totalLines * 2;
+			CGPoint stackPts[512];
+			CGPoint *pts = (pointCount <= 512) ? stackPts : (CGPoint *)malloc(pointCount * sizeof(CGPoint));
+			if (pts)
+			{
+				size_t idx = 0;
+				for (NSInteger i = 0; i < nx; i++)
+				{
+					CGFloat x = xStart + (CGFloat)i * spacing;
+					pts[idx++] = CGPointMake(x, NSMinY(worldRect));
+					pts[idx++] = CGPointMake(x, NSMaxY(worldRect));
+				}
+				for (NSInteger j = 0; j < ny; j++)
+				{
+					CGFloat y = yStart + (CGFloat)j * spacing;
+					pts[idx++] = CGPointMake(NSMinX(worldRect), y);
+					pts[idx++] = CGPointMake(NSMaxX(worldRect), y);
+				}
+				CGContextSetShouldAntialias(ctx, false);
+				CGContextSetLineWidth(ctx, 1.0 / view.scale);
+				CGContextSetStrokeColorWithColor(ctx, [gridColor CGColor]);
+				CGContextStrokeLineSegments(ctx, pts, idx);
+				if (pts != stackPts)
+					free(pts);
+			}
 		}
-		for (CGFloat y = floor(NSMinY(worldRect) / spacing) * spacing; y <= NSMaxY(worldRect); y += spacing)
-		{
-			[gridPath moveToPoint:NSMakePoint(NSMinX(worldRect), y)];
-			[gridPath lineToPoint:NSMakePoint(NSMaxX(worldRect), y)];
-		}
-		[gridPath setLineWidth:1.0 / view.scale];
-		[gridColor set];
-		[[NSGraphicsContext currentContext] setShouldAntialias:NO];
-		[gridPath stroke];
 	}
 
 	CGContextRestoreGState(ctx);
@@ -423,39 +531,6 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
-+ (NSMenu *)defaultMenu
-{
-    NSMenu *theMenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Cut", @"Cut the selection")
-						  action:@selector(cut:)
-				   keyEquivalent:@""
-						 atIndex:0];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Copy", @"Copy the selection")
-						  action:@selector(copy:)
-				   keyEquivalent:@""
-						 atIndex:1];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Paste", @"Paste the contents of the clipboard")
-						  action:@selector(paste:)
-				   keyEquivalent:@""
-						 atIndex:2];
-	[theMenu insertItem:[NSMenuItem separatorItem]
-				atIndex:3];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Zoom In", @"Increase the zoom level")
-						  action:@selector(zoomIn:)
-				   keyEquivalent:@""
-						 atIndex:4];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Zoom Out", @"Decrese the zoom level")
-						  action:@selector(zoomOut:)
-				   keyEquivalent:@""
-						 atIndex:5];
-    [theMenu insertItemWithTitle:NSLocalizedString(@"Actual Size", @"Restore the zoom level to 100%")
-						  action:@selector(actualSize:)
-				   keyEquivalent:@""
-						 atIndex:6];
-    return theMenu;
-}
-
-
 #pragma mark Mouse/keyboard events: the cornerstone of the drawing process
 
 
@@ -479,13 +554,12 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)invalidateImageRect:(NSRect)imageRect
 {
-	[[[dataSource activeLayer] tiles] invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
-	[bufferTiles invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
 	if (imageRect.origin.x > 1e12 || imageRect.origin.y > 1e12 || NSIsEmptyRect(imageRect))
 	{
-		[self setNeedsDisplay:YES];
 		return;
 	}
+	[[[dataSource activeLayer] tiles] invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
+	[bufferTiles invalidateImageRect:NSInsetRect(imageRect, -1, -1)];
 	NSPoint o = [dataSource origin];
 	imageRect.origin.x += o.x;
 	imageRect.origin.y += o.y;
@@ -497,6 +571,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 {
 	isPanning = YES;
 	panMoved = NO;
+	[panPortal release];
 	panPortal = nil;
 	panStartMouse = [self convertPoint:[event locationInWindow] fromView:nil];
 	panStartCenter = view.center;
@@ -519,15 +594,25 @@ static CGFloat SWEaseInOut(CGFloat t)
 - (void)endPan
 {
 	isPanning = NO;
-	SWPortal *portal = panMoved ? nil : panPortal;
+	SWPortal *portal = panMoved ? nil : [panPortal retain];
+	[panPortal release];
 	panPortal = nil;
 	[self cursorUpdate:nil];
-	if (portal)
+	if (portal && [[layer portals] containsObject:portal])
 		[document enterPortal:portal];
+	[portal release];
 }
 
 
 - (void)mouseDown:(NSEvent *)event
+{
+	if (rightDragging || isPanning || transitionTimer)
+		return;
+	[self handlePrimaryMouseDown:event];
+}
+
+
+- (void)handlePrimaryMouseDown:(NSEvent *)event
 {
 	if (transitionTimer)
 		return;
@@ -545,24 +630,16 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if ([event modifierFlags] & NSEventModifierFlagCommand)
 	{
 		[self startPanWithEvent:event];
-		panPortal = [layer portalAtWorldPoint:world];
-		return;
-	}
-
-	// Drawing on a layer you can't see would be drawing blind
-	SWTool *tool = [toolbox currentTool];
-	if (![[dataSource activeLayer] visible] && !([tool isKindOfClass:[SWZoomTool class]] ||
-		[tool isKindOfClass:[SWEyeDropperTool class]] || [tool isKindOfClass:[SWDreamTool class]]))
-	{
-		NSBeep();
-		[self showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ is hidden. Show it to draw on it.", nil),
-						 [[dataSource activeLayer] name]]];
-		isPayingAttention = NO;
+		SWPortal *hit = [layer portalAtWorldPoint:world];
+		[hit retain];
+		[panPortal release];
+		panPortal = hit;
 		return;
 	}
 
 	// With a borrowed selection out, a click on it moves or resizes it; a
-	// click anywhere else drops it and gives the canvas back to your tool
+	// click anywhere else drops it and gives the canvas back to your tool.
+	// Checked before the hidden-layer guard so a selection can always be dismissed.
 	if ([toolbox isBorrowing] && [event type] == NSEventTypeLeftMouseDown && !rightDragging)
 	{
 		SWTool *borrowed = [toolbox currentTool];
@@ -576,8 +653,27 @@ static CGFloat SWEaseInOut(CGFloat t)
 		}
 	}
 
+	// Drawing on a layer you can't see would be drawing blind
+	SWTool *tool = [toolbox currentTool];
+	BOOL isNonDrawingTool = [tool isKindOfClass:[SWZoomTool class]] ||
+		[tool isKindOfClass:[SWEyeDropperTool class]] || [tool isKindOfClass:[SWDreamTool class]];
+	if (![[dataSource activeLayer] visible] && !isNonDrawingTool)
+	{
+		NSBeep();
+		[self showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ is hidden. Show it to draw on it.", nil),
+						 [[dataSource activeLayer] name]]];
+		isPayingAttention = NO;
+		return;
+	}
+
 	isPayingAttention = YES;
-	[self prepareCanvasAroundWorldPoint:world];
+	NSPoint preImagePoint = [self imagePointFromEvent:event];
+	BOOL clickingOnSelection = [tool isKindOfClass:[SWSelectionTool class]] &&
+		[(SWSelectionTool *)tool isOnSelection:preImagePoint];
+	if (!isNonDrawingTool && !clickingOnSelection)
+	{
+		[self prepareCanvasAroundWorldPoint:world];
+	}
 	currentPoint = [self imagePointFromEvent:event];
 
 	[[toolbox currentTool] setSavedPoint:currentPoint];
@@ -651,6 +747,14 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)mouseDragged:(NSEvent *)event
 {
+	if (rightDragging)
+		return;
+	[self handlePrimaryMouseDragged:event];
+}
+
+
+- (void)handlePrimaryMouseDragged:(NSEvent *)event
+{
 	if (isPanning)
 	{
 		[self continuePanWithEvent:event];
@@ -684,6 +788,14 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)mouseUp:(NSEvent *)event
 {
+	if (rightDragging)
+		return;
+	[self handlePrimaryMouseUp:event];
+}
+
+
+- (void)handlePrimaryMouseUp:(NSEvent *)event
+{
 	if (isPanning)
 	{
 		[self endPan];
@@ -692,15 +804,20 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 	if (isPayingAttention && !transitionTimer)
 	{
-		currentPoint = [self imagePointFromEvent:event];
-		[[toolbox currentTool] setFlags:[event modifierFlags]];
-		[[toolbox currentTool] performDrawAtPoint:currentPoint
-									withMainImage:[dataSource mainImage]
-									  bufferImage:[dataSource bufferImage]
-									   mouseEvent:MOUSE_UP];
+		SWTool *tool = [toolbox currentTool];
+		BOOL isNonDrawingTool = [tool isKindOfClass:[SWZoomTool class]] ||
+			[tool isKindOfClass:[SWEyeDropperTool class]] || [tool isKindOfClass:[SWDreamTool class]];
 
-		[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
-		[self activeLayerDidChange];
+		currentPoint = [self imagePointFromEvent:event];
+		[tool setFlags:[event modifierFlags]];
+		[tool performDrawAtPoint:currentPoint
+				   withMainImage:[dataSource mainImage]
+					 bufferImage:[dataSource bufferImage]
+					  mouseEvent:MOUSE_UP];
+
+		[self invalidateImageRect:[tool invalidRect]];
+		if (!isNonDrawingTool)
+			[self activeLayerDidChange];
 	}
 	
 	[holdTimer invalidate];
@@ -723,8 +840,9 @@ static CGFloat SWEaseInOut(CGFloat t)
 // Middle button always pans
 - (void)otherMouseDown:(NSEvent *)event
 {
-	if (!transitionTimer)
-		[self startPanWithEvent:event];
+	if (transitionTimer || isPayingAttention || rightDragging || isPanning)
+		return;
+	[self startPanWithEvent:event];
 }
 
 - (void)otherMouseDragged:(NSEvent *)event
@@ -796,8 +914,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (void)rightMouseDown:(NSEvent *)theEvent
 {
-	rightDragging = NO;
-	if (transitionTimer || isPanning)
+	if (transitionTimer || isPayingAttention || rightDragging || isPanning)
 		return;
 	// A right-click on a window in the background doesn't erase (and, as
 	// everywhere on the Mac, doesn't bring the app forward either)
@@ -811,21 +928,23 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if ([toolbox currentTool] != eraser)
 		[toolbox borrowTool:eraser];
 	rightDragging = YES;
-	[self mouseDown:[self leftEventOfType:NSEventTypeLeftMouseDown fromRightEvent:theEvent]];
+	[self handlePrimaryMouseDown:[self leftEventOfType:NSEventTypeLeftMouseDown fromRightEvent:theEvent]];
 }
 
 - (void)rightMouseDragged:(NSEvent *)theEvent
 {
 	if (rightDragging)
-		[self mouseDragged:[self leftEventOfType:NSEventTypeLeftMouseDragged fromRightEvent:theEvent]];
+		[self handlePrimaryMouseDragged:[self leftEventOfType:NSEventTypeLeftMouseDragged fromRightEvent:theEvent]];
 }
 
 - (void)rightMouseUp:(NSEvent *)theEvent
 {
 	if (rightDragging)
-		[self mouseUp:[self leftEventOfType:NSEventTypeLeftMouseUp fromRightEvent:theEvent]];
-	rightDragging = NO;
-	[toolbox returnBorrowedTool];
+	{
+		[self handlePrimaryMouseUp:[self leftEventOfType:NSEventTypeLeftMouseUp fromRightEvent:theEvent]];
+		rightDragging = NO;
+		[toolbox returnBorrowedTool];
+	}
 }
 
 
@@ -858,6 +977,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 	if (portal != hoveredPortal)
 	{
+		[portal retain];
+		[hoveredPortal release];
 		hoveredPortal = portal;
 		[self redisplay];
 		[document hoverHintChanged:[self hoverHint]];
@@ -929,29 +1050,39 @@ static CGFloat SWEaseInOut(CGFloat t)
 	// Escape key
 	if ([event keyCode] == 53)
 	{
+		[holdTimer invalidate];
+		holdTimer = nil;
+		if (isPanning)
+		{
+			isPanning = NO;
+			[panPortal release];
+			panPortal = nil;
+			[self cursorUpdate:nil];
+		}
 		isPayingAttention = NO;
-		[toolbox tieUpLooseEndsForCurrentTool];
+		SWTool *tool = [toolbox currentTool];
+		if ([tool isKindOfClass:[SWSelectionTool class]])
+		{
+			[toolbox tieUpLooseEndsForCurrentTool];
+		}
+		else
+		{
+			[tool abandonStroke];
+			if (rightDragging)
+			{
+				rightDragging = NO;
+				[toolbox returnBorrowedTool];
+			}
+		}
 		[SWImageTools clearImage:[dataSource bufferImage]];
-		[self setNeedsDisplay:YES];
+		[self activeLayerDidChange];
 	}
 	else if ([event keyCode] == 51 || [event keyCode] == 117)
 	{
-		// Delete keys (back and forward): the selection, or the box under
-		// the pointer
-		SWTool *tool = [toolbox currentTool];
-		BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
-		if (!selecting && hoveredPortal)
-		{
-			SWPortal *doomed = hoveredPortal;
-			hoveredPortal = nil;
-			[document deletePortal:doomed];
-			[document hoverHintChanged:nil];
-			[self cursorUpdate:nil];
-		}
-		else
-			[self clearOverlay];
+		[self delete:nil];
 	}
-	else if (([event modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0
+	else if (!isPayingAttention && !isPanning && !rightDragging
+			 && ([event modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0
 			 && [[event charactersIgnoringModifiers] length] == 1)
 	{
 		// One key per tool, like most paint programs
@@ -970,11 +1101,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 		else if ([key isEqualToString:@"X"])
 			[toolboxController flipColors:self];
 		else
-			[[[toolboxController window] contentView] keyDown:event];
+			[toolboxController handleKeyEvent:event];
 	}
 	else
 	{
-		[[[toolboxController window] contentView] keyDown:event];
+		[toolboxController handleKeyEvent:event];
 	}
 }
 
@@ -994,7 +1125,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 #pragma mark Diving in and out
 
-- (CGImageRef)createSnapshotOfLayer:(SWLayer *)l state:(SWViewState)state
+- (CGImageRef)newSnapshotOfLayer:(SWLayer *)l state:(SWViewState)state
 {
 	CGFloat backing = [[self window] backingScaleFactor];
 	if (backing <= 0) backing = 1;
@@ -1025,13 +1156,22 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (transitionTimer)
 		return;
 
+	[hoveredPortal release];
 	hoveredPortal = nil;
 	[document hoverHintChanged:nil];
 
-	transitionParentImage = [self createSnapshotOfLayer:parentLayer state:parentState];
-	transitionChildImage = [self createSnapshotOfLayer:childLayer state:childState];
+	NSRect childWorldRect = [portal parentRectFromChildRect:[self visibleWorldRectForState:childState]];
+	if (!(NSWidth(childWorldRect) > 0 && NSWidth([self bounds]) > 0 && isfinite(parentState.scale) && parentState.scale > 0))
+	{
+		if (completion)
+			completion();
+		return;
+	}
+
+	transitionParentImage = [self newSnapshotOfLayer:parentLayer state:parentState];
+	transitionChildImage = [self newSnapshotOfLayer:childLayer state:childState];
 	transitionParentRect = [self visibleWorldRectForState:parentState];
-	transitionChildRect = [portal parentRectFromChildRect:[self visibleWorldRectForState:childState]];
+	transitionChildRect = childWorldRect;
 	transitionPortal = [portal retain];
 	transitionEntering = entering;
 	transitionCompletion = [completion copy];
@@ -1093,9 +1233,9 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 	// Zoom about the fixed point of the two cameras, so it reads as one motion
 	SWViewState a = transitionFrom, b = transitionTo, s;
-	if (fabs(a.scale - b.scale) < 1e-6 * a.scale)
+	if (!(isfinite(a.scale) && a.scale > 0 && isfinite(b.scale) && b.scale > 0) || fabs(a.scale - b.scale) < 1e-6 * a.scale)
 	{
-		s.scale = a.scale;
+		s.scale = (isfinite(a.scale) && a.scale > 0) ? a.scale : 1.0;
 		s.center = NSMakePoint(a.center.x + (b.center.x - a.center.x) * p,
 							   a.center.y + (b.center.y - a.center.y) * p);
 	}
@@ -1134,14 +1274,6 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
-#pragma mark MyDocument tells PaintView this information from the Toolbox
-
-- (void)setBackgroundColor:(NSColor *)color
-{
-	// The infinite canvas is always white underneath; kept for compatibility
-}
-
-
 #pragma mark Dropping images
 
 - (NSDictionary *)imageFileOptions
@@ -1152,10 +1284,21 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (NSData *)imageDataFromDrag:(id <NSDraggingInfo>)info
 {
+	static const unsigned long long kSWMaxDroppedFileBytes = 100ULL * 1024ULL * 1024ULL;
 	NSPasteboard *pb = [info draggingPasteboard];
 	NSArray *urls = [pb readObjectsForClasses:[NSArray arrayWithObject:[NSURL class]] options:[self imageFileOptions]];
 	if ([urls count] > 0)
-		return [NSData dataWithContentsOfURL:[urls objectAtIndex:0]];
+	{
+		NSURL *url = [urls objectAtIndex:0];
+		NSNumber *isRegular = nil;
+		NSNumber *fileSize = nil;
+		if (![url getResourceValue:&isRegular forKey:NSURLIsRegularFileKey error:nil] || ![isRegular boolValue])
+			return nil;
+		if (![url getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil] ||
+			[fileSize unsignedLongLongValue] > kSWMaxDroppedFileBytes)
+			return nil;
+		return [NSData dataWithContentsOfURL:url];
+	}
 	NSString *type = [pb availableTypeFromArray:[NSArray arrayWithObjects:NSPasteboardTypePNG, NSPasteboardTypeTIFF, nil]];
 	return type ? [pb dataForType:type] : nil;
 }
@@ -1234,15 +1377,52 @@ static CGFloat SWEaseInOut(CGFloat t)
 // Releases the overlay image, then tells the tool about it
 - (void)clearOverlay
 {
-	// A box whose drawing goes with the selection goes too
 	SWTool *tool = [toolbox currentTool];
 	if ([tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected])
+	{
+		// A box whose drawing goes with the selection goes too
 		[document deletePortalsInsideImageRect:[(SWSelectionTool *)tool liftedRect]];
+		[SWImageTools clearImage:[dataSource bufferImage]];
+		[tool deleteKey];
+		[toolbox tieUpLooseEndsForCurrentTool];
+		[self activeLayerDidChange];
+	}
+}
 
-	[SWImageTools clearImage:[dataSource bufferImage]];
-	[[toolbox currentTool] deleteKey];
-	[toolbox tieUpLooseEndsForCurrentTool];
-	[self setNeedsDisplay:YES];
+
+- (IBAction)delete:(id)sender
+{
+	// Delete (menu item or Backspace/Delete key): the selection, or the box under
+	// the pointer
+	SWTool *tool = [toolbox currentTool];
+	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
+	if (!selecting && hoveredPortal)
+	{
+		SWPortal *doomed = [hoveredPortal retain];
+		[hoveredPortal release];
+		hoveredPortal = nil;
+		if ([[layer portals] containsObject:doomed])
+			[document deletePortal:doomed];
+		[doomed release];
+		[document hoverHintChanged:nil];
+		[self cursorUpdate:nil];
+	}
+	else if (selecting)
+	{
+		[self clearOverlay];
+	}
+}
+
+
+- (BOOL)validateMenuItem:(NSMenuItem *)menuItem
+{
+	if ([menuItem action] == @selector(delete:))
+	{
+		SWTool *tool = [toolbox currentTool];
+		BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
+		return selecting || hoveredPortal != nil;
+	}
+	return YES;
 }
 
 // Tells the mainImage to refresh itself. Can be called from anywhere in the application.

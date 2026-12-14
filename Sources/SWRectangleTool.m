@@ -24,10 +24,9 @@
 
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
 {
-	path = [NSBezierPath bezierPath];
-	[path setLineWidth:lineWidth];
-	[path setLineCapStyle:NSSquareLineCapStyle];
-	[path moveToPoint:begin];
+	NSBezierPath *p = [NSBezierPath bezierPath];
+	[p setLineWidth:lineWidth];
+	[p setLineCapStyle:NSLineCapStyleSquare];
 	if (lineWidth <= 1) 
 	{
 		begin.x += 0.5;
@@ -36,15 +35,17 @@
 		end.y += 0.5;
 	}
 	if (flags & NSShiftKeyMask) {
-		CGFloat size = fmin(abs(end.x-begin.x),abs(end.y-begin.y));
-		NSInteger x = (end.x-begin.x) / abs(end.x-begin.x);
-		NSInteger y = (end.y-begin.y) / abs(end.y-begin.y);
-		[path appendBezierPathWithRect:NSMakeRect(begin.x, begin.y, x*size, y*size)];
+		CGFloat dx = end.x - begin.x;
+		CGFloat dy = end.y - begin.y;
+		CGFloat sx = (dx >= 0) ? 1.0 : -1.0;
+		CGFloat sy = (dy >= 0) ? 1.0 : -1.0;
+		CGFloat size = fmin(fabs(dx), fabs(dy));
+		[p appendBezierPathWithRect:NSMakeRect(begin.x, begin.y, sx * size, sy * size)];
 	} else {
-		[path appendBezierPathWithRect:NSMakeRect(begin.x, begin.y, (end.x - begin.x), (end.y - begin.y))];
+		[p appendBezierPathWithRect:NSMakeRect(begin.x, begin.y, (end.x - begin.x), (end.y - begin.y))];
 	}
 	
-	return path;	
+	return p;
 }
 
 - (NSBezierPath *)performDrawAtPoint:(NSPoint)point 
@@ -70,32 +71,31 @@
 	
 	// Which colors should we draw with?
 	if (event == MOUSE_DOWN) {
-		if (flags & NSAlternateKeyMask) {
-			primaryColor = backColor;
-			secondaryColor = frontColor;
-		} else {
-			primaryColor = frontColor;
-			secondaryColor = backColor;
-		}
+		NSColor *newPrimary = [(flags & NSAlternateKeyMask) ? backColor : frontColor copy];
+		NSColor *newSecondary = [(flags & NSAlternateKeyMask) ? frontColor : backColor copy];
+		[primaryColor release];
+		primaryColor = newPrimary;
+		[secondaryColor release];
+		secondaryColor = newSecondary;
 	}
 	
-	[self pathFromPoint:savedPoint toPoint:point];
+	NSBezierPath *p = [self pathFromPoint:savedPoint toPoint:point];
 	if (shouldFill && shouldStroke)
 	{
 		[primaryColor setStroke];
 		[secondaryColor setFill];
-		[path fill];
-		[path stroke];
+		[p fill];
+		[p stroke];
 	}
 	else if (shouldFill) 
 	{
 		[primaryColor setFill];
-		[path fill];
+		[p fill];
 	}
 	else if (shouldStroke) 
 	{
 		[primaryColor setStroke];
-		[path stroke];
+		[p stroke];
 	}
 	
 	SWUnlockFocus(drawToMe);
@@ -118,6 +118,13 @@
 - (NSString *)description
 {
 	return @"Rectangle";
+}
+
+- (void)dealloc
+{
+	[primaryColor release];
+	[secondaryColor release];
+	[super dealloc];
 }
 
 @end

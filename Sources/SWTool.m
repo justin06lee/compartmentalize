@@ -51,14 +51,6 @@
 	return self;
 }
 
-// Returns a copy of this object
-//- (id)copyWithZone:(NSZone *)zone
-//{
-//    SWTool *copy = [[[self class] allocWithZone: zone] initWithController:toolbox];
-//	
-//    return copy;
-//}
-
 // The tools will observe several values set by the toolbox
 - (void)observeValueForKeyPath:(NSString *)keyPath 
 					  ofObject:(id)object 
@@ -66,6 +58,9 @@
 					   context:(void *)context
 {
 	id thing = [change objectForKey:NSKeyValueChangeNewKey];
+	if (!thing || thing == [NSNull null]) {
+		return;
+	}
 	
 	if ([keyPath isEqualToString:@"lineWidth"]) {
 		[self setLineWidth:[thing integerValue]];
@@ -98,12 +93,16 @@
 
 - (void)setFrontColor:(NSColor *)front
 {
-	frontColor = front;
+	NSColor *newColor = [front copy];
+	[frontColor release];
+	frontColor = newColor;
 }
 
 - (void)setBackColor:(NSColor *)back
 {
-	backColor = back;
+	NSColor *newColor = [back copy];
+	[backColor release];
+	backColor = newColor;
 }
 
 - (void)setLineWidth:(CGFloat)width
@@ -116,19 +115,6 @@
 	shouldFill = fill;
 	shouldStroke = stroke;
 }
-
-//- (void)setFrontColor:(NSColor *)front 
-//			backColor:(NSColor *)back 
-//			lineWidth:(CGFloat)width 
-//		   shouldFill:(BOOL)fill 
-//		 shouldStroke:(BOOL)stroke
-//{
-//	frontColor = front;
-//	backColor = back;
-//	lineWidth = width;
-//	shouldFill = fill;
-//	shouldStroke = stroke;
-//}
 
 - (NSPoint)savedPoint
 {
@@ -156,25 +142,9 @@
 	DebugLog(@"%@ tool is tying up loose ends", [self class]);
 }
 
-- (BOOL)isEqualToTool:(SWTool *)aTool
-{
-	return ([[self class] isEqualTo:[aTool class]]);
-}
-
 - (void)mouseHasMoved:(NSPoint)aPoint
 {
 	// Does nothing! It's up to the subclasses to implement this one
-}
-
-- (NSBezierPath *)path
-{
-	return path;
-}
-
-// By default, no contextual menu
-- (BOOL)shouldShowContextualMenu
-{
-	return NO;
 }
 
 // Used to make the drawing faster
@@ -182,7 +152,7 @@
 {
 	NSRect tempRect;
 	tempRect.origin = NSMakePoint(round(fmin(p1.x, p2.x) - (lineWidth/2) - 1), round(fmin(p1.y, p2.y) - (lineWidth/2) - 1));
-	tempRect.size = NSMakeSize((abs(p1.x - p2.x) + lineWidth + 2), (abs(p1.y - p2.y) + lineWidth + 2));
+	tempRect.size = NSMakeSize((fabs(p1.x - p2.x) + lineWidth + 2), (fabs(p1.y - p2.y) + lineWidth + 2));
 	return [self addRectToRedrawRect:tempRect];
 }
 
@@ -219,8 +189,9 @@
 
 - (void)dealloc
 {
+	[frontColor release];
+	[backColor release];
 	[customCursor release];
-	[document release];
 	[toolboxController removeObserver:self forKeyPath:@"lineWidth"];
 	[toolboxController removeObserver:self forKeyPath:@"foregroundColor"];
 	[toolboxController removeObserver:self forKeyPath:@"backgroundColor"];

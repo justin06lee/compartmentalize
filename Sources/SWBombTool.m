@@ -19,6 +19,8 @@
 
 #import "SWBombTool.h"
 #import "SWDocument.h"
+#import "SWPaintView.h"
+#import "SWImageDataSource.h"
 
 @implementation SWBombTool
 
@@ -33,7 +35,7 @@
 						  mouseEvent:(SWMouseEvent)event
 {	
 	if (event == MOUSE_DOWN) {
-		// If there's an explosion going on, kill it
+		// If there's an explosion going on, finish it first
 		if (isExploding) {
 			[self endExplosion:bombTimer];
 		}
@@ -44,16 +46,22 @@
 		_bufferImage = bufferImage;
 		_mainImage = mainImage;
 		
-		// We do this to make a copy of the color
-		bombColor = (flags & NSAlternateKeyMask) ? frontColor : backColor;
+		// Retain a copy of the explosion color for the timer's lifetime
+		NSColor *chosen = (flags & NSAlternateKeyMask) ? frontColor : backColor;
+		NSColor *newColor = [chosen copy];
+		[bombColor release];
+		bombColor = newColor;
 		
 		if (flags & NSShiftKeyMask) {
 			bombSpeed = 2;
 		} else {
 			bombSpeed = 50;
 		}
-		max = sqrt([mainImage size].width*[mainImage size].width + [_mainImage size].height*[_mainImage size].height);
-		bombTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0/60.0) // 1 μs
+		[SWImageTools clearImage:bufferImage];
+		CGFloat w = (CGFloat)[mainImage pixelsWide];
+		CGFloat h = (CGFloat)[mainImage pixelsHigh];
+		max = (NSInteger)ceil(sqrt(w * w + h * h));
+		bombTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0/60.0)
 													 target:self
 												   selector:@selector(drawNewCircle:)
 												   userInfo:nil
@@ -63,40 +71,38 @@
 	return nil;
 }
 
-// Each time this method is called (by the timer), a larger circle is drawn. This happens
-// until the circle is larger than the image, at which point we can end the animation
+// Animate expanding circle on bufferImage; only overwrite mainImage in endExplosion:
+// right after registering undo so cancelling/undoing never loses pixels.
 - (void)drawNewCircle:(NSTimer *)timer
 {
+	if (!isExploding || !document) {
+		[self endExplosion:timer];
+		return;
+	}
+	NSBitmapImageRep *bufImg = [[document dataSource] bufferImage];
+	if (!bufImg) {
+		[self endExplosion:timer];
+		return;
+	}
+
 	if (i < max) {
 		// Where to draw the circle - it's a square!
 		rect.origin.x = p.x - i;
 		rect.origin.y = p.y - i;
-		rect.size.width = 2*i;
-		rect.size.height = 2*i;
+		rect.size.width = 2 * i;
+		rect.size.height = 2 * i;
 		
-		// Perform the actual drawing
-		SWLockFocus(_mainImage);
-		
-		//SWClearImageRect(image, rect);
-		
-//		[[NSColor clearColor] set];
-//		[[NSBezierPath bezierPathWithOvalInRect:rect] fill];
+		SWLockFocus(bufImg);
 		[NSGraphicsContext saveGraphicsState];
-		[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositeCopy];
+		[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositingOperationCopy];
 		[bombColor set];
 		[[NSBezierPath bezierPathWithOvalInRect:rect] fill];
 		[NSGraphicsContext restoreGraphicsState];
-		SWUnlockFocus(_mainImage);
+		SWUnlockFocus(bufImg);
 		
-		// Change the redraw rect
 		redrawRect = rect;
-
-		// Get the view to perform a redraw to see the new circle
-		[NSApp sendAction:@selector(refreshImage:)
-					   to:nil
-					 from:self];
+		[[document paintView] refreshImage:self];
 		
-		// bombSpeed == either 2 or 25, depending on the shift
 		i += bombSpeed;
 	} else {
 		[self endExplosion:timer];
@@ -105,20 +111,54 @@
 
 - (void)endExplosion:(NSTimer *)timer
 {
-	// Stop the timer
-	[timer invalidate];
-	[document handleUndoWithImageData:nil frame:NSZeroRect];
-	
-	SWLockFocus(_mainImage);	
-	[bombColor set];
-	NSRectFill(NSMakeRect(0,0,[_mainImage size].width, [_mainImage size].height));
-	SWUnlockFocus(_mainImage);
-
-	[SWImageTools clearImage:_bufferImage];
-	[NSApp sendAction:@selector(refreshImage:)
-				   to:nil
-				 from:nil];
+	if (!isExploding) {
+		return;
+	}
 	isExploding = NO;
+
+	[bombTimer invalidate];
+	bombTimer = nil;
+
+	SWImageDataSource *ds = [document dataSource];
+	NSBitmapImageRep *mainImg = [ds mainImage];
+	NSBitmapImageRep *bufImg = [ds bufferImage];
+	if (document && mainImg) {
+		[document handleUndoWithImageData:nil frame:NSZeroRect];
+		
+		SWLockFocus(mainImg);
+		[bombColor set];
+		NSRectFillUsingOperation(NSMakeRect(0, 0, [mainImg pixelsWide], [mainImg pixelsHigh]),
+								 NSCompositingOperationCopy);
+		SWUnlockFocus(mainImg);
+	}
+
+	if (bufImg) {
+		[SWImageTools clearImage:bufImg];
+	}
+	[bombColor release];
+	bombColor = nil;
+	_mainImage = nil;
+	_bufferImage = nil;
+
+	[[document paintView] refreshImage:self];
+}
+
+- (void)abandonStroke
+{
+	if (isExploding) {
+		isExploding = NO;
+		[bombTimer invalidate];
+		bombTimer = nil;
+		NSBitmapImageRep *bufImg = [[document dataSource] bufferImage];
+		if (bufImg) {
+			[SWImageTools clearImage:bufImg];
+		}
+		[bombColor release];
+		bombColor = nil;
+		_mainImage = nil;
+		_bufferImage = nil;
+		[[document paintView] refreshImage:self];
+	}
 }
 
 - (NSCursor *)cursor
@@ -144,6 +184,15 @@
 - (NSString *)description
 {
 	return @"Bomb";
+}
+
+- (void)dealloc
+{
+	[bombTimer invalidate];
+	bombTimer = nil;
+	[bombColor release];
+	bombColor = nil;
+	[super dealloc];
 }
 
 @end

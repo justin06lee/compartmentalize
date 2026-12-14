@@ -24,7 +24,10 @@
 @interface SWTextToolWindowController : NSWindowController {
 	IBOutlet NSTextView *textView;
 	SWDocument *document;
+	NSAttributedString *enteredString;
 }
+
+@property (readonly) NSAttributedString *enteredString;
 
 - (id)initWithDocument:(SWDocument *)doc;
 - (IBAction)enterText:(id)sender;

@@ -20,15 +20,6 @@
 #import <Cocoa/Cocoa.h>
 #import "SWTool.h"
 
-@class SWSelectionBuilder;
-
-@interface SWFillTool : SWTool {
-	NSBitmapImageRep *aRep, *imageRep;
-	NSBitmapImageRep *image;
-	NSInteger h;
-	NSInteger w;
-	NSColor *fillColor;
-}
-
+@interface SWFillTool : SWTool
 
 @end

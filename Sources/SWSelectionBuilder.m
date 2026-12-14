@@ -18,334 +18,267 @@
 
 
 #import "SWSelectionBuilder.h"
+#import <stdint.h>
+#import <stdlib.h>
+#import <string.h>
 
-// Instead of defining a custom class for line segments that would only be used
-//	in this file, just use NSDictionary and some keys.
-#define kSegment_Left	@"segmentLeft"
-#define kSegment_Right	@"segmentRight"
-#define kSegment_Y		@"segmentY"
+typedef struct {
+	int32_t left;
+	int32_t right;
+	int32_t y;
+} SWSpan;
 
-// We allocate the memory for the image mask here, but the CGImageRef is used
-//	outside of here. So provide a callback to free up the memory after the
-//	caller is done with the CGImageRef.
 static void MaskDataProviderReleaseDataCallback(void *info, const void *data, size_t size)
 {
-	free((void*)data);
+	free((void *)data);
 }
 
-@interface SWSelectionBuilder (Private)
+static inline BOOL SWPixelMatches(const uint8_t *px, const uint8_t picked[4], unsigned int tol)
+{
+	if (px[3] == 0 && picked[3] == 0) {
+		return YES;
+	}
+	if (tol == 0) {
+		return (px[0] == picked[0] &&
+				px[1] == picked[1] &&
+				px[2] == picked[2] &&
+				px[3] == picked[3]);
+	}
+	for (int c = 0; c < 4; c++) {
+		int diff = (int)px[c] - (int)picked[c];
+		if (diff < 0) {
+			diff = -diff;
+		}
+		if ((unsigned int)diff > tol) {
+			return NO;
+		}
+	}
+	return YES;
+}
 
-- (void) searchLineAtPoint:(NSPoint)point;
-- (BOOL) markPointIfItMatches:(NSPoint)point;
-
-- (BOOL) pixelMatches:(NSPoint)point;
-- (BOOL) pixelEquality:(NSPoint)point;
-- (unsigned int) pixelDifference:(NSPoint)point;
-
-- (void) processSegment:(SWSegment *)segment;
-- (CGImageRef) createMask;
-
-@end
+static BOOL SWPushSpan(SWSpan **stackPtr, size_t *countPtr, size_t *capPtr,
+					   int32_t left, int32_t right, int32_t y)
+{
+	if (*countPtr >= *capPtr) {
+		if (*capPtr > SIZE_MAX / 2 / sizeof(SWSpan)) {
+			return NO;
+		}
+		size_t newCap = (*capPtr) * 2;
+		SWSpan *grown = (SWSpan *)realloc(*stackPtr, newCap * sizeof(SWSpan));
+		if (!grown) {
+			return NO;
+		}
+		*stackPtr = grown;
+		*capPtr = newCap;
+	}
+	SWSpan *slot = &(*stackPtr)[(*countPtr)++];
+	slot->left = left;
+	slot->right = right;
+	slot->y = y;
+	return YES;
+}
 
 @implementation SWSelectionBuilder
 
-- (id) initWithBitmapImageRep:(NSBitmapImageRep *)imageRep point:(NSPoint)point tolerance:(CGFloat)tolerance
+@synthesize touchedBorder = mTouchedBorder;
+
+- (id)initWithBitmapImageRep:(NSBitmapImageRep *)imageRep point:(NSPoint)point tolerance:(CGFloat)tolerance
 {
 	self = [super init];
-	
-	if ( self != nil ) {
-		// Just retain the source image. We don't want to make a heavy copy of it
-		//	(too expensive) but we don't want it going away on us
-		mImageRep = [imageRep retain];
-		[mImageRep getBitmapDataPlanes:&mBitmapData];
-		
-		// Record the width and height of the source image. We'll use it to
-		//	figure out how big to make our mask.
-		mWidth = [mImageRep pixelsWide];
-		mHeight = [mImageRep pixelsHigh];
-		
-		// Calloc marks the mask as all black, or all masked in (i.e. the image
-		//	would be all there, by default). So use memset() to mark them all
-		//	transparent.
-		mMaskRowBytes = (mWidth + 0x0000000F) & ~0x0000000F;
-		mMaskData = calloc(mHeight, mMaskRowBytes);
-		memset(mMaskData, 0xFF, mHeight * mMaskRowBytes);
-		
-		// Calloc marks them all as not visited
-		mVisited = calloc(mHeight * mWidth, sizeof(BOOL));
-		
-		// Calloc this guy too, just for fun
-		mSegments = calloc(mHeight * mWidth, sizeof(SWSegment));
-		mSegCt = 0;
-		
-		// If the user clicked on a non-integral value, make it an integral value.
-		//	We only deal with raw pixel data, not interpolated values. Also flip
-		//	the y component because pixels start at the top left, but the view
-		//	origin was at the bottom left
-		mPickedPoint.x = floor(point.x);
-		mPickedPoint.y = mHeight - floor(point.y);
-		
-		// Grab the pixel data at the location the user clicked on.
-		[mImageRep getPixel:mPickedPixel atX:(int)mPickedPoint.x y:(int)mPickedPoint.y];
-		
-		// We need to scale the tolerance from [0..1] to [0..maxSampleValue], but to
-		//	do that, we first need to figure out what the maximum sample value
-		//	is. Compute how many bits are in a pixel component, then use that.
-		int bitsPerSample = [mImageRep bitsPerPixel] / [mImageRep samplesPerPixel];
-		int maxSampleValue = 0;
-		int i = 0;
-		for (i = 0; i < bitsPerSample; ++i)
-			maxSampleValue = (maxSampleValue << 1) | 1;
-		
-		mTolerance = tolerance * maxSampleValue;
-		
-		// Create an intermediate stack to hold the line segments that still
-		//	need to be processed.
-		mStack = [[NSMutableArray alloc] init];
+	if (!self) {
+		return nil;
 	}
-	
+
+	if (!imageRep ||
+		[imageRep isPlanar] ||
+		[imageRep bitsPerSample] != 8 ||
+		[imageRep samplesPerPixel] != 4) {
+		[self release];
+		return nil;
+	}
+
+	const unsigned char *bmpData = [imageRep bitmapData];
+	NSInteger pw = [imageRep pixelsWide];
+	NSInteger ph = [imageRep pixelsHigh];
+	NSInteger bpr = [imageRep bytesPerRow];
+	if (!bmpData || pw <= 0 || ph <= 0 || pw > INT32_MAX || ph > INT32_MAX || bpr < pw * 4) {
+		[self release];
+		return nil;
+	}
+
+	NSInteger ix = (NSInteger)floor(point.x);
+	NSInteger iy = (NSInteger)floor(point.y);
+	if (ix < 0 || ix >= pw || iy < 0 || iy >= ph) {
+		[self release];
+		return nil;
+	}
+
+	size_t w = (size_t)pw;
+	size_t h = (size_t)ph;
+	if (w > SIZE_MAX - 15) {
+		[self release];
+		return nil;
+	}
+	size_t maskRowBytes = (w + 15) & ~(size_t)15;
+	if (h > SIZE_MAX / maskRowBytes || h > SIZE_MAX / w) {
+		[self release];
+		return nil;
+	}
+
+	unsigned char *maskData = (unsigned char *)malloc(h * maskRowBytes);
+	if (!maskData) {
+		[self release];
+		return nil;
+	}
+	memset(maskData, 0xFF, h * maskRowBytes);
+
+	mImageRep = [imageRep retain];
+	mBitmapData = bmpData;
+	mWidth = w;
+	mHeight = h;
+	mBytesPerRow = (size_t)bpr;
+	mMaskData = maskData;
+	mMaskRowBytes = maskRowBytes;
+
+	// Image coordinates have y=0 at bottom; bitmap memory row 0 is at top.
+	mStartX = ix;
+	mStartY = ph - 1 - iy;
+
+	const uint8_t *seedPx = mBitmapData + ((size_t)mStartY * mBytesPerRow) + ((size_t)mStartX * 4);
+	mPickedPixel[0] = seedPx[0];
+	mPickedPixel[1] = seedPx[1];
+	mPickedPixel[2] = seedPx[2];
+	mPickedPixel[3] = seedPx[3];
+
+	CGFloat clampedTol = tolerance;
+	if (clampedTol < 0.0) clampedTol = 0.0;
+	if (clampedTol > 1.0) clampedTol = 1.0;
+	mTolerance = (unsigned int)lround(clampedTol * 255.0);
+	mTouchedBorder = NO;
+
 	return self;
 }
 
-- (void) dealloc
+- (void)dealloc
 {
-	// Let go of our source image, free up our visited buffer, and our stack.
+	free(mMaskData);
+	mMaskData = NULL;
 	[mImageRep release];
-	free(mSegments);
-	free(mVisited);
-
-	// Note that we don't free mMaskData -- this is intentional, as it'll be freed
-	// when the mask image is freed
-	[mStack release];
-	
+	mImageRep = nil;
 	[super dealloc];
 }
 
-- (CGImageRef) mask
+- (BOOL)runScanlineFill
 {
-	// Prime the loop so we have something on the stack. searcLineAtPoint
-	//	will look both to the right and left for pixels that match the 
-	//	selected color. It will then throw that line segment onto the stack.
-	[self searchLineAtPoint:mPickedPoint];
-	
-	// While the stack isn't empty, continue to process line segments that
-	//	are on the stack.
-	while ( [mStack count] > 0 ) {
-		// Pop the top segment off the stack
-//		NSDictionary* segment = [[[mStack lastObject] retain] autorelease];
-		SWSegment *segment = [[mStack lastObject] pointerValue];
-		[mStack removeLastObject];
-		
-		// Process the segment, by looking both above and below it for pixels
-		//	that match the user picked pixel
-		[self processSegment:segment];
-	}
-	
-	// We're done, so convert our mask data into a real mask
-	return [self createMask];
-}
+	const int32_t w = (int32_t)mWidth;
+	const int32_t h = (int32_t)mHeight;
+	const size_t bpr = mBytesPerRow;
+	const size_t maskBpr = mMaskRowBytes;
+	const uint8_t *bmp = mBitmapData;
+	uint8_t *mask = mMaskData;
+	const uint8_t *picked = mPickedPixel;
+	const unsigned int tol = mTolerance;
 
-@end
-
-@implementation SWSelectionBuilder (Private)
-
-- (void) searchLineAtPoint:(NSPoint)point
-{
-	// This function will look at the point passed in to see if it matches
-	//	the selected pixel. It will then look to the left and right of the
-	//	passed in point for pixels that match. In addition to adding a line
-	//	segment to the stack (to be processed later), it will mark the mVisited
-	//	and mMaskData bitmaps to reflect if the pixels have been visited or
-	//	should be selected.
-	
-	// First, we want to do some sanity checking. This includes making sure
-	//	the point is in bounds, and that the specified point hasn't already
-	//	been visited.
-	if ( (point.y < 0) || (point.y >= mHeight) || (point.x < 0) || (point.x >= mWidth) )
-		return;
-	BOOL* hasBeenVisited = (mVisited + (long)point.y * mWidth + (long)point.x);
-	if ( *hasBeenVisited )
-		return;
-	
-	// Make sure the point we're starting at at least matches. If it doesn't,
-	//	there's not a line segment here, and we can bail now.
-	if ( ![self markPointIfItMatches:point] )
-		return;
-	
-	// Search left, marking pixels as visited, and in or out of the selection
-	CGFloat x = point.x - 1.0;
-	CGFloat left = point.x;
-	while ( x >= 0 ) {
-		if ( [self markPointIfItMatches: NSMakePoint(x, point.y)] )
-			left = x; // Expand our line segment to the left
-		else
-			break; // If it doesn't match, the we're done looking
-		x = x - 1.0;
-	}
-	
-	// Search right, marking pixels as visited, and in or out of the selection
-	CGFloat right = point.x;
-	x = point.x + 1.0;
-	while ( x < mWidth ) {
-		if ( [self markPointIfItMatches: NSMakePoint(x, point.y)] )
-			right = x; // Expand our line segment to the right
-		else
-			break; // If it doesn't match, the we're done looking
-		x = x + 1.0;
-	}
-	
-	// Push the segment we just found onto the stack, so we can look above
-	//	and below it later.
-//	NSDictionary* segment = [NSDictionary dictionaryWithObjectsAndKeys:
-//							 [NSNumber numberWithFloat:left], kSegment_Left,
-//							 [NSNumber numberWithFloat:right], kSegment_Right,
-//							 [NSNumber numberWithFloat:point.y], kSegment_Y,
-//							 nil];
-//	[mStack addObject:segment];	
-	SWSegment *segment = &(mSegments[mSegCt]);
-	mSegCt += 1;
-	segment->left = left;
-	segment->right = right;
-	segment->y = point.y;
-	[mStack addObject:[NSValue valueWithPointer:segment]];
-}
-
-- (BOOL) markPointIfItMatches:(NSPoint) point
-{
-	// This method examines a specific pixel to see if it should be in the selection
-	//	or not, by determining if it is "close" to the user picked pixel. Regardless
-	//	of it is in the selection, we mark the pixel as visited so we don't examine
-	//	it again.
-	
-	// Do some sanity checking. If its already been visited, then it doesn't
-	//	match
-	BOOL* hasBeenVisited = (mVisited + (long)point.y * mWidth + (long)point.x);
-	if ( *hasBeenVisited )
+	size_t stackCap = 4096;
+	size_t stackCount = 0;
+	SWSpan *stack = (SWSpan *)malloc(stackCap * sizeof(SWSpan));
+	if (!stack) {
 		return NO;
-	
-	// Ask a helper function to determine if the pixel passed in matches
-	//	the user selected pixel
-	BOOL matches = NO;
-	//if ( [self pixelMatches:point] ) {
-	
-	// We are using pixelEquality because the tolerance is always 1.0 with 
-	//  Paintbrush - in other words, if it ain't the same, we don't fill it
-	if ( [self pixelEquality:point]) {
-		// The pixels match, so return that answer to the caller
-		matches = YES;
-		
-		// Now actually mark the mask
-		unsigned char* maskRow = mMaskData + (mMaskRowBytes * (long)point.y);
-		maskRow[(long)point.x] = 0x00; // all on
 	}
-	
-	// We've made a decision about this pixel, so we've visted it. Mark it
-	// as such.
-	*hasBeenVisited = YES;
-	
-	return matches;
-}
 
-- (BOOL) pixelMatches:(NSPoint)point
-{
-	// We don't do exact matches (unless the tolerance is 0), so compute
-	//	the "difference" between the user selected pixel and the passed in
-	//	pixel. If it's less than the specified tolerance, then the pixels
-	//	match.
-	
-	unsigned int difference = [self pixelDifference:point];	 
-	return difference <= mTolerance;
-}
+	// Expand initial seed span
+	int32_t sy = (int32_t)mStartY;
+	int32_t sx = (int32_t)mStartX;
+	const uint8_t *seedBmpRow = bmp + (size_t)sy * bpr;
+	uint8_t *seedMaskRow = mask + (size_t)sy * maskBpr;
 
-- (BOOL) pixelEquality:(NSPoint)point
-{
-	// This method is used when we have a tolerance of 0 - it's faster for a
-	// simple flood fill, which is what Paintbrush needs. Use pixelDifference
-	// if you have the possibility of a non-zero tolerance.
-	
-	// We can't go linearly, as 10.4+ don't always pack bytes -- it may not be contiguous!
-	// Instead, we must go row by row
-	unsigned char * p = mBitmapData + ((int)point.y * [mImageRep bytesPerRow]);
-	p += (int)point.x * [mImageRep samplesPerPixel];
-	
-	// Next get the components at that offset
-	NSInteger red = *p;
-	NSInteger green = *(p + 1);
-	NSInteger blue = *(p + 2);
-	NSInteger alpha = *(p + 3);			
-	
-	// Look for any difference between the pixels - if there is any variance,
-	// the pixels are not identical
-	return (alpha == 0 && mPickedPixel[3] == 0) ||
-		(red == mPickedPixel[0] && green == mPickedPixel[1] && blue == mPickedPixel[2] && alpha == mPickedPixel[3]);
-}
-
-- (unsigned int) pixelDifference:(NSPoint)point
-{
-	// This method determines the "difference" between the specified pixel
-	//	and the user selected pixel in a very simple and cheap way. It takes
-	//	the difference of all the components (except alpha) and which ever
-	//	has the greatest difference, that's the difference between the pixels.
-	
-	
-	// First get the components for the point passed in
-	NSUInteger pixel[kMaxSamples];
-	[mImageRep getPixel:pixel atX:(int)point.x y:(int)point.y];
-	
-	// Determine the largest difference in the pixel components. Note that we
-	//	assume the alpha channel is the last component, and we skip it.
-	unsigned int maxDifference = 0;
-	int samplesPerPixel = [mImageRep samplesPerPixel];	
-	int i = 0;
-	for (i = 0; i < (samplesPerPixel - 1); ++i) {
-		//		if (mPickedPixel[i] != pixel[i]) {
-		//			return -1;
-		//		}
-		unsigned int difference = abs((long)mPickedPixel[i] - (long)pixel[i]);
-		if ( difference > maxDifference )
-			maxDifference = difference;
+	int32_t left = sx;
+	while (left > 0 && seedMaskRow[left - 1] != 0x00 &&
+		   SWPixelMatches(seedBmpRow + (size_t)(left - 1) * 4, picked, tol)) {
+		left--;
 	}
-	
-	return maxDifference;
-}
-
-//- (void) processSegment:(NSDictionary*)segment
-- (void) processSegment:(SWSegment *)segment
-{
-	// Figure out where this segment actually lies, by pulling the line segment
-	//	information out of the dictionary
-//	NSNumber* leftNumber = [segment objectForKey:kSegment_Left];
-//	NSNumber* rightNumber = [segment objectForKey:kSegment_Right];
-//	NSNumber* yNumber = [segment objectForKey:kSegment_Y];
-//	CGFloat left = [leftNumber floatValue];
-//	CGFloat right = [rightNumber floatValue];
-//	CGFloat y = [yNumber floatValue];
-	
-	// We're going to walk this segment, and test each integral point both
-	//	above and below it. Note that we're doing a four point connect.
-	CGFloat x = 0.0;
-	for ( x = segment->left; x <= segment->right; x = x + 1.0 ) {
-		[self searchLineAtPoint: NSMakePoint(x, segment->y - 1.0)]; // check above
-		[self searchLineAtPoint: NSMakePoint(x, segment->y + 1.0)]; // check below
+	int32_t right = sx;
+	while (right + 1 < w && seedMaskRow[right + 1] != 0x00 &&
+		   SWPixelMatches(seedBmpRow + (size_t)(right + 1) * 4, picked, tol)) {
+		right++;
 	}
+	memset(seedMaskRow + left, 0x00, (size_t)(right - left + 1));
+	if (left == 0 || right == w - 1 || sy == 0 || sy == h - 1) {
+		mTouchedBorder = YES;
+	}
+
+	if (!SWPushSpan(&stack, &stackCount, &stackCap, left, right, sy)) {
+		free(stack);
+		return NO;
+	}
+
+	while (stackCount > 0) {
+		SWSpan span = stack[--stackCount];
+		const int32_t neighbors[2] = { span.y - 1, span.y + 1 };
+
+		for (int n = 0; n < 2; n++) {
+			int32_t ny = neighbors[n];
+			if (ny < 0 || ny >= h) {
+				continue;
+			}
+			const uint8_t *bmpRow = bmp + (size_t)ny * bpr;
+			uint8_t *maskRow = mask + (size_t)ny * maskBpr;
+
+			int32_t x = span.left;
+			while (x <= span.right) {
+				if (maskRow[x] == 0x00 || !SWPixelMatches(bmpRow + (size_t)x * 4, picked, tol)) {
+					x++;
+					continue;
+				}
+				int32_t l = x;
+				while (l > 0 && maskRow[l - 1] != 0x00 &&
+					   SWPixelMatches(bmpRow + (size_t)(l - 1) * 4, picked, tol)) {
+					l--;
+				}
+				int32_t r = x;
+				while (r + 1 < w && maskRow[r + 1] != 0x00 &&
+					   SWPixelMatches(bmpRow + (size_t)(r + 1) * 4, picked, tol)) {
+					r++;
+				}
+				memset(maskRow + l, 0x00, (size_t)(r - l + 1));
+				if (l == 0 || r == w - 1 || ny == 0 || ny == h - 1) {
+					mTouchedBorder = YES;
+				}
+				if (!SWPushSpan(&stack, &stackCount, &stackCap, l, r, ny)) {
+					free(stack);
+					return NO;
+				}
+				x = r + 1;
+			}
+		}
+	}
+
+	free(stack);
+	return YES;
 }
 
-- (CGImageRef) createMask
+- (CGImageRef)createMask
 {
-	// This function takes the raw mask bitmap that we filled in, and creates
-	//	a CoreGraphics mask from it.
-	
-	// Gotta have a data provider to wrap our raw pixels. Provide a callback
-	//	for the mask data to be freed. Note that we don't free mMaskData in our
-	//	dealloc on purpose.
-	CGDataProviderRef provider = CGDataProviderCreateWithData(nil, mMaskData, mMaskRowBytes * mHeight, &MaskDataProviderReleaseDataCallback);
-	
-	CGImageRef mask = CGImageMaskCreate(mWidth, mHeight, 8, 8, mMaskRowBytes, provider, nil, false);
-	
+	if (!mMaskData) {
+		return NULL;
+	}
+	if (![self runScanlineFill]) {
+		return NULL;
+	}
+
+	CGDataProviderRef provider = CGDataProviderCreateWithData(NULL,
+															  mMaskData,
+															  mMaskRowBytes * mHeight,
+															  &MaskDataProviderReleaseDataCallback);
+	if (!provider) {
+		return NULL;
+	}
+	// Ownership of mMaskData is now transferred to provider's release callback.
+	mMaskData = NULL;
+
+	CGImageRef mask = CGImageMaskCreate(mWidth, mHeight, 8, 8, mMaskRowBytes, provider, NULL, false);
 	CGDataProviderRelease(provider);
-	
 	return mask;
 }
 
 @end
-

@@ -41,8 +41,6 @@ typedef enum
 	CGFloat lineWidth;
 	BOOL shouldFill;
 	BOOL shouldStroke;
-	BOOL shouldShowFillOptions;
-	BOOL shouldShowTransparencyOptions;
 	NSUInteger flags;
 	NSPoint savedPoint;
 	NSRect redrawRect, savedRect;
@@ -55,7 +53,6 @@ typedef enum
 }
 
 - (id)initWithController:(SWToolboxController *)controller;
-//- (id)copyWithZone:(NSZone *)zone;
 
 // Some setters
 - (void)setFrontColor:(NSColor *)front;
@@ -70,7 +67,6 @@ typedef enum
 - (void)tieUpLooseEnds;
 - (void)abandonStroke;	// forget a stroke that was started but won't be finished
 - (void)mouseHasMoved:(NSPoint)aPoint;
-- (BOOL)isEqualToTool:(SWTool *)aTool;
 - (void)deleteKey;
 
 // Used for faster drawing: don't redraw the entire screen, just this portion
@@ -78,15 +74,11 @@ typedef enum
 - (NSRect)addRectToRedrawRect:(NSRect)newRect;
 - (NSRect)invalidRect;
 - (void)resetRedrawRect;
-- (BOOL)shouldShowContextualMenu;
-//- (BOOL)shouldShowFillOptions;
-//- (BOOL)shouldShowTransparencyOptions;
-- (NSBezierPath *)path;
 
 @property (readonly) BOOL shouldShowFillOptions;
 @property (readonly) BOOL shouldShowTransparencyOptions;
 @property (assign) NSUInteger flags;
-@property (retain, readwrite) SWDocument * document;
+@property (assign, readwrite) SWDocument *document;
 
 @end
 
