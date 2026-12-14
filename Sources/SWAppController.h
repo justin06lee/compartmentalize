@@ -20,26 +20,17 @@
 #import <Cocoa/Cocoa.h>
 
 @class SWPreferenceController;
-@class SWToolboxController;
 
 extern NSString * const kSWUndoKey;
 
-@interface SWAppController : NSObject
+@interface SWAppController : NSObject <NSApplicationDelegate>
 {
 	SWPreferenceController *preferenceController;
+	BOOL observingAppearance;
+	BOOL updatingAppearance;
+	BOOL lastEffectiveDark;
 }
 - (IBAction)showPreferencePanel:(id)sender;
-- (IBAction)showToolboxPanel:(id)sender;
-//- (IBAction)showGridPanel:(id)sender;
-
-// A few methods to open a web page in the user's browser of choice
-- (IBAction)donate:(id)sender;
-- (IBAction)forums:(id)sender;
-- (IBAction)contact:(id)sender;
-
-// Overrides "Quit" to remove a sheet, if present
-- (IBAction)quit:(id)sender;
 - (IBAction)newFromClipboard:(id)sender;
-
 
 @end

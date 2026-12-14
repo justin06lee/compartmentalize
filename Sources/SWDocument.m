@@ -41,8 +41,8 @@ static const NSInteger kSWFileFormatVersion = 1;
 @interface SWDocument (Private)
 - (void)showLayer:(SWLayer *)layer state:(SWViewState)state;
 - (SWViewState)initialViewStateForLayer:(SWLayer *)layer;
-- (void)addPortal:(SWPortal *)p toLayer:(SWLayer *)l;
-- (void)removePortal:(SWPortal *)p fromLayer:(SWLayer *)l;
+- (void)addPortalToCurrentLayer:(SWPortal *)p;
+- (void)removePortalFromCurrentLayer:(SWPortal *)p;
 - (void)forEachLayer:(void (^)(SWLayer *))block;
 @end
 
@@ -60,14 +60,14 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (id)init
 {
-    if (self = [super init])
+    if ((self = [super init]))
 	{
 		// Observers for the toolbox
 		nc = [NSNotificationCenter defaultCenter];
 		[nc addObserver:self
 			   selector:@selector(showTextSheet:)
 				   name:@"SWText"
-				 object:nil];
+				 object:self];
 		[nc addObserver:self
 			   selector:@selector(undoLevelChanged:)
 				   name:kSWUndoKey
@@ -98,8 +98,10 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // Undo invocations retain the document; let them go so it can be freed
 - (void)close
 {
+	[toolbox tieUpLooseEndsForCurrentTool];
 	[chrome teardown];
 	[self forEachLayer:^(SWLayer *l) { [[l undoManager] removeAllActions]; }];
+	[toolbox detachFromDocument];
 	[super close];
 }
 
@@ -255,38 +257,47 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // Keep every canvas's undo manager up to date
 - (void)undoLevelChanged:(NSNotification *)n
 {
-	NSInteger levels = [[n object] integerValue];
-	[self forEachLayer:^(SWLayer *l) { [[l undoManager] setLevelsOfUndo:levels]; }];
+	NSInteger levels = MAX(0, [[n object] integerValue]);
+	[self forEachLayer:^(SWLayer *l) { [[l undoManager] setLevelsOfUndo:(NSUInteger)levels]; }];
 }
 
 
 - (void)showTextSheet:(NSNotification *)n
 {
-	if ([[super windowForSheet] isKeyWindow]) {
-		if (!textController)
-			textController = [[SWTextToolWindowController alloc] initWithDocument:self];
-
-		// Orders the font manager to the front
-		[NSApp beginSheet:[textController window]
-		   modalForWindow:[super windowForSheet]
-			modalDelegate:self
-		   didEndSelector:@selector(textSheetDidEnd:string:)
-			  contextInfo:NULL];
-
-		[[NSFontManager sharedFontManager] orderFrontFontPanel:self];
-
-		// Assigns the current front color (according to the sharedColorPanel)
-		// to the frontColor reference
-		[[NSColorPanel sharedColorPanel] setColor:[n object]];
+	NSWindow *hostWindow = [self windowForSheet];
+	if (!hostWindow || ![hostWindow isKeyWindow])
+	{
+		[toolbox tieUpLooseEndsForCurrentTool];
+		return;
 	}
-}
 
+	if (!textController)
+		textController = [[SWTextToolWindowController alloc] initWithDocument:self];
 
-- (void)textSheetDidEnd:(NSWindow *)sheet
-				 string:(NSString *)string
-{
-	// Orders the font manager to exit
-	[[[NSFontManager sharedFontManager] fontPanel:NO] orderOut:self];
+	NSColor *color = [[n userInfo] objectForKey:@"color"];
+	if (![color isKindOfClass:[NSColor class]])
+		color = [[n object] isKindOfClass:[NSColor class]] ? [n object] : [toolboxController foregroundColor];
+
+	[hostWindow beginSheet:[textController window] completionHandler:^(NSModalResponse response) {
+		[[[NSFontManager sharedFontManager] fontPanel:NO] orderOut:self];
+		if (response == NSModalResponseOK)
+		{
+			NSAttributedString *str = [textController enteredString];
+			if ([str length] > 0)
+			{
+				[[NSNotificationCenter defaultCenter] postNotificationName:@"SWTextEntered"
+																	object:self
+																  userInfo:@{@"newText": str}];
+				return;
+			}
+		}
+		[toolbox tieUpLooseEndsForCurrentTool];
+	}];
+
+	[[NSFontManager sharedFontManager] orderFrontFontPanel:self];
+
+	if (color)
+		[[NSColorPanel sharedColorPanel] setColor:color];
 }
 
 
@@ -301,9 +312,10 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	{
 		if (removing)
 		{
-			[self removePortal:portal fromLayer:currentLayer];
+			NSString *name = [[[portal name] copy] autorelease];
+			[self removePortalFromCurrentLayer:portal];
 			[paintView showToast:[NSString stringWithFormat:
-								  NSLocalizedString(@"%@ is a plain shape again (⌘Z to undo)", nil), [portal name]]];
+								  NSLocalizedString(@"%@ is a plain shape again (⌘Z to undo)", nil), name]];
 		}
 		else
 			[self enterPortal:portal];
@@ -326,28 +338,32 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	}
 
 	[p setName:[currentLayer nextPortalName]];
-	[self addPortal:p toLayer:currentLayer];
+	[self addPortalToCurrentLayer:p];
 	[paintView showToast:[NSString stringWithFormat:
 						  NSLocalizedString(@"%@ is dreaming. Click it again to dive in.", nil), [p name]]];
 }
 
 
-- (void)addPortal:(SWPortal *)p toLayer:(SWLayer *)l
+- (void)addPortalToCurrentLayer:(SWPortal *)p
 {
-	NSUndoManager *undo = [l undoManager];
-	[[undo prepareWithInvocationTarget:self] removePortal:p fromLayer:l];
+	if (!p || !currentLayer)
+		return;
+	NSUndoManager *undo = [self undoManager];
+	[[undo prepareWithInvocationTarget:self] removePortalFromCurrentLayer:p];
 	[undo setActionName:NSLocalizedString(@"Dream Box", @"Undo name for making a dream box")];
-	[l addPortal:p];
+	[currentLayer addPortal:p];
 	[paintView setNeedsDisplay:YES];
 }
 
 
-- (void)removePortal:(SWPortal *)p fromLayer:(SWLayer *)l
+- (void)removePortalFromCurrentLayer:(SWPortal *)p
 {
-	NSUndoManager *undo = [l undoManager];
-	[[undo prepareWithInvocationTarget:self] addPortal:p toLayer:l];
+	if (!p || !currentLayer)
+		return;
+	NSUndoManager *undo = [self undoManager];
+	[[undo prepareWithInvocationTarget:self] addPortalToCurrentLayer:p];
 	[undo setActionName:NSLocalizedString(@"Dream Box", @"Undo name for making a dream box")];
-	[l removePortal:p];
+	[currentLayer removePortal:p];
 	[paintView setNeedsDisplay:YES];
 	[paintView cursorUpdate:nil];
 }
@@ -357,9 +373,10 @@ static BOOL kSWDocumentWillShowSheet = YES;
 {
 	if (!portal)
 		return;
-	[self removePortal:portal fromLayer:currentLayer];
+	NSString *name = [[[portal name] copy] autorelease];
+	[self removePortalFromCurrentLayer:portal];
 	[[self undoManager] setActionName:NSLocalizedString(@"Delete Box", nil)];
-	[paintView showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ deleted (⌘Z to undo)", nil), [portal name]]];
+	[paintView showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ deleted (⌘Z to undo)", nil), name]];
 }
 
 
@@ -371,7 +388,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	NSRect world = NSOffsetRect(rect, o.x, o.y);
 	for (SWPortal *p in [[[currentLayer portals] copy] autorelease])
 		if (NSContainsRect(world, [p bounds]))
-			[self removePortal:p fromLayer:currentLayer];
+			[self removePortalFromCurrentLayer:p];
 }
 
 
@@ -463,11 +480,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		return;
 	}
 
-	// Several levels at once: everything we pass through may look different now
 	[currentLayer setViewState:[paintView viewState]];
 	[currentLayer setHasViewState:YES];
-	for (SWLayer *l = currentLayer; l && l != target; l = [l parent])
-
 	[self showLayer:target state:[self initialViewStateForLayer:target]];
 }
 
@@ -497,13 +511,24 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (NSData *)dataOfType:(NSString *)typeName error:(NSError **)outError
 {
 	[toolbox tieUpLooseEndsForCurrentTool];
-	[currentLayer setViewState:[paintView viewState]];
-	[currentLayer setHasViewState:YES];
+	if (paintView)
+	{
+		[currentLayer setViewState:[paintView viewState]];
+		[currentLayer setHasViewState:YES];
+	}
+
+	NSDictionary *rootArchive = [rootLayer archive];
+	if (!rootArchive)
+	{
+		if (outError)
+			*outError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
+		return nil;
+	}
 
 	NSDictionary *file = [NSDictionary dictionaryWithObjectsAndKeys:
 						  kSWFileFormatName, @"format",
 						  [NSNumber numberWithInteger:kSWFileFormatVersion], @"version",
-						  [rootLayer archive], @"root", nil];
+						  rootArchive, @"root", nil];
 	return [NSPropertyListSerialization dataWithPropertyList:file
 													  format:NSPropertyListBinaryFormat_v1_0
 													 options:0
@@ -514,18 +539,26 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (BOOL)readFromData:(NSData *)data ofType:(NSString *)typeName error:(NSError **)outError
 {
 	SWLayer *layer = nil;
+	NSError *readError = nil;
 
 	if ([typeName isEqualToString:kSWCanvasDocumentType])
 	{
 		NSDictionary *file = [NSPropertyListSerialization propertyListWithData:data
 																	   options:NSPropertyListImmutable
 																		format:NULL
-																		 error:outError];
-		if ([file isKindOfClass:[NSDictionary class]] &&
-			[[file objectForKey:@"format"] isEqual:kSWFileFormatName] &&
-			[[file objectForKey:@"version"] integerValue] <= kSWFileFormatVersion)
+																		 error:&readError];
+		if ([file isKindOfClass:[NSDictionary class]])
 		{
-			layer = [SWLayer layerWithArchive:[file objectForKey:@"root"]];
+			id format = [file objectForKey:@"format"];
+			id versionObj = [file objectForKey:@"version"];
+			if ([format isKindOfClass:[NSString class]] &&
+				[format isEqualToString:kSWFileFormatName] &&
+				[versionObj isKindOfClass:[NSNumber class]])
+			{
+				NSInteger version = [versionObj integerValue];
+				if (version >= 1 && version <= kSWFileFormatVersion)
+					layer = [SWLayer layerWithArchive:[file objectForKey:@"root"]];
+			}
 		}
 	}
 	else
@@ -540,10 +573,11 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	if (!layer)
 	{
 		if (outError)
-			*outError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadCorruptFileError userInfo:nil];
+			*outError = readError ? readError : [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadCorruptFileError userInfo:nil];
 		return NO;
 	}
 
+	[self forEachLayer:^(SWLayer *l) { [[l undoManager] removeAllActions]; }];
 	[rootLayer release];
 	rootLayer = [layer retain];
 
@@ -584,17 +618,25 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 		NSBitmapImageRep *out = nil;
 		[SWImageTools initImageRep:&out withSize:content.size];
-		[SWImageTools drawToImage:out
-						fromImage:[dataSource visibleImage]
-						  atPoint:NSMakePoint(-NSMinX(content), -NSMinY(content))
-				  withComposition:NO];
-		[SWImageTools flipImageVertical:out];
-		NSData *png = [out representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
-		[out release];
+		NSData *png = nil;
+		if (out)
+		{
+			[SWImageTools drawToImage:out
+							fromImage:[dataSource visibleImage]
+							  atPoint:NSMakePoint(-NSMinX(content), -NSMinY(content))
+					  withComposition:NO];
+			[SWImageTools flipImageVertical:out];
+			png = [out representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+			[out release];
+		}
 
 		NSError *error = nil;
-		if (![png writeToURL:[panel URL] options:NSDataWritingAtomic error:&error])
+		if (!png || ![png writeToURL:[panel URL] options:NSDataWritingAtomic error:&error])
+		{
+			if (!error)
+				error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
 			[self presentError:error];
+		}
 	}];
 }
 
@@ -612,6 +654,11 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (void)restoreLayer:(SWPaintLayer *)sheet data:(NSData *)data frame:(NSRect)frame
 {
+	NSUndoManager *undo = [self undoManager];
+	[undo disableUndoRegistration];
+	[toolbox tieUpLooseEndsForCurrentTool];
+	[undo enableUndoRegistration];
+
 	[self registerUndoForLayer:sheet];
 	[dataSource restoreLayer:sheet fromData:data worldFrame:frame];
 	[SWImageTools clearImage:[dataSource bufferImage]];
@@ -622,13 +669,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // Tools call this with nil right before they change the active layer's pixels
 - (void)handleUndoWithImageData:(NSData *)mainImageData frame:(NSRect)frame
 {
-	if (mainImageData == nil)
-	{
-		[self registerUndoForLayer:[dataSource activeLayer]];
-		[[self undoManager] setActionName:NSLocalizedString(@"Drawing", @"The standard undo command string for drawings")];
-		return;
-	}
-	[self restoreLayer:[dataSource activeLayer] data:mainImageData frame:frame];
+	[self registerUndoForLayer:[dataSource activeLayer]];
+	[[self undoManager] setActionName:NSLocalizedString(@"Drawing", @"The standard undo command string for drawings")];
 }
 
 
@@ -650,9 +692,13 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (void)insertLayer:(SWPaintLayer *)sheet atIndex:(NSUInteger)index
 {
-	[[[self undoManager] prepareWithInvocationTarget:self] removeLayerAtIndex:index];
 	[dataSource insertLayer:sheet atIndex:index];
-	[dataSource setActiveLayerIndex:[[dataSource paintLayers] indexOfObjectIdenticalTo:sheet]];
+	NSUInteger inserted = [[dataSource paintLayers] indexOfObjectIdenticalTo:sheet];
+	if (inserted != NSNotFound)
+	{
+		[[[self undoManager] prepareWithInvocationTarget:self] removeLayerAtIndex:inserted];
+		[dataSource setActiveLayerIndex:inserted];
+	}
 	[self layersDidChange];
 }
 
@@ -670,6 +716,9 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (void)moveLayerFrom:(NSUInteger)from to:(NSUInteger)to
 {
+	NSUInteger count = [dataSource layerCount];
+	if (from < 1 || to < 1 || from >= count || to >= count || from == to)
+		return;
 	[[[self undoManager] prepareWithInvocationTarget:self] moveLayerFrom:to to:from];
 	[dataSource moveLayerAtIndex:from toIndex:to];
 	[self layersDidChange];
@@ -835,6 +884,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		SWSelectionTool *currentTool = (SWSelectionTool *)[toolbox currentTool];
 
 		NSBitmapImageRep *selectedImage = [currentTool selectedImage];
+		if (!selectedImage)
+			return;
 
 		// Make sure we flip the image before we put it in the pasteboard
 		[SWImageTools flipImageVertical:selectedImage];
@@ -873,6 +924,17 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // selection, ready to be moved or resized; pasted ones go near the top left
 - (BOOL)placeImageData:(NSData *)data centeredAt:(const NSPoint *)worldCenter
 {
+	SWPaintLayer *activeLayer = [[currentLayer dataSource] activeLayer];
+	if (!activeLayer)
+		return NO;
+	if (![activeLayer visible])
+	{
+		NSBeep();
+		[paintView showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ is hidden. Show it to draw on it.", nil),
+							  [activeLayer name]]];
+		return NO;
+	}
+
 	NSBitmapImageRep *temp = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
 	NSInteger w = [temp pixelsWide], h = [temp pixelsHigh];
 	if (!temp || w <= 0 || h <= 0)
@@ -880,6 +942,24 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		NSBeep();
 		return NO;
 	}
+	if (w > 16384 || h > 16384 || (uint64_t)w * (uint64_t)h > 64ULL * 1024 * 1024)
+	{
+		NSBeep();
+		[paintView showToast:NSLocalizedString(@"Image is too large", nil)];
+		return NO;
+	}
+
+	// The image in the canvas's own pixel format and (flipped) layout
+	NSBitmapImageRep *image = nil;
+	[SWImageTools initImageRep:&image withSize:NSMakeSize(w, h)];
+	if (!image)
+	{
+		NSBeep();
+		return NO;
+	}
+	[temp setSize:NSMakeSize(w, h)];	// pixels, whatever its resolution
+	[SWImageTools drawToImage:image fromImage:temp withComposition:NO];
+	[SWImageTools flipImageVertical:image];
 
 	NSRect visible = [paintView visibleWorldRect];
 	NSRect world = worldCenter
@@ -890,17 +970,16 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[SWImageTools clearImage:[dataSource bufferImage]];
 	[dataSource ensureCoversWorldRect:world];
 
+	[toolboxController switchToScissors:nil];
+	if (![[toolbox currentTool] isKindOfClass:[SWSelectionTool class]])
+	{
+		[image release];
+		return NO;
+	}
+
 	// Prepare for a paste by allowing an undo
 	[self handleUndoWithImageData:nil frame:NSZeroRect];
-	[toolboxController switchToScissors:nil];
 	[paintView cursorUpdate:nil];
-
-	// The image in the canvas's own pixel format and (flipped) layout
-	NSBitmapImageRep *image = nil;
-	[SWImageTools initImageRep:&image withSize:NSMakeSize(w, h)];
-	[temp setSize:NSMakeSize(w, h)];	// pixels, whatever its resolution
-	[SWImageTools drawToImage:image fromImage:temp withComposition:NO];
-	[SWImageTools flipImageVertical:image];
 
 	NSPoint o = [dataSource origin];
 	NSRect rect = NSMakeRect(NSMinX(world) - o.x, NSMinY(world) - o.y, w, h);
@@ -916,12 +995,17 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // Select all: everything on screen
 - (IBAction)selectAll:(id)sender
 {
+	[toolbox tieUpLooseEndsForCurrentTool];
 	NSRect visible = [paintView visibleWorldRect];
 	[paintView prepareCanvasAroundWorldPoint:NSMakePoint(NSMidX(visible), NSMidY(visible))];
 	[toolboxController switchToScissors:nil];
+	if (![[toolbox currentTool] isKindOfClass:[SWSelectionTool class]])
+		return;
 
 	NSRect r = NSIntersectionRect(NSIntegralRect([paintView visibleImageRect]),
 								  NSMakeRect(0, 0, [dataSource size].width, [dataSource size].height));
+	if (NSIsEmptyRect(r))
+		return;
 	[[toolbox currentTool] setSavedPoint:r.origin];
 	[[toolbox currentTool] performDrawAtPoint:NSMakePoint(NSMaxX(r) - 1, NSMaxY(r) - 1)
 								withMainImage:[dataSource mainImage]
@@ -965,7 +1049,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (IBAction)showGrid:(id)sender
 {
 	[paintView setShowsGrid:![paintView showsGrid]];
-	[sender setState:[paintView showsGrid]];
+	if ([sender isKindOfClass:[NSMenuItem class]])
+		[(NSMenuItem *)sender setState:[paintView showsGrid] ? NSControlStateValueOn : NSControlStateValueOff];
 }
 
 
@@ -979,13 +1064,17 @@ static BOOL kSWDocumentWillShowSheet = YES;
 				[(SWSelectionTool *)[toolbox currentTool] isSelected]);
 	}
 	else if (action == @selector(paste:))
-		return [SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]] != nil;
+		return [SWImageTools pasteboardHasImage:[NSPasteboard generalPasteboard]];
 	else if (action == @selector(zoomIn:))
 		return [paintView scaleFactor] < kSWMaxScale;
 	else if (action == @selector(zoomOut:))
 		return [paintView scaleFactor] > kSWMinScale;
 	else if (action == @selector(showGrid:))
+	{
+		if ([(id)anItem isKindOfClass:[NSMenuItem class]])
+			[(NSMenuItem *)anItem setState:[paintView showsGrid] ? NSControlStateValueOn : NSControlStateValueOff];
 		return [paintView scaleFactor] > 2.0;
+	}
 	else if (action == @selector(goUpOneLevel:) || action == @selector(goToTopLevel:))
 		return [currentLayer parent] != nil && ![paintView isTransitioning];
 	else if (action == @selector(printDocument:) || action == @selector(runPageLayout:))
@@ -1017,6 +1106,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (BOOL)isBlank
 {
 	if ([self fileURL] || !rootLayer || [[rootLayer portals] count] > 0)
+		return NO;
+	if ([[rootLayer dataSource] layerCount] > 1)
 		return NO;
 	return [[rootLayer dataSource] isEmpty];
 }
@@ -1076,12 +1167,16 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // becomes that colour, everywhere it reaches
 - (void)setCanvasColor:(NSColor *)color
 {
+	NSColor *rgb = [color colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	if (!rgb)
+		return;
+
 	NSColor *old = [dataSource canvasColor];
 	NSUndoManager *undo = [self undoManager];
 	[[undo prepareWithInvocationTarget:self] setCanvasColor:old];
 	[undo setActionName:NSLocalizedString(@"Fill", @"Undo name for filling the whole canvas")];
-	
-	[dataSource setCanvasColor:[[color colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]] colorWithAlphaComponent:1.0]];
+
+	[dataSource setCanvasColor:[rgb colorWithAlphaComponent:1.0]];
 	[paintView setNeedsDisplay:YES];
 }
 
@@ -1089,12 +1184,15 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (NSBitmapImageRep *)bitmapToFillAtImagePoint:(NSPoint)point color:(NSColor *)color seen:(NSBitmapImageRep *)seen
 {
 	if (SWImageRegionIsEnclosed(seen, point) || ![dataSource isCanvasColorAtImagePoint:point inImage:seen])
+	{
+		[self registerUndoForLayer:[dataSource activeLayer]];
+		[[self undoManager] setActionName:NSLocalizedString(@"Fill", @"Undo name for filling a region")];
 		return [dataSource mainImage];
+	}
 
 	// Open canvas: the paper changes colour, which is the Background's job
 	[self setCanvasColor:color];
-	if (![dataSource isBackgroundActive])
-		[self registerUndoForLayer:[[dataSource paintLayers] objectAtIndex:0]];
+	[self registerUndoForLayer:[[dataSource paintLayers] objectAtIndex:0]];
 	return [dataSource baseImage];
 }
 
