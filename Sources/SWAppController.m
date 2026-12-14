@@ -18,78 +18,60 @@
 
 
 #import "SWAppController.h"
-#import "SWSizeWindowController.h"
 #import "SWPreferenceController.h"
 #import "SWToolboxController.h"
 #import "SWDocument.h"
 #import "SWAppearance.h"
-#ifndef APPSTORE
-#import "PFMoveApplication.h"
-#import <Sparkle/Sparkle.h>
-#endif // APPSTORE
 
 NSString * const kSWUndoKey = @"UndoLevels";
+
+static void * const kSWEffectiveAppearanceContext = (void *)&kSWEffectiveAppearanceContext;
+
+static BOOL SWColorsMatch(NSColor *a, NSColor *b)
+{
+	NSColor *ra = [a colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	NSColor *rb = [b colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	if (!ra || !rb)
+		return NO;
+	return fabs([ra redComponent] - [rb redComponent]) < 0.005 &&
+		   fabs([ra greenComponent] - [rb greenComponent]) < 0.005 &&
+		   fabs([ra blueComponent] - [rb blueComponent]) < 0.005 &&
+		   fabs([ra alphaComponent] - [rb alphaComponent]) < 0.005;
+}
+
+@interface SWAppController (Private)
+- (void)renameAppInMenu:(NSMenu *)menu;
+- (void)removeItemsTitled:(NSArray *)titles fromMenu:(NSMenu *)menu;
+- (void)stopObservingAppearance;
+@end
 
 @implementation SWAppController
 
 
 - (id)init
 {
-	// Leopard's AppKit version is ≥ 949, while older versions of the OS hae a lower number. This 
-	// program requires 10.5 or higher, so this checks to make sure. I'm sure there's an easier
-	// way to do this, but whatever - this works fine
-
-	// NOTE: 10.5.3 is version 949.33
-	if (floor(NSAppKitVersionNumber) <= NSAppKitVersionNumber10_4) {
-		// Pop up a warning dialog... 
-		NSRunAlertPanel(@"Sorry, this program requires Mac OS X 10.5.3 or later", @"You are running %@", 
-						@"OK", nil, nil, [[[NSProcessInfo alloc] operatingSystemVersionString] autorelease]);
-		DebugLog(@"Failed to run: running version %lf", NSAppKitVersionNumber);
-		// then quit the program
-		[NSApp terminate:self]; 
-		
-	} else if (self = [super init]) {
-		
-		// Create a dictionary
-		NSMutableDictionary *defaultValues = [NSMutableDictionary dictionary];
-		
-		// Put initial defaults in the dictionary
-		[defaultValues setObject:[NSNumber numberWithInt:640] forKey:@"HorizontalSize"];
-		[defaultValues setObject:[NSNumber numberWithInt:480] forKey:@"VerticalSize"];
-		[defaultValues setObject:[NSNumber numberWithInt:10] forKey:kSWUndoKey];
-		[defaultValues setObject:@"PNG" forKey:@"FileType"];
-		
-		// Register the dictionary of defaults
-		[[NSUserDefaults standardUserDefaults] registerDefaults:defaultValues];		
+	if ((self = [super init])) {
+		// Register default user preferences
+		NSDictionary *defaultValues = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:10]
+																  forKey:kSWUndoKey];
+		[[NSUserDefaults standardUserDefaults] registerDefaults:defaultValues];
 
 		[[NSColorPanel sharedColorPanel] setShowsAlpha:YES];
 		[NSColorPanel setPickerMode:NSCrayonModeColorPanel];
 		// Dark unless the user picked otherwise; set before any window exists
 		SWApplyAppearance();
-		
-		// Paintbrush's floating palette still holds the tool state, but the
-		// tools themselves now live in each window's glass toolbox
-		[[SWToolboxController sharedToolboxPanelController] window];
+
+		// Initialize the shared tool-state singleton
+		[SWToolboxController sharedToolboxPanelController];
 	}
-	
+
 	return self;
 }
 
 
-// Override to ensure that the app is in the /Applications/ directory
-- (void)applicationWillFinishLaunching:(NSNotification *)aNotification
+- (BOOL)applicationShouldOpenUntitledFile:(NSApplication *)sender
 {
-	// Offer to the move the Application if necessary.
-	// Note that if the user chooses to move the application,
-	// this call will never return. Therefore you can suppress
-	// any first run UI by putting it after this call.
-	
-	// Oh, and don't do it for debug or app store builds
-#ifndef APPSTORE
-#ifndef DEBUG
-	PFMoveToApplicationsFolderIfNecessary();
-#endif // !DEBUG
-#endif // APPSTORE
+	return YES;
 }
 
 
@@ -97,7 +79,7 @@ NSString * const kSWUndoKey = @"UndoLevels";
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification
 {
 	NSMenu *mainMenu = [NSApp mainMenu];
-	
+
 	// Things that don't apply any more: fixed-size image operations, printing,
 	// Paintbrush's update/donation/forum links, text-editing leftovers
 	NSArray *unwanted = [NSArray arrayWithObjects:@"Check for Updates...", @"Donate!", @"Page Setup…", @"Print…",
@@ -105,12 +87,37 @@ NSString * const kSWUndoKey = @"UndoLevels";
 						 @"Contact Us", @"Image", @"Toolbox", nil];
 	[self removeItemsTitled:unwanted fromMenu:mainMenu];
 	[self renameAppInMenu:mainMenu];
-	
+
+	// Strip the Help menu if all of its legacy items were removed
+	NSMenuItem *helpItem = [mainMenu itemWithTitle:@"Help"];
+	if (helpItem && [[helpItem submenu] numberOfItems] == 0)
+		[mainMenu removeItem:helpItem];
+
+	// Ensure Quit invokes standard -[NSApplication terminate:] even if the nib still wired legacy quit:
+	if ([mainMenu numberOfItems] > 0)
+	{
+		NSMenu *appMenu = [[mainMenu itemAtIndex:0] submenu];
+		SEL legacyQuit = NSSelectorFromString(@"quit:");
+		for (NSMenuItem *appItem in [appMenu itemArray])
+		{
+			if ([appItem action] == legacyQuit)
+			{
+				[appItem setTarget:NSApp];
+				[appItem setAction:@selector(terminate:)];
+			}
+		}
+	}
+
+	// Strip Font ▸ Bigger / Smaller key equivalents so ⌘+ and ⌘- belong to Zoom
+	NSMenu *fontMenu = [[mainMenu itemWithTitle:@"Font"] submenu];
+	[[fontMenu itemWithTitle:@"Bigger"] setKeyEquivalent:@""];
+	[[fontMenu itemWithTitle:@"Smaller"] setKeyEquivalent:@""];
+
 	// Today's zoom shortcuts rather than Paintbrush's ⌘> and ⌘<
 	NSMenu *viewMenu = [[mainMenu itemWithTitle:@"View"] submenu];
 	[[viewMenu itemWithTitle:@"Zoom In"] setKeyEquivalent:@"="];
 	[[viewMenu itemWithTitle:@"Zoom Out"] setKeyEquivalent:@"-"];
-	
+
 	// File ▸ Export
 	NSMenu *fileMenu = [[mainMenu itemWithTitle:@"File"] submenu];
 	NSInteger revertIndex = [fileMenu indexOfItemWithTitle:@"Revert"];
@@ -119,7 +126,7 @@ NSString * const kSWUndoKey = @"UndoLevels";
 											  keyEquivalent:@"e"] autorelease];
 	[export setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
 	[fileMenu insertItem:export atIndex:(revertIndex >= 0 ? revertIndex + 1 : [fileMenu numberOfItems])];
-	
+
 	// Canvas: getting around the tree of dream boxes
 	NSMenu *canvasMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Canvas", nil)] autorelease];
 	NSString *up = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
@@ -136,7 +143,7 @@ NSString * const kSWUndoKey = @"UndoLevels";
 								 action:@selector(selectDreamTool:)
 						  keyEquivalent:@""];
 	[item setTarget:self];
-	
+
 	// View ▸ Keep Tools Visible, View ▸ Appearance
 	[viewMenu addItem:[NSMenuItem separatorItem]];
 	NSMenuItem *pin = [viewMenu addItemWithTitle:NSLocalizedString(@"Keep Tools Visible", nil)
@@ -153,12 +160,12 @@ NSString * const kSWUndoKey = @"UndoLevels";
 	}
 	NSMenuItem *appearanceItem = [viewMenu addItemWithTitle:NSLocalizedString(@"Appearance", nil) action:NULL keyEquivalent:@""];
 	[appearanceItem setSubmenu:appearanceMenu];
-	
+
 	NSMenuItem *canvasItem = [[[NSMenuItem alloc] initWithTitle:[canvasMenu title] action:NULL keyEquivalent:@""] autorelease];
 	[canvasItem setSubmenu:canvasMenu];
 	NSInteger viewIndex = [mainMenu indexOfItemWithTitle:@"View"];
-	[mainMenu insertItem:canvasItem atIndex:(viewIndex >= 0 ? viewIndex + 1 : [mainMenu numberOfItems] - 1)];
-	
+	[mainMenu insertItem:canvasItem atIndex:(viewIndex >= 0 ? viewIndex + 1 : MAX(0, [mainMenu numberOfItems] - 1))];
+
 	// Layer: the layers of the canvas on screen
 	NSMenu *layerMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Layer", nil)] autorelease];
 	NSArray *layerItems = [NSArray arrayWithObjects:
@@ -190,14 +197,72 @@ NSString * const kSWUndoKey = @"UndoLevels";
 	NSMenuItem *layerItem = [[[NSMenuItem alloc] initWithTitle:[layerMenu title] action:NULL keyEquivalent:@""] autorelease];
 	[layerItem setSubmenu:layerMenu];
 	[mainMenu insertItem:layerItem atIndex:[mainMenu indexOfItem:canvasItem] + 1];
-	
-	// Always start with something to draw on, even when window restoration
-	// brought nothing back
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-		NSDocumentController *dc = [NSDocumentController sharedDocumentController];
-		if ([[dc documents] count] == 0)
-			[dc openUntitledDocumentAndDisplay:YES error:NULL];
-	});
+
+	// Track system Light/Dark changes so untouched defaults follow System mode
+	lastEffectiveDark = SWAppearanceIsDark();
+	if (!observingAppearance)
+	{
+		[NSApp addObserver:self
+				forKeyPath:@"effectiveAppearance"
+				   options:0
+				   context:kSWEffectiveAppearanceContext];
+		observingAppearance = YES;
+	}
+}
+
+
+- (void)observeValueForKeyPath:(NSString *)keyPath
+					  ofObject:(id)object
+						change:(NSDictionary *)change
+					   context:(void *)context
+{
+	if (context != kSWEffectiveAppearanceContext)
+	{
+		[super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+		return;
+	}
+
+	BOOL isDark = SWAppearanceIsDark();
+	if (updatingAppearance || isDark == lastEffectiveDark)
+	{
+		lastEffectiveDark = isDark;
+		return;
+	}
+
+	BOOL wasDark = lastEffectiveDark;
+	lastEffectiveDark = isDark;
+
+	if (SWCurrentAppearanceMode() != SWAppearanceSystem)
+		return;
+
+	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
+	NSColor *oldInk = wasDark
+		? [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:1.0]
+		: [NSColor colorWithCalibratedRed:0.0 green:0.0 blue:0.0 alpha:1.0];
+	NSColor *oldCanvas = wasDark
+		? [NSColor colorWithCalibratedRed:0.0 green:0.0 blue:0.0 alpha:1.0]
+		: [NSColor colorWithCalibratedRed:1.0 green:1.0 blue:1.0 alpha:1.0];
+	if (SWColorsMatch([tc foregroundColor], oldInk) && SWColorsMatch([tc backgroundColor], oldCanvas))
+	{
+		[tc setForegroundColor:SWDefaultInkColor()];
+		[tc setBackgroundColor:SWDefaultCanvasColor()];
+	}
+}
+
+
+- (void)stopObservingAppearance
+{
+	if (observingAppearance)
+	{
+		[NSApp removeObserver:self forKeyPath:@"effectiveAppearance" context:kSWEffectiveAppearanceContext];
+		observingAppearance = NO;
+	}
+}
+
+
+- (void)applicationWillTerminate:(NSNotification *)aNotification
+{
+	[self stopObservingAppearance];
 }
 
 
@@ -223,7 +288,7 @@ NSString * const kSWUndoKey = @"UndoLevels";
 		else if ([item submenu])
 			[self removeItemsTitled:titles fromMenu:[item submenu]];
 	}
-	
+
 	// No doubled-up, leading or trailing separators
 	BOOL lastWasSeparator = YES;
 	for (NSMenuItem *item in [[[menu itemArray] copy] autorelease])
@@ -244,10 +309,13 @@ NSString * const kSWUndoKey = @"UndoLevels";
 {
 	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
 	NSColor *oldInk = SWDefaultInkColor(), *oldCanvas = SWDefaultCanvasColor();
-	BOOL untouched = [[tc foregroundColor] isEqual:oldInk] && [[tc backgroundColor] isEqual:oldCanvas];
-	
+	BOOL untouched = SWColorsMatch([tc foregroundColor], oldInk) && SWColorsMatch([tc backgroundColor], oldCanvas);
+
+	updatingAppearance = YES;
 	SWSetAppearanceMode((SWAppearanceMode)[sender tag]);
-	
+	lastEffectiveDark = SWAppearanceIsDark();
+	updatingAppearance = NO;
+
 	if (untouched)
 	{
 		[tc setForegroundColor:SWDefaultInkColor()];
@@ -262,12 +330,6 @@ NSString * const kSWUndoKey = @"UndoLevels";
 }
 
 
-// The old floating palette is gone; its menu item is removed, but a stray
-// key equivalent from the nib still lands here
-- (IBAction)showToolboxPanel:(id)sender
-{
-}
-
 - (IBAction)showPreferencePanel:(id)sender
 {
 	if (!preferenceController) {
@@ -276,43 +338,21 @@ NSString * const kSWUndoKey = @"UndoLevels";
 	[preferenceController showWindow:self];
 }
 
-- (void)killTheSheet:(id)sender
-{
-	for (NSWindow *window in [NSApp windows]) 
-	{
-		if ([window isSheet] && [[[window windowController] class] isEqualTo:[SWSizeWindowController class]]) 
-		{
-			// Close all the size sheets, but no other ones
-			[window close];
-			//[NSApp endSheet:window returnCode:NSCancelButton];
-		}
-	}
-}
-
-#ifndef APPSTORE
-// Called immediately before relaunching by Sparkle
-- (void)updaterWillRelaunchApplication:(SUUpdater *)updater
-{
-	[self killTheSheet:nil];
-}
-#endif // APPSTORE
-
-- (IBAction)quit:(id)sender
-{
-	[self killTheSheet:nil];
-	[NSApp terminate:self];
-}
 
 // Creates a new instance of SWDocument based on the image in the clipboard
 - (IBAction)newFromClipboard:(id)sender
 {
-	NSData *data = [SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]];
-	if (data) 
+	if ([SWImageTools pasteboardHasImage:[NSPasteboard generalPasteboard]])
 	{
 		[SWDocument setWillShowSheet:NO];
-		[[NSDocumentController sharedDocumentController] newDocument:self];
+		@try {
+			[[NSDocumentController sharedDocumentController] newDocument:self];
+		} @finally {
+			[SWDocument setWillShowSheet:YES];
+		}
 	}
 }
+
 
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 {
@@ -323,41 +363,15 @@ NSString * const kSWUndoKey = @"UndoLevels";
 		return YES;
 	}
 	if (action == @selector(newFromClipboard:)) {
-		return ([SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]] != nil);
+		return [SWImageTools pasteboardHasImage:[NSPasteboard generalPasteboard]];
 	}
 	return YES;
 }
 
 
-#pragma mark URLS to web pages/email addresses
-
-////////////////////////////////////////////////////////////////////////////////
-//////////		URLs to web pages/email addresses
-////////////////////////////////////////////////////////////////////////////////
-
-
-- (IBAction)donate:(id)sender
-{	
-	// Open the URL
-	[[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:
-												   @"http://sourceforge.net/project/project_donations.php?group_id=191288"]];
-}
-
-- (IBAction)forums:(id)sender
-{	
-	// Open the URL
-	[[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"http://sourceforge.net/forum/?group_id=191288"]];
-	
-}
-
-- (IBAction)contact:(id)sender
-{	
-	// Open the URL
-	[[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"mailto:soggywaffles@gmail.com"]];
-}
-
 - (void)dealloc
 {
+	[self stopObservingAppearance];
 	[preferenceController release];
 	[super dealloc];
 }
