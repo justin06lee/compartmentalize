@@ -27,8 +27,7 @@
 
 @interface SWFillTool (Private)
 
-- (CGImageRef) floodFillSelect:(NSPoint)point inImage:(NSBitmapImageRep *)image tolerance:(CGFloat)tolerance;
-- (void) fillMask:(CGImageRef)mask withColor:(NSColor *)color;
+- (void)fillMask:(CGImageRef)mask withColor:(NSColor *)color onImage:(NSBitmapImageRep *)targetImage;
 
 @end
 
@@ -46,48 +45,67 @@
 						 bufferImage:(NSBitmapImageRep *)bufferImage 
 						  mouseEvent:(SWMouseEvent)event
 {	
-	if (event == MOUSE_DOWN) 
+	if (event == MOUSE_DOWN && mainImage) 
 	{
-
-		// Get the width and height of the image
-		w = [mainImage size].width;
-		h = [mainImage size].height;
+		NSInteger w = [mainImage pixelsWide];
+		NSInteger h = [mainImage pixelsHigh];
+		NSInteger ix = (NSInteger)floor(point.x);
+		NSInteger iy = (NSInteger)floor(point.y);
+		if (ix < 0 || ix >= w || iy < 0 || iy >= h) {
+			return nil;
+		}
 		
 		// What you see decides where the paint goes (all the visible
-		// layers), and the active layer takes it
-		NSBitmapImageRep *seen = [[document dataSource] visibleImage];
-		if (!seen || [seen pixelsWide] != [mainImage pixelsWide] || [seen pixelsHigh] != [mainImage pixelsHigh])
+		// layers), and the active layer (or Background for open canvas) takes it
+		SWImageDataSource *ds = [document dataSource];
+		NSBitmapImageRep *seen = [ds visibleImage];
+		if (!seen || [seen pixelsWide] != w || [seen pixelsHigh] != h) {
 			seen = mainImage;
-		_mainImage = mainImage;
+		}
 		
 		// Which color are we using?
-		fillColor = [(flags & NSAlternateKeyMask) ? backColor : frontColor colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+		NSColor *chosen = (flags & NSAlternateKeyMask) ? backColor : frontColor;
+		NSColor *color = [chosen colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+		if (!color) {
+			return nil;
+		}
 		
 		// Check to make sure if we should even bother trying to fill - 
 		// if it's the same color, there's nothing to do
-		if (![SWImageTools color:[seen colorAtX:point.x y:(h - point.y)] 
-				  isEqualToColor:fillColor]) 
+		NSColor *clickedColor = [seen colorAtX:ix y:(h - 1 - iy)];
+		if (![SWImageTools color:clickedColor isEqualToColor:color]) 
 		{
-			// Prep an undo - we're about to change things!
-			[document handleUndoWithImageData:nil frame:NSZeroRect];
+			SWSelectionBuilder *builder = [[SWSelectionBuilder alloc] initWithBitmapImageRep:seen
+																					   point:point
+																				   tolerance:0.0];
+			CGImageRef mask = [builder createMask];
+			BOOL touchedBorder = [builder touchedBorder];
+			[builder release];
+			if (!mask) {
+				return nil;
+			}
 			
-			// Pouring into the open canvas colours the whole infinite canvas;
-			// the fill below then covers the bitmap's part of it
-			_mainImage = [document bitmapToFillAtImagePoint:point color:fillColor seen:seen];
+			BOOL isOpenCanvas = (ds != nil && touchedBorder && [ds isCanvasColorAtImagePoint:point inImage:seen]);
 			
-			// Create the image mask we will be using to fill the selecteds region
-			CGImageRef mask = [self floodFillSelect:NSMakePoint(point.x, point.y+1) inImage:seen tolerance:0.0];
+			// Pouring into the open canvas colours the whole infinite canvas and
+			// snapshots the exact target layer once inside SWDocument.
+			NSBitmapImageRep *target = [document bitmapToFillAtImagePoint:point color:color seen:seen];
+			if (!target) {
+				CGImageRelease(mask);
+				return nil;
+			}
 			
-			// And then fill it!
-			[self fillMask:mask withColor:fillColor];
+			// Match opaque canvasColor on open canvas fills so there is no seam.
+			NSColor *effectiveColor = color;
+			if (ds && target == [ds baseImage] && isOpenCanvas) {
+				effectiveColor = [color colorWithAlphaComponent:1.0];
+			}
 			
-			// And then release it!
+			[self fillMask:mask withColor:effectiveColor onImage:target];
 			CGImageRelease(mask);
 			
-			[super addRedrawRectFromPoint:NSZeroPoint toPoint:NSMakePoint([_mainImage pixelsWide], [_mainImage pixelsHigh])];
+			[super addRedrawRectFromPoint:NSZeroPoint toPoint:NSMakePoint([target pixelsWide], [target pixelsHigh])];
 		}
-		
-		[imageRep release];
 	}
 	return nil;
 }
@@ -110,45 +128,32 @@
 
 @implementation SWFillTool (Private)
 
-- (CGImageRef)floodFillSelect:(NSPoint)point inImage:(NSBitmapImageRep *)image tolerance:(CGFloat)tolerance
+- (void)fillMask:(CGImageRef)mask withColor:(NSColor *)color onImage:(NSBitmapImageRep *)targetImage
 {
-	// Building up a selection mask is pretty involved, so we're going to pass
-	//	the task to a helper class that can build up temporary state.
-	SWSelectionBuilder *builder = [[SWSelectionBuilder alloc] initWithBitmapImageRep:image point:point tolerance:tolerance];
-	CGImageRef ref = [builder mask];
-	[builder release];
-	return ref;
-}
-
-- (void)fillMask:(CGImageRef)mask withColor:(NSColor *)color
-{
-	// We want to render the image into our bitmap image rep, so create a
-	//	NSGraphicsContext from it.
-	NSGraphicsContext *imageContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:_mainImage];
-	CGContextRef cgContext = [imageContext graphicsPort];
+	if (!mask || !color || !targetImage) {
+		return;
+	}
+	NSGraphicsContext *imageContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:targetImage];
+	if (!imageContext) {
+		return;
+	}
+	CGContextRef cgContext = [imageContext CGContext];
+	CGFloat w = (CGFloat)[targetImage pixelsWide];
+	CGFloat h = (CGFloat)[targetImage pixelsHigh];
 	
-	// "Focus" our image rep so the NSBitmapImageRep will use it to draw into
 	[NSGraphicsContext saveGraphicsState];
 	[NSGraphicsContext setCurrentContext:imageContext];
 	
 	// For filling with transparent colors
-	[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositeCopy];		
+	[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositingOperationCopy];
 
 	// Clip out everything that we don't want to fill with the new color
 	CGContextClipToMask(cgContext, CGRectMake(0, 0, w, h), mask);
 	
-	// Set the color and fill
-	[fillColor set];
-	[NSBezierPath fillRect: NSMakeRect(0, 0, w, h)];
-//	[[[NSGradient alloc] initWithStartingColor:frontColor endingColor:backColor] drawInRect:NSMakeRect(0,0,w,h) angle:45];
+	[color set];
+	[NSBezierPath fillRect:NSMakeRect(0, 0, w, h)];
 	
 	[NSGraphicsContext restoreGraphicsState];
-}
-
-
-- (NSString *)description
-{
-	return @"Fill";
 }
 
 @end

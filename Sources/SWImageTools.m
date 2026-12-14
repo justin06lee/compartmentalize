@@ -18,39 +18,34 @@
 
 
 #import "SWImageTools.h"
-#import "SWDocument.h"
-#import <QuartzCore/QuartzCore.h>
 
 
 @implementation SWImageTools
 
-// Uses Core Image filters to invert the colors of the image
-+ (void)invertImage:(NSBitmapImageRep *)image
-{
-	NSBitmapImageRep *imageRep;
-	[SWImageTools initImageRep:&imageRep withSize:[image size]];
-	[SWImageTools drawToImage:imageRep fromImage:image withComposition:NO];
-	
-	CIFilter *colorInvert = [CIFilter filterWithName:@"CIColorInvert"];
-	[colorInvert setValue: [[CIImage alloc] initWithBitmapImageRep:imageRep] forKey: @"inputImage"];
-	CIImage *result = [colorInvert valueForKey: @"outputImage"];
-	[imageRep release];
-	
-	imageRep = [[NSBitmapImageRep alloc] initWithCIImage:result];
-	
-	[SWImageTools drawToImage:image fromImage:imageRep withComposition:NO];
-	[imageRep release];
-}
-
 + (void)clearImage:(NSBitmapImageRep *)image
 {
-	NSRect rect = NSMakeRect(0,0,[image pixelsWide],[image pixelsHigh]);
+	if (!image)
+		return;
+	if (![image isPlanar])
+	{
+		unsigned char *data = [image bitmapData];
+		NSInteger bpr = [image bytesPerRow];
+		NSInteger h = [image pixelsHigh];
+		if (data && bpr > 0 && h > 0)
+		{
+			memset(data, 0, (size_t)bpr * (size_t)h);
+			return;
+		}
+	}
+	NSRect rect = NSMakeRect(0, 0, [image pixelsWide], [image pixelsHigh]);
 	[SWImageTools clearImage:image inRect:rect];
 }
 
 
 + (void)clearImage:(NSBitmapImageRep *)image inRect:(NSRect)rect
 {
+	if (!image)
+		return;
 	SWLockFocus(image);
 	[[NSColor clearColor] setFill];
 	NSRectFillUsingOperation(rect, NSCompositeCopy);
@@ -59,8 +54,8 @@
 
 
 // Just calls the bigger one with a zeroed-out origin
-+ (void)drawToImage:(NSBitmapImageRep *)dest 
-		  fromImage:(NSBitmapImageRep *)src 
++ (void)drawToImage:(NSBitmapImageRep *)dest
+		  fromImage:(NSBitmapImageRep *)src
 	withComposition:(BOOL)shouldCompositeOver
 {
 	[SWImageTools drawToImage:dest
@@ -70,292 +65,204 @@
 }
 
 
-// Assume both images are allocated, same size
-+ (void)drawToImage:(NSBitmapImageRep *)dest 
-		  fromImage:(NSBitmapImageRep *)src 
-			atPoint:(NSPoint)point 
++ (void)drawToImage:(NSBitmapImageRep *)dest
+		  fromImage:(NSBitmapImageRep *)src
+			atPoint:(NSPoint)point
 	withComposition:(BOOL)shouldCompositeOver
 {
+	if (!dest || !src)
+		return;
+	NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:dest];
+	CGImageRef cgSrc = [src CGImage];
+	if (!ctx || !cgSrc)
+		return;
+
 	[NSGraphicsContext saveGraphicsState];
-	[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:dest]];
+	[NSGraphicsContext setCurrentContext:ctx];
 	if (shouldCompositeOver)
-		[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositeSourceOver];
+		[ctx setCompositingOperation:NSCompositeSourceOver];
 	else
-		[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositeCopy];		
-//	[src draw];
-	CGContextDrawImage([[NSGraphicsContext currentContext] graphicsPort], 
-					   CGRectMake(point.x, point.y, [src pixelsWide], [src pixelsHigh]), [src CGImage]);
+		[ctx setCompositingOperation:NSCompositeCopy];
+	CGContextDrawImage([ctx CGContext],
+					   CGRectMake(point.x, point.y, [src pixelsWide], [src pixelsHigh]), cgSrc);
 	[NSGraphicsContext restoreGraphicsState];
-}
-
-
-+ (void)flipImageHorizontal:(NSBitmapImageRep *)bitmap
-{
-	// Make a copy of our image for using is a second
-	NSBitmapImageRep *tempImage;
-	[SWImageTools initImageRep:&tempImage withSize:[bitmap size]];
-	[SWImageTools drawToImage:tempImage fromImage:bitmap withComposition:NO];
-	[SWImageTools clearImage:bitmap];
-	NSAffineTransform *transform = [NSAffineTransform transform];
-	
-	// Create the transform
-	[transform scaleXBy:-1.0 yBy:1.0];
-	[transform translateXBy:(0-[bitmap pixelsWide]) yBy:0];
-	
-	[NSGraphicsContext saveGraphicsState];
-	[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap]];
-	[transform concat];
-	[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositeSourceOver];
-	[tempImage draw];
-	[NSGraphicsContext restoreGraphicsState];
-	
-	[tempImage release];
 }
 
 
 + (void)flipImageVertical:(NSBitmapImageRep *)bitmap
 {
-	// Make a copy of our image for using is a second
-	NSBitmapImageRep *tempImage;
-	[SWImageTools initImageRep:&tempImage withSize:[bitmap size]];
-	[SWImageTools drawToImage:tempImage fromImage:bitmap withComposition:NO];
-	[SWImageTools clearImage:bitmap];
-	NSAffineTransform *transform = [NSAffineTransform transform];
-	
-	// Create the transform
-	[transform scaleXBy:1.0 yBy:-1.0];
-	[transform translateXBy:0 yBy:(0-[bitmap pixelsHigh])];
-	
-	[NSGraphicsContext saveGraphicsState];
-	[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap]];
-	[transform concat];
-	[[NSGraphicsContext currentContext] setCompositingOperation:NSCompositeSourceOver];
-	[tempImage draw];
-	[NSGraphicsContext restoreGraphicsState];
-	
-	[tempImage release];
+	if (!bitmap || [bitmap isPlanar])
+		return;
+	NSInteger h = [bitmap pixelsHigh];
+	NSInteger bpr = [bitmap bytesPerRow];
+	unsigned char *data = [bitmap bitmapData];
+	if (h <= 1 || bpr <= 0 || !data)
+		return;
+
+	unsigned char *tmp = malloc((size_t)bpr);
+	if (!tmp)
+		return;
+	for (NSInteger top = 0, bot = h - 1; top < bot; top++, bot--)
+	{
+		unsigned char *rowTop = data + top * bpr;
+		unsigned char *rowBot = data + bot * bpr;
+		memcpy(tmp, rowTop, (size_t)bpr);
+		memcpy(rowTop, rowBot, (size_t)bpr);
+		memcpy(rowBot, tmp, (size_t)bpr);
+	}
+	free(tmp);
 }
 
 
 + (void)initImageRep:(NSBitmapImageRep **)imageRep withSize:(NSSize)size
 {
-	NSUInteger w = size.width;
-	NSUInteger h = size.height;
+	if (!imageRep)
+		return;
+	*imageRep = nil;
+	if (!isfinite(size.width) || !isfinite(size.height) ||
+		size.width < 1.0 || size.height < 1.0 ||
+		size.width > 16384.0 || size.height > 16384.0)
+		return;
 
-	*imageRep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes: nil 
-														pixelsWide: w
-														pixelsHigh: h
-													 bitsPerSample: 8 
-												   samplesPerPixel: 4 
-														  hasAlpha: YES 
-														  isPlanar: NO 
-													colorSpaceName: NSCalibratedRGBColorSpace 
-													   bytesPerRow: 0	// "you figure it out"
-													  bitsPerPixel: 32];
-	// Initialize it to a completely transparent image
-	[SWImageTools clearImage:*imageRep];
-	
-}
+	NSInteger w = (NSInteger)size.width;
+	NSInteger h = (NSInteger)size.height;
+	if (w <= 0 || h <= 0 || w > 16384 || h > 16384)
+		return;
 
-
-// Requested by a user -- converts an image to a monochrome bitmap
-+ (NSBitmapImageRep *)createMonochromeImage:(NSBitmapImageRep *)baseImage
-{
-	NSUInteger w = [baseImage pixelsWide];
-	NSUInteger h = [baseImage pixelsHigh];
-	
-	// Need a place to put the monochrome pixels.
-	NSBitmapImageRep *bwRep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes: nil  // Nil pointer tells the kit to allocate the pixel buffer for us.
-																	  pixelsWide: w 
-																	  pixelsHigh: h
-																   bitsPerSample: 1
-																 samplesPerPixel: 1  
-																		hasAlpha: NO
-																		isPlanar: NO 
-																  colorSpaceName: NSCalibratedWhiteColorSpace // 0 = black, 1 = white in this color space.
-																	 bytesPerRow: 0     // Passing zero means "you figure it out."
-																	bitsPerPixel: 0];  // This must agree with bitsPerSample and samplesPerPixel.
-	
-	// Get a pointer to the pixel data -- both the new one and the old one
-	unsigned char *colorData = [baseImage bitmapData];
-	unsigned char *bwData = [bwRep bitmapData];
-	unsigned char *thisPixel = bwData;
-	
-	CGFloat maxColorValue = pow(2, [baseImage bitsPerSample]);
-	
-	NSUInteger row, col;
-	NSUInteger bitInByte = 0;
-	unsigned char currByte = 0;
-	for (row = 0; row < h; row++) {
-		for (col = 0; col < w; col++) {
-			
-			// First calculate the offset for the point passed in
-			NSUInteger offset = (w * row) + col;
-			offset *= [baseImage samplesPerPixel];
-			
-			// Next get the components at that offset
-			NSUInteger red = colorData[offset + 0];
-			NSUInteger green = colorData[offset + 1];
-			NSUInteger blue = colorData[offset + 2];
-			
-			// NTSC color weighting formula
-			NSUInteger value = (unsigned char)rint(((0.299 * red) + (0.587 * green) + (0.114 * blue)) / maxColorValue);
-			
-			// Add it to our byte
-			currByte |= value << bitInByte++;
-			if (bitInByte == 8) {
-				// We've reached a full byte -- add it to the data
-				*thisPixel = currByte;
-				currByte = 0;
-				bitInByte = 0;
-				
-				// Increment the pointer
-				thisPixel++;
-			}
-		}		
-	}
-	
-	return [bwRep autorelease];
-}
-
-
-// This method converts human-readable strings (PNG, TIFF, etc) to system-happy extensions
-+ (NSString *)convertFileType:(NSString *)fileType
-{
-	NSString *finalString = nil;
-	NSString *lowerCaseFileType = [fileType lowercaseString];
-	if ([lowerCaseFileType length] == 3) 
+	*imageRep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil
+														pixelsWide:w
+														pixelsHigh:h
+													 bitsPerSample:8
+												   samplesPerPixel:4
+														  hasAlpha:YES
+														  isPlanar:NO
+													colorSpaceName:NSCalibratedRGBColorSpace
+													   bytesPerRow:0
+													  bitsPerPixel:32];
+	if (*imageRep)
 	{
-		finalString = lowerCaseFileType;		
+		unsigned char *data = [*imageRep bitmapData];
+		NSInteger bpr = [*imageRep bytesPerRow];
+		if (data && bpr > 0)
+			memset(data, 0, (size_t)bpr * (size_t)h);
 	}
-	else
-	{
-		// Two special cases at the moment
-		if ([lowerCaseFileType isEqualToString:@"tiff"])
-			finalString = @"tif";
-		else if ([lowerCaseFileType isEqualToString:@"jpeg"])
-			finalString = @"jpg";
-		else
-			finalString = @"";
-	}
-	return finalString;
 }
 
 
 + (BOOL)color:(NSColor *)c1 isEqualToColor:(NSColor *)c2
 {
-	CGFloat r1, r2, g1, g2, b1, b2, a1, a2;
-	DebugLog(@"%@", [c1 colorSpaceName]);
-	DebugLog(@"%@", [c2 colorSpaceName]);
-	[c1 getRed:&r1 green:&g1 blue:&b1 alpha:&a1];
-	[c2 getRed:&r2 green:&g2 blue:&b2 alpha:&a2];
-	
-	r1 = roundf(255*r1);
-	r2 = roundf(255*r2);
-	g1 = roundf(255*g1);
-	g2 = roundf(255*g2);
-	b1 = roundf(255*b1);
-	b2 = roundf(255*b2);
-	a1 = roundf(255*a1);
-	a2 = roundf(255*a2);
-	return (r1==r2) && (g1==g2) && (b1==b2) && (a1==a2);
+	if (c1 == c2)
+		return YES;
+	if (!c1 || !c2)
+		return NO;
+	NSColor *rgb1 = [c1 colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	NSColor *rgb2 = [c2 colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	if (!rgb1 || !rgb2)
+		return NO;
+
+	CGFloat r1 = 0, g1 = 0, b1 = 0, a1 = 0;
+	CGFloat r2 = 0, g2 = 0, b2 = 0, a2 = 0;
+	[rgb1 getRed:&r1 green:&g1 blue:&b1 alpha:&a1];
+	[rgb2 getRed:&r2 green:&g2 blue:&b2 alpha:&a2];
+
+	return ((NSInteger)round(255.0 * r1) == (NSInteger)round(255.0 * r2)) &&
+		   ((NSInteger)round(255.0 * g1) == (NSInteger)round(255.0 * g2)) &&
+		   ((NSInteger)round(255.0 * b1) == (NSInteger)round(255.0 * b2)) &&
+		   ((NSInteger)round(255.0 * a1) == (NSInteger)round(255.0 * a2));
 }
 
 
 // Strips an image of all the pixels of a certain color
 + (void)stripImage:(NSBitmapImageRep *)imageRep ofColor:(NSColor *)color
 {
-	// This offset will climb through the entire image
-	//int offset;
-	NSInteger samplesPerPixel = [imageRep samplesPerPixel];
+	if (!imageRep || !color || [imageRep isPlanar] ||
+		[imageRep bitsPerSample] != 8 || [imageRep samplesPerPixel] != 4)
+		return;
 	unsigned char *bitmapData = [imageRep bitmapData];
-	
-	// Get the components of the given NSColor
-	CGFloat colorRed, colorGreen, colorBlue, colorAlpha;
-	NSColor * convertedColor = [color colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+	if (!bitmapData)
+		return;
+
+	NSColor *convertedColor = [color colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]];
+	if (!convertedColor)
+		return;
+
+	CGFloat colorRed = 0, colorGreen = 0, colorBlue = 0, colorAlpha = 0;
 	[convertedColor getRed:&colorRed green:&colorGreen blue:&colorBlue alpha:&colorAlpha];
-	
-	// Scale them up
-	NSInteger r = roundf(colorRed * 255.0);
-	NSInteger g = roundf(colorGreen * 255.0);
-	NSInteger b = roundf(colorBlue * 255.0);
-	NSInteger a = roundf(colorAlpha * 255.0);
-	
-	// We can't go linearly, as 10.4+ don't always pack bytes -- it may not be contiguous!
-	// Instead, we must go row by row
-	int row, col;
-    for (row = 0; row < [imageRep pixelsHigh]; row++, bitmapData += [imageRep bytesPerRow]) 
+
+	BOOL premultiplied = !([imageRep bitmapFormat] & NSBitmapFormatAlphaNonpremultiplied);
+	CGFloat scale = premultiplied ? (colorAlpha * 255.0) : 255.0;
+	NSInteger r = MAX(0, MIN(255, (NSInteger)round(colorRed * scale)));
+	NSInteger g = MAX(0, MIN(255, (NSInteger)round(colorGreen * scale)));
+	NSInteger b = MAX(0, MIN(255, (NSInteger)round(colorBlue * scale)));
+	NSInteger a = MAX(0, MIN(255, (NSInteger)round(colorAlpha * 255.0)));
+
+	NSInteger w = [imageRep pixelsWide];
+	NSInteger h = [imageRep pixelsHigh];
+	NSInteger bpr = [imageRep bytesPerRow];
+	if (w <= 0 || h <= 0 || bpr <= 0)
+		return;
+
+	for (NSInteger row = 0; row < h; row++, bitmapData += bpr)
 	{
-        unsigned char* p = bitmapData;
-        for (col = 0; col < [imageRep pixelsWide]; col++)
+		unsigned char *p = bitmapData;
+		for (NSInteger col = 0; col < w; col++, p += 4)
 		{
-			// Next get the components at that offset
-			NSInteger red = *p;
-			NSInteger green = *(p + 1);
-			NSInteger blue = *(p + 2);
-			NSInteger alpha = *(p + 3);			
-			if ((alpha == 0 && colorAlpha == 0) ||
-				(red == r && green == g && blue == b && alpha == a))
+			if ((p[3] == 0 && a == 0) ||
+				(p[0] == r && p[1] == g && p[2] == b && p[3] == a))
 			{
-				*p = 0;
-				*(p + 1) = 0;
-				*(p + 2) = 0;
-				*(p + 3) = 0;
+				p[0] = 0;
+				p[1] = 0;
+				p[2] = 0;
+				p[3] = 0;
 			}
-			
-			// Increment p
-			p += samplesPerPixel;
-        }
-    }
+		}
+	}
+}
+
+
++ (BOOL)pasteboardHasImage:(NSPasteboard *)pb
+{
+	if (!pb)
+		return NO;
+	NSArray *types = [NSArray arrayWithObjects:NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPICTPboardType, nil];
+	return [pb availableTypeFromArray:types] != nil;
 }
 
 
 // Used by Paste to retrieve an image from the pasteboard
 + (NSData *)readImageFromPasteboard:(NSPasteboard *)pb
 {
-	NSData *data = nil;
-	
-	if ([pb availableTypeFromArray:[NSArray arrayWithObject:NSTIFFPboardType]])
-		data = [pb dataForType:NSTIFFPboardType];
-	else if ([pb availableTypeFromArray:[NSArray arrayWithObject:NSPICTPboardType]])
-		data = [pb dataForType:NSPICTPboardType];
-
-	return data;
+	if (!pb)
+		return nil;
+	NSArray *types = [NSArray arrayWithObjects:NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPICTPboardType, nil];
+	for (NSString *type in types)
+	{
+		if ([pb availableTypeFromArray:[NSArray arrayWithObject:type]])
+		{
+			NSData *data = [pb dataForType:type];
+			if (data)
+				return data;
+		}
+	}
+	return nil;
 }
 
 
-// Simple cropping
-+ (NSBitmapImageRep *)cropImage:(NSBitmapImageRep *)image toRect:(NSRect)rect
+void SWLockFocus(NSBitmapImageRep *rep)
 {
-	// Sanity check
-	NSAssert(rect.origin.x >= 0 && rect.origin.y >= 0, @"We can't crop to a less-than-zero origin!");
-	NSAssert(rect.size.width > 0 && rect.size.height > 0, @"We can't crop to a non-positive width or height!");
-	
-	// First create the image
-	NSBitmapImageRep *croppedImage;
-	[SWImageTools initImageRep:&croppedImage withSize:rect.size];	
-	[SWImageTools clearImage:croppedImage];
-	
-	// Now, draw the source image to our new image
-	// Don't forget to offset by the NEGATIVE of the rect origin!
-	[SWImageTools drawToImage:croppedImage
-					fromImage:image
-					  atPoint:NSMakePoint(-rect.origin.x, -rect.origin.y) 
-			  withComposition:NO];
-	
-	return croppedImage;
-}
-
-void SWLockFocus(NSBitmapImageRep *image)
-{
+	if (!rep)
+		return;
 	[NSGraphicsContext saveGraphicsState];
-	[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:image]];
+	NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+	if (ctx)
+		[NSGraphicsContext setCurrentContext:ctx];
 }
 
 
-void SWUnlockFocus(NSBitmapImageRep *image)
+void SWUnlockFocus(NSBitmapImageRep *rep)
 {
-#pragma unused (image)
+	if (!rep)
+		return;
 	[NSGraphicsContext restoreGraphicsState];
 }
 

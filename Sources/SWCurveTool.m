@@ -19,12 +19,13 @@
 
 #import "SWCurveTool.h"
 #import "SWDocument.h"
+#import "SWImageDataSource.h"
 
 @implementation SWCurveTool
 
 - (id)initWithController:(SWToolboxController *)controller
 {
-	if (self = [super initWithController:controller])
+	if ((self = [super initWithController:controller]))
 		numberOfClicks = 0;
 
 	return self;
@@ -32,46 +33,53 @@
 
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
 {
-	path = [NSBezierPath bezierPath];
-	[path setLineWidth:lineWidth];
-	[path moveToPoint:beginPoint];
-	if (lineWidth <= 1) 
-	{
-		begin.x += 0.5;
-		begin.y += 0.5;
-		end.x += 0.5;
-		end.y += 0.5;
-	}
-	
+	NSBezierPath *p = [NSBezierPath bezierPath];
+	[p setLineWidth:lineWidth];
+
 	// Shift should only affect the line on the first click
-	if (numberOfClicks == 1 && (flags & NSShiftKeyMask)) {		
-		// x and y are either positive or negative 1
-		NSInteger x = (end.x-begin.x) / abs(end.x-begin.x);
-		NSInteger y = (end.y-begin.y) / abs(end.y-begin.y);
-		
-		// Theta is the angle formed by the mouse, in degrees (rad * 180/π)
-		// atan()'s result is in radians
-		CGFloat theta = 180*atan((end.y-begin.y)/(end.x-begin.x)) / pi;
-		
-		// Deciding whether it should be horizontal, vertical, or at 45º
-		CGFloat size = fmin(abs(end.x-begin.x),abs(end.y-begin.y));
-		
-		// Deciding whether it should be horizontal, vertical, or at 45º
-		if (abs(theta) <= 67.5 && abs(theta) >= 22.5) {
-			endPoint = NSMakePoint(size*x + beginPoint.x, size*y + beginPoint.y);
-		} else if (abs(theta) > 67.5) {
-			endPoint = NSMakePoint(0+beginPoint.x, (endPoint.y-beginPoint.y)+beginPoint.y);
-		} else {
-			endPoint = NSMakePoint((endPoint.x - beginPoint.x)+beginPoint.x, 0+beginPoint.y);
+	if (numberOfClicks == 1 && (flags & NSShiftKeyMask)) {
+		CGFloat dx = end.x - begin.x;
+		CGFloat dy = end.y - begin.y;
+		CGFloat sx = (dx >= 0) ? 1.0 : -1.0;
+		CGFloat sy = (dy >= 0) ? 1.0 : -1.0;
+		CGFloat theta = fabs(atan2(dy, dx) * 180.0 / M_PI);
+		if (theta > 90.0) {
+			theta = 180.0 - theta;
 		}
-		
+		CGFloat size = fmin(fabs(dx), fabs(dy));
+
+		if (theta <= 67.5 && theta >= 22.5) {
+			endPoint = NSMakePoint(size * sx + beginPoint.x, size * sy + beginPoint.y);
+		} else if (theta > 67.5) {
+			endPoint = NSMakePoint(beginPoint.x, beginPoint.y + dy);
+		} else {
+			endPoint = NSMakePoint(beginPoint.x + dx, beginPoint.y);
+		}
+
 		// Gotta keep it from curving too early - we changed endPoint, so we change cp2 on click 1
 		cp2 = endPoint;
-
 	}
-	[path curveToPoint:endPoint controlPoint1:cp1 controlPoint2:cp2];
-	
-	return path;
+
+	NSPoint bp = beginPoint;
+	NSPoint ep = endPoint;
+	NSPoint c1 = cp1;
+	NSPoint c2 = cp2;
+	if (lineWidth <= 1) 
+	{
+		bp.x += 0.5;
+		bp.y += 0.5;
+		ep.x += 0.5;
+		ep.y += 0.5;
+		c1.x += 0.5;
+		c1.y += 0.5;
+		c2.x += 0.5;
+		c2.y += 0.5;
+	}
+
+	[p moveToPoint:bp];
+	[p curveToPoint:ep controlPoint1:c1 controlPoint2:c2];
+
+	return p;
 }
 
 
@@ -82,7 +90,12 @@
 {	
 	if (event == MOUSE_DOWN) {
 		numberOfClicks++;
-		primaryColor = (flags & NSAlternateKeyMask) ? backColor : frontColor;
+		if (numberOfClicks == 1) {
+			NSColor *chosen = (flags & NSAlternateKeyMask) ? backColor : frontColor;
+			NSColor *newPrimary = [chosen copy];
+			[primaryColor release];
+			primaryColor = newPrimary;
+		}
 	}
 	
 	[SWImageTools clearImage:bufferImage];
@@ -99,7 +112,6 @@
 			break;
 		case 2:
 			cp1 = point;
-			//redrawRect = [[self pathFromPoint:savedPoint toPoint:point] bounds];
 			break;
 		case 3:
 			cp2 = point;
@@ -127,8 +139,8 @@
 	NSRect curveRect = [p bounds];
 	curveRect.origin.x -= lineWidth;
 	curveRect.origin.y -= lineWidth;
-	curveRect.size.width += 2*lineWidth;
-	curveRect.size.height += 2*lineWidth;
+	curveRect.size.width += 2 * lineWidth;
+	curveRect.size.height += 2 * lineWidth;
 	[super addRectToRedrawRect:curveRect];
 	return nil;
 }
@@ -143,15 +155,34 @@
 	return numberOfClicks;
 }
 
+- (void)abandonStroke
+{
+	numberOfClicks = 0;
+	_mainImage = nil;
+	_bufferImage = nil;
+}
+
 - (void)tieUpLooseEnds
 {
-	// Checking to see if references have been made; otherwise causes strange drawing bugs
-	if (_bufferImage && _mainImage && numberOfClicks > 0) 
+	SWImageDataSource *ds = [document dataSource];
+	NSBitmapImageRep *mainImg = [ds mainImage];
+	NSBitmapImageRep *bufImg = [ds bufferImage];
+	if (numberOfClicks > 0 && document && mainImg && bufImg) 
 	{
 		numberOfClicks = 0;
 		[document handleUndoWithImageData:nil frame:NSZeroRect];
-		[SWImageTools drawToImage:_mainImage fromImage:_bufferImage withComposition:YES];
+		[SWImageTools drawToImage:mainImg fromImage:bufImg withComposition:YES];
+		[SWImageTools clearImage:bufImg];
 	}
+	else if (numberOfClicks > 0)
+	{
+		numberOfClicks = 0;
+		if (bufImg) {
+			[SWImageTools clearImage:bufImg];
+		}
+	}
+	_mainImage = nil;
+	_bufferImage = nil;
 	
 	[super tieUpLooseEnds];
 }
@@ -167,6 +198,12 @@
 - (NSString *)description
 {
 	return @"Curve";
+}
+
+- (void)dealloc
+{
+	[primaryColor release];
+	[super dealloc];
 }
 
 @end

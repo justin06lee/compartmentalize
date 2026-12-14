@@ -23,6 +23,8 @@
 @interface SWEraserTool : SWTool
 {
 	BOOL erasing;	// on a layer: this stroke has started clearing pixels
+	BOOL strokeIsOpaque;
+	NSRect strokeDirtyRect;
 }
 
 @end

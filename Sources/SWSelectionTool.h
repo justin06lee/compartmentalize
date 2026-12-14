@@ -22,6 +22,7 @@
 
 @interface SWSelectionTool : SWTool {
 	NSRect clippingRect;
+	NSRect lastDrawnRect;
 	
 	// The two images, and the one pointer to the active image
 	NSBitmapImageRep *selectedImage;
@@ -35,9 +36,8 @@
 	NSPoint previousPoint;
 	NSPoint oldOrigin;
 	BOOL isSelected;
-	BOOL isAlreadyShifting;
+	BOOL movingSelection;
 	NSInteger deltax, deltay;
-	char direction;					// Either X or Y
 	
 	BOOL shouldOmitBackground;
 	
@@ -67,8 +67,6 @@
 - (NSRect)liftedRect;
 - (BOOL)isOnSelection:(NSPoint)imagePoint;	// inside it, or on a corner handle
 - (NSBitmapImageRep *)selectedImage;
-- (NSData *)imageData;
-- (void)setClippingRect:(NSRect)rect forImage:(NSBitmapImageRep *)image withMainImage:(NSBitmapImageRep *)image;
 // A pasted or dropped image, already in the canvas's (flipped) layout, as a
 // selection covering rect
 - (void)placeImage:(NSBitmapImageRep *)image inRect:(NSRect)rect

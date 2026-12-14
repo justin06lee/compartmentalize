@@ -20,20 +20,35 @@
 #import "SWTextTool.h"
 #import "SWDocument.h"
 #import "SWPaintView.h"
+#import "SWImageDataSource.h"
 
 @implementation SWTextTool
 
 - (id)initWithController:(SWToolboxController *)controller
 {
-	if (self = [super initWithController:controller]) {
-		[[NSNotificationCenter defaultCenter] addObserver:self
-												 selector:@selector(insertText:)
-													 name:@"SWTextEntered"
-												   object:nil];
+	if ((self = [super initWithController:controller])) {
 		canInsert = NO;
 		stringToInsert = nil;
 	}
 	return self;
+}
+
+- (void)setDocument:(SWDocument *)doc
+{
+	if (document != doc) {
+		if (document) {
+			[[NSNotificationCenter defaultCenter] removeObserver:self
+															name:@"SWTextEntered"
+														  object:document];
+		}
+		[super setDocument:doc];
+		if (document) {
+			[[NSNotificationCenter defaultCenter] addObserver:self
+													 selector:@selector(insertText:)
+														 name:@"SWTextEntered"
+													   object:document];
+		}
+	}
 }
 
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
@@ -50,35 +65,41 @@
 	_bufferImage = bufferImage;
 	
 	[SWImageTools clearImage:bufferImage];
-	if (canInsert) 
+	if (canInsert && stringToInsert) 
 	{
-		if (event == MOUSE_MOVED)
+		BOOL placing = NO;
+		if (event == MOUSE_MOVED) {
 			drawToMe = bufferImage;
-		else if (event == MOUSE_DOWN)
-		{
+		} else if (event == MOUSE_DOWN) {
 			// We're about to draw, so prep an undo
 			[document handleUndoWithImageData:nil frame:NSZeroRect];
-
 			drawToMe = mainImage;
+			placing = YES;
+		} else {
+			return nil; // Return in all other cases
+		}
+		
+		NSAttributedString *text = [stringToInsert retain];
+		if (placing) {
+			[stringToInsert release];
+			stringToInsert = nil;
 			canInsert = NO;
 		}
-		else
-			return nil; // Return in all other cases
 		
 		// The size of the string, as a guesstimate
-		NSSize textSize = [stringToInsert size];
+		NSSize textSize = [text size];
 		
 		// Assign the redrawRect based on the string's size and the insertion point
-		NSRect rect = [stringToInsert boundingRectWithSize:[stringToInsert size] 
-												   options:NSStringDrawingUsesFontLeading | NSStringDrawingUsesDeviceMetrics];
+		NSRect rect = [text boundingRectWithSize:textSize 
+										 options:NSStringDrawingUsesFontLeading | NSStringDrawingUsesDeviceMetrics];
 		
-		CGFloat xOffset = abs(rect.origin.x);
-		CGFloat yOffset = abs(rect.origin.y);
+		CGFloat xOffset = fabs(rect.origin.x);
+		CGFloat yOffset = fabs(rect.origin.y);
 		rect.size.width += xOffset + textSize.width;
 		rect.size.height += yOffset + textSize.height;
 		
 		// Shift it
-		rect.origin = NSMakePoint(floorf(point.x), floorf(point.y));
+		rect.origin = NSMakePoint(floor(point.x), floor(point.y));
 		rect.origin.y -= rect.size.height;
 		rect.origin.y += yOffset;
 
@@ -92,20 +113,20 @@
 		NSAffineTransform *transform = [NSAffineTransform transform];			
 		// Create the transform
 		[transform scaleXBy:1.0 yBy:-1.0];
-		[transform translateXBy:0 yBy:(0-[drawToMe pixelsHigh])];
+		[transform translateXBy:0 yBy:(0 - [drawToMe pixelsHigh])];
 		[transform concat];
-		[stringToInsert drawAtPoint:rect.origin];
-		[NSGraphicsContext restoreGraphicsState];
+		[text drawAtPoint:rect.origin];
 		SWUnlockFocus(drawToMe);
 		
-		[NSApp sendAction:@selector(refreshImage:)
-					   to:nil
-					 from:self];
+		[text release];
+		[[document paintView] refreshImage:self];
 	}
-	else if (event == MOUSE_DOWN) 
+	else if (event == MOUSE_DOWN && document) 
 	{
-		[[NSNotificationCenter defaultCenter] postNotificationName:@"SWText" object:frontColor];
-		canInsert = YES;
+		NSDictionary *info = frontColor ? [NSDictionary dictionaryWithObject:frontColor forKey:@"frontColor"] : nil;
+		[[NSNotificationCenter defaultCenter] postNotificationName:@"SWText"
+															object:document
+														  userInfo:info];
 	}
 	return nil;
 }
@@ -113,26 +134,34 @@
 // Summoned by the NSNotificationCenter when the user clicks "OK" in the sheet
 - (void)insertText:(NSNotification *)note
 {
+	NSAttributedString *newText = [[note userInfo] objectForKey:@"newText"];
 	[stringToInsert release];
-	stringToInsert = [[NSAttributedString alloc] initWithAttributedString:[[note userInfo] objectForKey:@"newText"]];
-	
-	// Get the current point and then draw it
-	// Doesn't work quite right yet
-//	NSPoint point = [[document paintView] currentMouseLocation];
-//	[self mouseHasMoved:point];
-	
-	[NSApp sendAction:@selector(refreshImage:)
-				   to:nil
-				 from:nil];
+	stringToInsert = nil;
+	canInsert = NO;
+	if ([newText isKindOfClass:[NSAttributedString class]] && [newText length] > 0) {
+		stringToInsert = [[NSAttributedString alloc] initWithAttributedString:newText];
+		canInsert = YES;
+	}
+	[[document paintView] refreshImage:self];
 }
 
 // Overridden for drawing to the buffer image
 - (void)mouseHasMoved:(NSPoint)point
 {
-	if (stringToInsert) 
+	if (canInsert && stringToInsert && document) 
 	{
-		[self performDrawAtPoint:point withMainImage:_mainImage bufferImage:_bufferImage mouseEvent:MOUSE_MOVED];		
+		SWImageDataSource *ds = [document dataSource];
+		NSBitmapImageRep *mainImg = [ds mainImage];
+		NSBitmapImageRep *bufImg = [ds bufferImage];
+		if (mainImg && bufImg) {
+			[self performDrawAtPoint:point withMainImage:mainImg bufferImage:bufImg mouseEvent:MOUSE_MOVED];
+		}
 	}
+}
+
+- (void)abandonStroke
+{
+	[self tieUpLooseEnds];
 }
 
 - (void)tieUpLooseEnds
@@ -140,6 +169,11 @@
 	[stringToInsert release];
 	stringToInsert = nil;
 	canInsert = NO;
+	NSBitmapImageRep *bufImg = [[document dataSource] bufferImage];
+	if (bufImg) {
+		[SWImageTools clearImage:bufImg];
+		[[document paintView] refreshImage:self];
+	}
 	
 	[super tieUpLooseEnds];
 }
@@ -150,13 +184,6 @@
 		customCursor = [[NSCursor IBeamCursor] retain];
 	}
 	return customCursor;
-}
-
-
-// Overridden for right-click
-- (BOOL)shouldShowContextualMenu
-{
-	return YES;
 }
 
 - (NSString *)description

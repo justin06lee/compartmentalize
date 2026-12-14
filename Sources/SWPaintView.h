@@ -120,8 +120,8 @@
 - (void)showToast:(NSString *)text;
 - (void)redisplay;	// new viewpoint, same pixels
 - (void)activeLayerDidChange;	// the active layer's pixels changed (anywhere)
-- (void)setBackgroundColor:(NSColor *)color;
 - (void)clearOverlay;
+- (IBAction)delete:(id)sender;
 - (void)refreshImage:(id)sender;
 - (void)cursorUpdate:(NSEvent *)event;
 - (BOOL)windowIsFocused;	// the click that focuses the window does nothing else

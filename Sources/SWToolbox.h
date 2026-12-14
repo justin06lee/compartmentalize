@@ -27,6 +27,7 @@
 {
 	NSMutableDictionary *toolList;
 	SWToolboxController *sharedController;
+	SWDocument *document;	// unretained
 	
 	// The currently-selected tool
 	SWTool *currentTool;
@@ -39,6 +40,7 @@
 @property (retain,nonatomic) SWTool *currentTool;
 
 - (id)initWithDocument:(SWDocument *)doc;
+- (void)detachFromDocument;
 + (NSArray *)toolClassList;
 - (SWTool *)toolForLabel:(NSString *)label;
 - (void)tieUpLooseEndsForCurrentTool;	// also gives a borrowed tool back

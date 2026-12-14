@@ -105,7 +105,6 @@ typedef struct {
 - (CGImageRef)maskImage;
 
 // Mapping between the child's world and the parent's world
-- (NSPoint)parentPointFromChildPoint:(NSPoint)p;
 - (NSRect)parentRectFromChildRect:(NSRect)r;
 - (CGAffineTransform)childToParentTransform;
 

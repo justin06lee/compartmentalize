@@ -98,9 +98,14 @@ NSColor *SWNotchFillColor(void)
 - (CGPathRef)newShapePath
 {
 	NSRect b = [self bounds];
-	CGFloat W = NSWidth(b), H = NSHeight(b);
+	CGFloat W = MAX(0, NSWidth(b)), H = MAX(0, NSHeight(b));
+	if (W <= 0 || H <= 0)
+		return CGPathCreateMutable();
 	if (capsule)
-		return CGPathCreateWithRoundedRect(CGRectMake(0, 0, W, H), MIN(H / 2, W / 2), MIN(H / 2, W / 2), NULL);
+	{
+		CGFloat rad = MIN(H / 2, W / 2);
+		return CGPathCreateWithRoundedRect(CGRectMake(0, 0, W, H), rad, rad, NULL);
+	}
 
 	CGFloat f = MAX(0, MIN(flare, MIN(H / 2, W / 4)));
 	CGFloat r = MAX(0, MIN(bottomRadius, MIN(H - f, (W - 2 * f) / 2)));
@@ -159,11 +164,29 @@ NSColor *SWNotchFillColor(void)
 }
 
 
+- (void)setFrame:(NSRect)frameRect flare:(CGFloat)fl bottomRadius:(CGFloat)br
+{
+	flare = fl;
+	bottomRadius = br;
+	deferShapeUpdate = YES;
+	[self setFrame:frameRect];
+	deferShapeUpdate = NO;
+	[self updateShape];
+}
+
+
 - (void)setFrameSize:(NSSize)newSize
 {
 	[super setFrameSize:newSize];
 	[contentView setFrame:[self bounds]];
-	[self updateShape];
+	if (!deferShapeUpdate)
+		[self updateShape];
+}
+
+
+- (NSView *)hitTest:(NSPoint)point
+{
+	return capsule ? nil : [super hitTest:point];
 }
 
 
@@ -219,6 +242,8 @@ NSColor *SWNotchFillColor(void)
 	}
 	
 	NSPoint start = [event locationInWindow];
+	BOOL gotMouseUp = NO;
+	NSPoint upPt = [self convertPoint:start fromView:nil];
 	while (YES)
 	{
 		NSEvent *e = [w nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
@@ -229,11 +254,20 @@ NSColor *SWNotchFillColor(void)
 		{
 			// The button came up without telling us (or never went down)
 			if (([NSEvent pressedMouseButtons] & 1) == 0)
+			{
+				// Synthetic test events send mouseDown directly without a queued mouseUp
+				if ([event eventNumber] == 0)
+					gotMouseUp = YES;
 				break;
+			}
 			continue;
 		}
 		if ([e type] == NSEventTypeLeftMouseUp)
+		{
+			gotMouseUp = YES;
+			upPt = [self convertPoint:[e locationInWindow] fromView:nil];
 			break;
+		}
 		NSPoint p = [e locationInWindow];
 		if (hypot(p.x - start.x, p.y - start.y) > 3)
 		{
@@ -241,7 +275,7 @@ NSColor *SWNotchFillColor(void)
 			return;
 		}
 	}
-	if (clickTarget && clickAction)
+	if (gotMouseUp && NSPointInRect(upPt, [self bounds]) && clickTarget && clickAction)
 		[NSApp sendAction:clickAction to:clickTarget from:self];
 }
 

@@ -30,7 +30,6 @@
 	int currentViewTag;
 }
 
-- (IBAction)changeFileType:(id)sender;
 - (IBAction)changeUndoLimit:(id)sender;
 
 - (IBAction)selectPrefPane:(id)sender;

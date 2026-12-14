@@ -23,7 +23,6 @@
 @interface SWTextTool : SWTool {
 	BOOL canInsert;
 	NSAttributedString *stringToInsert;
-	NSBitmapImageRep *image;
 }
 
 - (void)insertText:(NSNotification *)note;

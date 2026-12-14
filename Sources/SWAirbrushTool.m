@@ -19,6 +19,9 @@
 
 #import "SWAirbrushTool.h"
 #import "SWDocument.h"
+#import "SWPaintView.h"
+#import "SWImageDataSource.h"
+#import <stdlib.h>
 
 @implementation SWAirbrushTool
 
@@ -26,23 +29,28 @@
 // Generates the path to be drawn to the image
 - (NSBezierPath *)pathFromPoint:(NSPoint)begin toPoint:(NSPoint)end
 {
-	// Custom setting the redraw rect
-	redrawRect = NSMakeRect(end.x - 2*lineWidth, end.y - 2*lineWidth, 4*lineWidth, 4*lineWidth);
-	
-	path = [NSBezierPath bezierPath];
-//	[path setLineWidth:0];
-	NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:redrawRect];
-	
-	NSInteger i, x, y;
-	NSInteger modNumber = 4*(int)lineWidth;
-	for (i = 0; i < (lineWidth*lineWidth)/2; i++) {
-		do {
-			x = (random() % modNumber)+end.x - 2*lineWidth;
-			y = (random() % modNumber)+end.y - 2*lineWidth;
-		} while (![circle containsPoint:NSMakePoint(x,y)]);
-		[path appendBezierPathWithRect:NSMakeRect(x,y,0.0,0.0)];
+	CGFloat effectiveWidth = lineWidth;
+	if (effectiveWidth < 1.0) {
+		effectiveWidth = 1.0;
+	} else if (effectiveWidth > 64.0) {
+		effectiveWidth = 64.0;
 	}
-	return path;
+	CGFloat radius = 2.0 * effectiveWidth;
+
+	// Custom setting the redraw rect
+	redrawRect = NSMakeRect(end.x - radius, end.y - radius, 2.0 * radius, 2.0 * radius);
+
+	NSBezierPath *sprayPath = [NSBezierPath bezierPath];
+	NSInteger count = MAX(1, (NSInteger)((effectiveWidth * effectiveWidth) / 2.0));
+	for (NSInteger i = 0; i < count; i++) {
+		double u = ((double)arc4random_uniform(100000) + 0.5) / 100000.0;
+		double r = radius * sqrt(u);
+		double theta = (2.0 * M_PI * (double)arc4random_uniform(100000)) / 100000.0;
+		CGFloat x = floor(end.x + r * cos(theta));
+		CGFloat y = floor(end.y + r * sin(theta));
+		[sprayPath appendBezierPathWithRect:NSMakeRect(x, y, 0.0, 0.0)];
+	}
+	return sprayPath;
 }
 
 - (NSBezierPath *)performDrawAtPoint:(NSPoint)point 
@@ -53,9 +61,11 @@
 	p = point;
 	if (event == MOUSE_UP) {
 		[self endSpray:airbrushTimer];
-	} else if (event == MOUSE_DOWN) {		
-		// Seed a random number based on the time!
-		srandom(time(NULL));
+	} else if (event == MOUSE_DOWN) {
+		if (airbrushTimer) {
+			[airbrushTimer invalidate];
+			airbrushTimer = nil;
+		}
 
 		_bufferImage = bufferImage;
 		_mainImage = mainImage;
@@ -70,42 +80,74 @@
 														repeats:YES];
 		isSpraying = YES;
 	}
-	path = nil;
 	return nil;
 }
 
 - (void)spray:(NSTimer *)timer
 {
-	SWLockFocus(_bufferImage); 
-	
+	if (!isSpraying || !document) {
+		[self endSpray:timer];
+		return;
+	}
+	NSBitmapImageRep *bufImg = [[document dataSource] bufferImage];
+	if (!bufImg) {
+		return;
+	}
+
+	SWLockFocus(bufImg);
+
 	[[NSGraphicsContext currentContext] setShouldAntialias:NO];
 	if (flags & NSAlternateKeyMask) {
-		[backColor setStroke];	
+		[backColor setStroke];
 	} else {
 		[frontColor setStroke];
 	}
 	[[self pathFromPoint:savedPoint toPoint:p] stroke];
 	savedPoint = p;
-	
-	SWUnlockFocus(_bufferImage);
-	
+
+	SWUnlockFocus(bufImg);
+
 	// Get the view to perform a redraw to see the new spray
-	[NSApp sendAction:@selector(refreshImage:)
-				   to:nil
-				 from:self];
-	
+	[[document paintView] refreshImage:self];
 }
 
 // Once they lift the mouse button, this happens
 - (void)endSpray:(NSTimer *)timer
 {
-	[timer invalidate];
-	
+	if (!isSpraying) {
+		return;
+	}
 	isSpraying = NO;
-	
-	[document handleUndoWithImageData:nil frame:NSZeroRect];
-	[SWImageTools drawToImage:_mainImage fromImage:_bufferImage withComposition:NO];
-	[SWImageTools clearImage:_bufferImage];
+
+	[airbrushTimer invalidate];
+	airbrushTimer = nil;
+
+	SWImageDataSource *ds = [document dataSource];
+	NSBitmapImageRep *mainImg = [ds mainImage];
+	NSBitmapImageRep *bufImg = [ds bufferImage];
+	if (document && mainImg && bufImg) {
+		[document handleUndoWithImageData:nil frame:NSZeroRect];
+		[SWImageTools drawToImage:mainImg fromImage:bufImg withComposition:NO];
+		[SWImageTools clearImage:bufImg];
+		[[document paintView] refreshImage:self];
+	}
+	_mainImage = nil;
+	_bufferImage = nil;
+}
+
+- (void)abandonStroke
+{
+	if (isSpraying) {
+		isSpraying = NO;
+		[airbrushTimer invalidate];
+		airbrushTimer = nil;
+		NSBitmapImageRep *bufImg = [[document dataSource] bufferImage];
+		if (bufImg) {
+			[SWImageTools clearImage:bufImg];
+		}
+		_mainImage = nil;
+		_bufferImage = nil;
+	}
 }
 
 - (NSCursor *)cursor
@@ -120,11 +162,9 @@
 
 - (void)tieUpLooseEnds
 {
-	[super tieUpLooseEnds];
 	if (isSpraying) {
 		[self endSpray:airbrushTimer];
 	}
-	
 	[super tieUpLooseEnds];
 }
 
@@ -132,6 +172,13 @@
 - (NSString *)description
 {
 	return @"Airbrush";
+}
+
+- (void)dealloc
+{
+	[airbrushTimer invalidate];
+	airbrushTimer = nil;
+	[super dealloc];
 }
 
 @end
