@@ -19,24 +19,193 @@
 
 #import "SWLayer.h"
 #import "SWImageDataSource.h"
+#import <zlib.h>
 
 // How strongly a box is tinted at rest and when it's under the pointer
 #define kSWPortalRestTint		0.13
 #define kSWPortalHoverTint		0.26
+
+// Safety limits for loading untrusted .compartment archives
+#define kSWMaxPortalDepth		64
+#define kSWMaxLayersPerCanvas	256
+#define kSWMaxPortalsPerCanvas	1024
+
+@interface SWLayer (ArchivePrivate)
+- (NSDictionary *)archiveWithDepth:(NSUInteger)depth;
++ (SWLayer *)layerWithArchive:(NSDictionary *)dict depth:(NSUInteger)depth;
+@end
+
+@interface SWPortal (ArchivePrivate)
+- (NSDictionary *)archiveWithDepth:(NSUInteger)depth;
++ (SWPortal *)portalWithArchive:(NSDictionary *)dict depth:(NSUInteger)depth;
+@end
+
+static NSNumber *SWCheckedNumber(id obj)
+{
+	return [obj isKindOfClass:[NSNumber class]] ? (NSNumber *)obj : nil;
+}
+
+static BOOL SWCheckedDouble(id obj, double *outVal)
+{
+	NSNumber *n = SWCheckedNumber(obj);
+	if (!n)
+		return NO;
+	double v = [n doubleValue];
+	if (!isfinite(v))
+		return NO;
+	if (outVal)
+		*outVal = v;
+	return YES;
+}
+
+static NSString *SWCheckedString(id obj)
+{
+	return [obj isKindOfClass:[NSString class]] ? (NSString *)obj : nil;
+}
+
+static NSData *SWCheckedData(id obj)
+{
+	return [obj isKindOfClass:[NSData class]] ? (NSData *)obj : nil;
+}
+
+static NSArray *SWCheckedArray(id obj)
+{
+	return [obj isKindOfClass:[NSArray class]] ? (NSArray *)obj : nil;
+}
+
+static BOOL SWCheckedRect(id obj, NSRect *outRect, BOOL requirePositiveSize, BOOL capDimension)
+{
+	NSArray *a = SWCheckedArray(obj);
+	if (!a || [a count] < 4)
+		return NO;
+	double x = 0, y = 0, w = 0, h = 0;
+	if (!SWCheckedDouble([a objectAtIndex:0], &x) ||
+		!SWCheckedDouble([a objectAtIndex:1], &y) ||
+		!SWCheckedDouble([a objectAtIndex:2], &w) ||
+		!SWCheckedDouble([a objectAtIndex:3], &h))
+		return NO;
+	if (fabs(x) > 1e9 || fabs(y) > 1e9)
+		return NO;
+	if (w < 0.0 || h < 0.0)
+		return NO;
+	if (requirePositiveSize && (w <= 0.0 || h <= 0.0))
+		return NO;
+	if (capDimension && (w > (double)kSWMaxCanvasDimension || h > (double)kSWMaxCanvasDimension))
+		return NO;
+	if (outRect)
+		*outRect = NSMakeRect(x, y, w, h);
+	return YES;
+}
+
+static NSBitmapImageRep *SWCheckedBitmapRep(id obj)
+{
+	NSData *data = SWCheckedData(obj);
+	if (!data || [data length] == 0)
+		return nil;
+	NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
+	if (![rep isKindOfClass:[NSBitmapImageRep class]])
+		return nil;
+	NSInteger w = [rep pixelsWide];
+	NSInteger h = [rep pixelsHigh];
+	if (w < 1 || h < 1 || w > kSWMaxCanvasDimension || h > kSWMaxCanvasDimension)
+		return nil;
+	uint64_t pixels = (uint64_t)w * (uint64_t)h;
+	if (pixels > kSWMaxCanvasPixels)
+		return nil;
+	return rep;
+}
+
+// Inflates at most expectedBytes from packed; aborts immediately on any excess
+// output so a malicious compressed mask cannot trigger a decompression bomb.
+// Tries raw deflate (-MAX_WBITS, used by NSDataCompressionAlgorithmZlib) first,
+// then standard zlib wrapper (MAX_WBITS) as a fallback.
+static NSData *SWBoundedZlibInflate(NSData *packed, NSUInteger expectedBytes)
+{
+	if (!packed || [packed length] == 0 || expectedBytes == 0 || expectedBytes > kSWMaxCanvasPixels)
+		return nil;
+	if ([packed length] > (NSUInteger)UINT_MAX)
+		return nil;
+
+	int windowBits[2] = { -MAX_WBITS, MAX_WBITS };
+	for (int attempt = 0; attempt < 2; attempt++)
+	{
+		z_stream strm;
+		memset(&strm, 0, sizeof(strm));
+		if (inflateInit2(&strm, windowBits[attempt]) != Z_OK)
+			continue;
+
+		NSMutableData *out = [NSMutableData dataWithLength:expectedBytes];
+		if (!out)
+		{
+			inflateEnd(&strm);
+			return nil;
+		}
+		unsigned char *dst = [out mutableBytes];
+		if (!dst)
+		{
+			inflateEnd(&strm);
+			return nil;
+		}
+
+		strm.next_in = (Bytef *)[packed bytes];
+		strm.avail_in = (uInt)[packed length];
+		NSUInteger produced = 0;
+		BOOL ok = NO;
+
+		while (YES)
+		{
+			if (produced < expectedBytes)
+			{
+				NSUInteger remain = expectedBytes - produced;
+				uInt chunk = (remain > (NSUInteger)UINT_MAX) ? UINT_MAX : (uInt)remain;
+				strm.next_out = dst + produced;
+				strm.avail_out = chunk;
+				uInt prevIn = strm.avail_in;
+				int ret = inflate(&strm, Z_NO_FLUSH);
+				uInt written = chunk - strm.avail_out;
+				produced += written;
+				if (ret == Z_STREAM_END)
+				{
+					ok = (produced == expectedBytes);
+					break;
+				}
+				if (ret != Z_OK)
+					break;
+				if (written == 0 && strm.avail_in == prevIn)
+					break;
+			}
+			else
+			{
+				// Already produced expectedBytes; confirm stream ends with zero extra bytes
+				unsigned char extra = 0;
+				strm.next_out = &extra;
+				strm.avail_out = 1;
+				uInt prevIn = strm.avail_in;
+				int ret = inflate(&strm, Z_NO_FLUSH);
+				if (strm.avail_out == 0)
+					break; // produced more than expectedBytes
+				if (ret == Z_STREAM_END)
+				{
+					ok = YES;
+					break;
+				}
+				if (ret != Z_OK || strm.avail_in == 0 || strm.avail_in == prevIn)
+					break;
+			}
+		}
+
+		inflateEnd(&strm);
+		if (ok)
+			return out;
+	}
+	return nil;
+}
 
 static NSArray *SWArrayFromRect(NSRect r)
 {
 	return [NSArray arrayWithObjects:
 			[NSNumber numberWithDouble:r.origin.x], [NSNumber numberWithDouble:r.origin.y],
 			[NSNumber numberWithDouble:r.size.width], [NSNumber numberWithDouble:r.size.height], nil];
-}
-
-static NSRect SWRectFromArray(NSArray *a)
-{
-	if ([a count] < 4)
-		return NSZeroRect;
-	return NSMakeRect([[a objectAtIndex:0] doubleValue], [[a objectAtIndex:1] doubleValue],
-					  [[a objectAtIndex:2] doubleValue], [[a objectAtIndex:3] doubleValue]);
 }
 
 
@@ -67,13 +236,15 @@ void SWClipToUprightMask(CGContextRef ctx, CGImageRef mask, CGRect rect)
 
 CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 {
+	size_t w = MAX(pixelsWide, (size_t)1);
+	size_t h = MAX(pixelsHigh, (size_t)1);
 	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-	CGContextRef ctx = CGBitmapContextCreate(NULL, MAX(pixelsWide, 1), MAX(pixelsHigh, 1), 8, 0, space,
+	CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, space,
 											 (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
 	CGColorSpaceRelease(space);
 	if (ctx)
 	{
-		CGContextTranslateCTM(ctx, 0, pixelsHigh);
+		CGContextTranslateCTM(ctx, 0, (CGFloat)h);
 		CGContextScaleCTM(ctx, 1.0, -1.0);
 	}
 	return ctx;
@@ -100,8 +271,9 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		dataSource = [ds retain];
 		portals = [[NSMutableArray alloc] init];
 		undoManager = [[NSUndoManager alloc] init];
-		NSNumber *undo = [[NSUserDefaults standardUserDefaults] objectForKey:@"UndoLevels"];
-		[undoManager setLevelsOfUndo:[undo integerValue]];
+		NSNumber *undo = SWCheckedNumber([[NSUserDefaults standardUserDefaults] objectForKey:@"UndoLevels"]);
+		NSInteger levels = undo ? MAX(0, [undo integerValue]) : 0;
+		[undoManager setLevelsOfUndo:(NSUInteger)levels];
 		nextPortalNumber = 1;
 	}
 	return self;
@@ -123,7 +295,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 - (NSString *)displayName
 {
 	if (portal)
-		return [portal name];
+		return [portal name] ? [portal name] : NSLocalizedString(@"Box", nil);
 	return NSLocalizedString(@"Canvas", @"Name of the top-level canvas");
 }
 
@@ -160,6 +332,8 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 
 - (void)addPortal:(SWPortal *)p
 {
+	if (!p)
+		return;
 	[portals addObject:p];
 	[[p child] setParent:self];
 	[[p child] setPortal:p];
@@ -168,7 +342,10 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 
 - (void)removePortal:(SWPortal *)p
 {
+	if (!p)
+		return;
 	[[p retain] autorelease];
+	[[p child] setParent:nil];
 	[portals removeObject:p];
 }
 
@@ -212,7 +389,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	}
 
 	[self drawPortalsInContext:ctx worldRect:worldRect highlighting:highlighted];
-	
+
 	CGContextRestoreGState(ctx);
 }
 
@@ -226,7 +403,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		NSRect b = [p bounds];
 		if (!NSIntersectsRect(b, worldRect))
 			continue;
-		
+
 		CGContextSaveGState(ctx);
 		SWClipToUprightMask(ctx, [p maskImage], NSRectToCGRect(b));
 		CGFloat alpha = (p == highlighted) ? kSWPortalHoverTint : kSWPortalRestTint;
@@ -241,6 +418,15 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 
 - (NSDictionary *)archive
 {
+	return [self archiveWithDepth:0];
+}
+
+
+- (NSDictionary *)archiveWithDepth:(NSUInteger)depth
+{
+	if (depth > kSWMaxPortalDepth)
+		return nil;
+
 	NSMutableDictionary *dict = [NSMutableDictionary dictionary];
 
 	// The Background is "pixels", as it always was; layers above it go in
@@ -288,7 +474,11 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 
 	NSMutableArray *portalArchives = [NSMutableArray array];
 	for (SWPortal *p in portals)
-		[portalArchives addObject:[p archive]];
+	{
+		NSDictionary *pa = [p archiveWithDepth:depth + 1];
+		if (pa)
+			[portalArchives addObject:pa];
+	}
 	[dict setObject:portalArchives forKey:@"portals"];
 	return dict;
 }
@@ -296,83 +486,149 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 
 + (SWLayer *)layerWithArchive:(NSDictionary *)dict
 {
-	if (![dict isKindOfClass:[NSDictionary class]])
+	return [self layerWithArchive:dict depth:0];
+}
+
+
++ (SWLayer *)layerWithArchive:(NSDictionary *)dict depth:(NSUInteger)depth
+{
+	if (depth > kSWMaxPortalDepth || ![dict isKindOfClass:[NSDictionary class]])
 		return nil;
 
-	NSRect frame = SWRectFromArray([dict objectForKey:@"frame"]);
-	NSData *png = [dict objectForKey:@"pixels"];
-	NSBitmapImageRep *rep = png ? [NSBitmapImageRep imageRepWithData:png] : nil;
+	NSRect frame = NSZeroRect;
+	if (SWCheckedRect([dict objectForKey:@"frame"], &frame, NO, YES))
+	{
+		frame = NSIntegralRect(frame);
+		if (NSWidth(frame) > kSWMaxCanvasDimension || NSHeight(frame) > kSWMaxCanvasDimension ||
+			(uint64_t)NSWidth(frame) * (uint64_t)NSHeight(frame) > kSWMaxCanvasPixels)
+			frame = NSZeroRect;
+	}
+	else
+	{
+		frame = NSZeroRect;
+	}
+
+	id pngObj = [dict objectForKey:@"pixels"];
+	NSBitmapImageRep *rep = nil;
+	if (pngObj)
+	{
+		rep = SWCheckedBitmapRep(pngObj);
+		if (!rep)
+			return nil;
+	}
 
 	// Files from before canvases had colours were always white
-	NSArray *rgba = [dict objectForKey:@"canvasColor"];
-	NSColor *canvasColor = ([rgba count] == 4)
-		? [NSColor colorWithCalibratedRed:[[rgba objectAtIndex:0] doubleValue] green:[[rgba objectAtIndex:1] doubleValue]
-									 blue:[[rgba objectAtIndex:2] doubleValue] alpha:[[rgba objectAtIndex:3] doubleValue]]
-		: [NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:1];
-	
+	NSColor *canvasColor = [NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:1];
+	NSArray *rgba = SWCheckedArray([dict objectForKey:@"canvasColor"]);
+	if (rgba && [rgba count] == 4)
+	{
+		double cr = 1, cg = 1, cb = 1, ca = 1;
+		if (SWCheckedDouble([rgba objectAtIndex:0], &cr) &&
+			SWCheckedDouble([rgba objectAtIndex:1], &cg) &&
+			SWCheckedDouble([rgba objectAtIndex:2], &cb) &&
+			SWCheckedDouble([rgba objectAtIndex:3], &ca))
+		{
+			cr = MIN(1.0, MAX(0.0, cr));
+			cg = MIN(1.0, MAX(0.0, cg));
+			cb = MIN(1.0, MAX(0.0, cb));
+			ca = MIN(1.0, MAX(0.0, ca));
+			canvasColor = [NSColor colorWithCalibratedRed:cr green:cg blue:cb alpha:ca];
+		}
+	}
+
 	SWImageDataSource *ds = nil;
 	if (rep)
-		ds = [[SWImageDataSource alloc] initWithBitmap:rep atOrigin:frame.origin];
+		ds = [[SWImageDataSource alloc] initWithBitmap:rep atOrigin:frame.origin canvasColor:canvasColor];
 	else
-		ds = [[SWImageDataSource alloc] initWithWorldRect:NSIsEmptyRect(frame) ? NSMakeRect(0, 0, 512, 512) : frame];
-
-	[ds setCanvasColor:canvasColor];
+		ds = [[SWImageDataSource alloc] initWithWorldRect:(NSIsEmptyRect(frame) ? NSMakeRect(0, 0, 512, 512) : frame)
+											  canvasColor:canvasColor];
+	if (!ds)
+		return nil;
 
 	SWPaintLayer *background = [[ds paintLayers] objectAtIndex:0];
-	if ([[dict objectForKey:@"backgroundName"] isKindOfClass:[NSString class]])
-		[background setName:[dict objectForKey:@"backgroundName"]];
-	if ([dict objectForKey:@"backgroundVisible"])
-		[background setVisible:[[dict objectForKey:@"backgroundVisible"] boolValue]];
-	NSArray *above = [dict objectForKey:@"layers"];
-	if ([above isKindOfClass:[NSArray class]])
+	NSString *bgName = SWCheckedString([dict objectForKey:@"backgroundName"]);
+	if (bgName)
+		[background setName:bgName];
+	NSNumber *bgVis = SWCheckedNumber([dict objectForKey:@"backgroundVisible"]);
+	if (bgVis)
+		[background setVisible:[bgVis boolValue]];
+
+	NSArray *above = SWCheckedArray([dict objectForKey:@"layers"]);
+	if (above)
 	{
-		for (NSDictionary *ld in above)
+		for (id item in above)
 		{
-			if (![ld isKindOfClass:[NSDictionary class]])
+			if ([ds layerCount] >= kSWMaxLayersPerCanvas)
+				break;
+			if (![item isKindOfClass:[NSDictionary class]])
 				continue;
-			NSString *name = [ld objectForKey:@"name"];
-			SWPaintLayer *sheet = [ds makeLayerNamed:[name isKindOfClass:[NSString class]] ? name : @""];
-			NSData *lpng = [ld objectForKey:@"pixels"];
-			NSBitmapImageRep *lrep = lpng ? [NSBitmapImageRep imageRepWithData:lpng] : nil;
-			if (lrep)
-				[SWImageTools drawToImage:[sheet bitmap] fromImage:lrep withComposition:NO];
-			if ([ld objectForKey:@"visible"])
-				[sheet setVisible:[[ld objectForKey:@"visible"] boolValue]];
+			NSDictionary *ld = (NSDictionary *)item;
+			NSString *name = SWCheckedString([ld objectForKey:@"name"]);
+			SWPaintLayer *sheet = [ds makeLayerNamed:(name ? name : @"")];
+			if (!sheet || ![sheet bitmap])
+				continue;
+			id lpngObj = [ld objectForKey:@"pixels"];
+			if (lpngObj)
+			{
+				NSBitmapImageRep *lrep = SWCheckedBitmapRep(lpngObj);
+				if (lrep)
+					[SWImageTools drawToImage:[sheet bitmap] fromImage:lrep withComposition:NO];
+			}
+			NSNumber *vis = SWCheckedNumber([ld objectForKey:@"visible"]);
+			if (vis)
+				[sheet setVisible:[vis boolValue]];
 			[ds insertLayer:sheet atIndex:[ds layerCount]];
 		}
 	}
-	if ([dict objectForKey:@"activeLayer"])
-		[ds setActiveLayerIndex:[[dict objectForKey:@"activeLayer"] integerValue]];
-	if ([dict objectForKey:@"nextLayerNumber"])
-		[ds setNextLayerNumber:MAX(1, [[dict objectForKey:@"nextLayerNumber"] integerValue])];
+
+	NSNumber *activeLayerNum = SWCheckedNumber([dict objectForKey:@"activeLayer"]);
+	if (activeLayerNum)
+		[ds setActiveLayerIndex:[activeLayerNum integerValue]];
+	NSNumber *nextLayerNum = SWCheckedNumber([dict objectForKey:@"nextLayerNumber"]);
+	if (nextLayerNum)
+		[ds setNextLayerNumber:MAX(1, [nextLayerNum integerValue])];
 	else
-		[ds setNextLayerNumber:[ds layerCount]];
+		[ds setNextLayerNumber:(NSInteger)[ds layerCount]];
 
 	SWLayer *layer = [[[SWLayer alloc] initWithDataSource:ds] autorelease];
 	[ds release];
+	if (!layer)
+		return nil;
 
-	NSNumber *next = [dict objectForKey:@"nextPortalNumber"];
+	NSNumber *next = SWCheckedNumber([dict objectForKey:@"nextPortalNumber"]);
 	if (next)
 		layer->nextPortalNumber = MAX(1, [next integerValue]);
 
-	NSArray *view = [dict objectForKey:@"view"];
-	if ([view count] == 3)
+	NSArray *view = SWCheckedArray([dict objectForKey:@"view"]);
+	if (view && [view count] == 3)
 	{
-		SWViewState state;
-		state.center = NSMakePoint([[view objectAtIndex:0] doubleValue], [[view objectAtIndex:1] doubleValue]);
-		state.scale = [[view objectAtIndex:2] doubleValue];
-		if (state.scale > 0)
+		double vx = 0, vy = 0, vs = 0;
+		if (SWCheckedDouble([view objectAtIndex:0], &vx) &&
+			SWCheckedDouble([view objectAtIndex:1], &vy) &&
+			SWCheckedDouble([view objectAtIndex:2], &vs) &&
+			vs > 0.0)
 		{
+			SWViewState state;
+			state.center = NSMakePoint(vx, vy);
+			state.scale = MIN(64.0, MAX(0.05, vs));
 			[layer setViewState:state];
 			[layer setHasViewState:YES];
 		}
 	}
 
-	for (NSDictionary *pd in [dict objectForKey:@"portals"])
+	NSArray *portalList = SWCheckedArray([dict objectForKey:@"portals"]);
+	if (portalList)
 	{
-		SWPortal *p = [SWPortal portalWithArchive:pd];
-		if (p)
-			[layer addPortal:p];
+		for (id item in portalList)
+		{
+			if ([[layer portals] count] >= kSWMaxPortalsPerCanvas)
+				break;
+			if (![item isKindOfClass:[NSDictionary class]])
+				continue;
+			SWPortal *p = [SWPortal portalWithArchive:(NSDictionary *)item depth:depth + 1];
+			if (p)
+				[layer addPortal:p];
+		}
 	}
 	return layer;
 }
@@ -414,10 +670,56 @@ static inline BOOL SWPixelMatches(uint32_t a, uint32_t b, int tolerance)
 	return YES;
 }
 
+typedef struct {
+	NSInteger *items;
+	size_t len;
+	size_t cap;
+} SWPointStack;
+
+static BOOL SWPointStackInit(SWPointStack *s, size_t initialCap)
+{
+	s->items = malloc(sizeof(NSInteger) * 2 * initialCap);
+	if (!s->items)
+	{
+		s->len = 0;
+		s->cap = 0;
+		return NO;
+	}
+	s->len = 0;
+	s->cap = initialCap;
+	return YES;
+}
+
+static BOOL SWPointStackPush(SWPointStack *s, NSInteger px, NSInteger py)
+{
+	if (s->len == s->cap)
+	{
+		size_t newCap = 0;
+		size_t newBytes = 0;
+		if (__builtin_mul_overflow(s->cap, (size_t)2, &newCap) ||
+			__builtin_mul_overflow(newCap, sizeof(NSInteger) * 2, &newBytes))
+			return NO;
+		NSInteger *grown = realloc(s->items, newBytes);
+		if (!grown)
+			return NO;
+		s->items = grown;
+		s->cap = newCap;
+	}
+	s->items[2 * s->len] = px;
+	s->items[2 * s->len + 1] = py;
+	s->len++;
+	return YES;
+}
+
+static void SWPointStackFree(SWPointStack *s)
+{
+	free(s->items);
+	s->items = NULL;
+	s->len = 0;
+	s->cap = 0;
+}
+
 #define PIXEL(x, y) (*(uint32_t *)(data + (h - 1 - (y)) * bpr + (x) * 4))
-#define PUSH(px, py) do { \
-	if (stackLen == stackCap) { stackCap *= 2; stack = realloc(stack, sizeof(NSInteger) * 2 * stackCap); } \
-	stack[2 * stackLen] = (px); stack[2 * stackLen + 1] = (py); stackLen++; } while (0)
 
 // Scanline flood fill of everything that looks like the pixel at (sx, sy).
 // Returns a pixelsWide * pixelsHigh map with 1s in the region (free() it), or
@@ -426,50 +728,94 @@ static inline BOOL SWPixelMatches(uint32_t a, uint32_t b, int tolerance)
 static unsigned char *SWFloodEnclosedRegion(NSBitmapImageRep *image, NSInteger sx, NSInteger sy,
 											int tolerance, NSInteger bbox[4])
 {
+	if (!image || [image isPlanar] || [image bitsPerPixel] != 32)
+		return NULL;
 	NSInteger w = [image pixelsWide];
 	NSInteger h = [image pixelsHigh];
 	NSInteger bpr = [image bytesPerRow];
 	unsigned char *data = [image bitmapData];
-	if (sx < 0 || sy < 0 || sx >= w || sy >= h || [image bitsPerPixel] != 32)
+	if (w <= 0 || h <= 0 || bpr <= 0 || !data || sx < 0 || sy < 0 || sx >= w || sy >= h)
 		return NULL;
-	
+
+	size_t regionBytes = 0;
+	if (__builtin_mul_overflow((size_t)w, (size_t)h, &regionBytes))
+		return NULL;
+
 	uint32_t seed = PIXEL(sx, sy);
-	unsigned char *region = calloc(w * h, 1);
-	NSInteger stackCap = 4096, stackLen = 0;
-	NSInteger *stack = malloc(sizeof(NSInteger) * 2 * stackCap);
-	BOOL touchesEdge = NO;
-	NSInteger minX = sx, maxX = sx, minY = sy, maxY = sy;
-	
-	PUSH(sx, sy);
-	while (stackLen > 0 && !touchesEdge)
+	unsigned char *region = calloc(regionBytes, 1);
+	if (!region)
+		return NULL;
+
+	SWPointStack stack;
+	if (!SWPointStackInit(&stack, 4096))
 	{
-		stackLen--;
-		NSInteger x = stack[2 * stackLen], y = stack[2 * stackLen + 1];
-		if (region[y * w + x] || !SWPixelMatches(PIXEL(x, y), seed, tolerance))
+		free(region);
+		return NULL;
+	}
+
+	BOOL touchesEdge = NO;
+	BOOL oom = NO;
+	NSInteger minX = sx, maxX = sx, minY = sy, maxY = sy;
+
+	if (!SWPointStackPush(&stack, sx, sy))
+		oom = YES;
+
+	while (stack.len > 0 && !touchesEdge && !oom)
+	{
+		stack.len--;
+		NSInteger x = stack.items[2 * stack.len];
+		NSInteger y = stack.items[2 * stack.len + 1];
+		if (region[(size_t)y * (size_t)w + (size_t)x] || !SWPixelMatches(PIXEL(x, y), seed, tolerance))
 			continue;
-		
+
 		NSInteger left = x, right = x;
-		while (left > 0 && !region[y * w + left - 1] && SWPixelMatches(PIXEL(left - 1, y), seed, tolerance))
+		while (left > 0 && !region[(size_t)y * (size_t)w + (size_t)(left - 1)] && SWPixelMatches(PIXEL(left - 1, y), seed, tolerance))
 			left--;
-		while (right < w - 1 && !region[y * w + right + 1] && SWPixelMatches(PIXEL(right + 1, y), seed, tolerance))
+		while (right < w - 1 && !region[(size_t)y * (size_t)w + (size_t)(right + 1)] && SWPixelMatches(PIXEL(right + 1, y), seed, tolerance))
 			right++;
-		
+
 		if (left == 0 || right == w - 1 || y == 0 || y == h - 1)
+		{
 			touchesEdge = YES;
-		
+			break;
+		}
+
 		minX = MIN(minX, left); maxX = MAX(maxX, right);
 		minY = MIN(minY, y); maxY = MAX(maxY, y);
-		
+
 		for (NSInteger i = left; i <= right; i++)
+			region[(size_t)y * (size_t)w + (size_t)i] = 1;
+
+		for (int dir = -1; dir <= 1; dir += 2)
 		{
-			region[y * w + i] = 1;
-			if (y > 0 && !region[(y - 1) * w + i]) PUSH(i, y - 1);
-			if (y < h - 1 && !region[(y + 1) * w + i]) PUSH(i, y + 1);
+			NSInteger ny = y + dir;
+			if (ny < 0 || ny >= h)
+				continue;
+			BOOL inSpan = NO;
+			for (NSInteger i = left; i <= right; i++)
+			{
+				BOOL match = !region[(size_t)ny * (size_t)w + (size_t)i] && SWPixelMatches(PIXEL(i, ny), seed, tolerance);
+				if (match && !inSpan)
+				{
+					if (!SWPointStackPush(&stack, i, ny))
+					{
+						oom = YES;
+						break;
+					}
+					inSpan = YES;
+				}
+				else if (!match)
+				{
+					inSpan = NO;
+				}
+			}
+			if (oom)
+				break;
 		}
 	}
-	free(stack);
-	
-	if (touchesEdge)
+	SWPointStackFree(&stack);
+
+	if (touchesEdge || oom)
 	{
 		free(region);
 		return NULL;
@@ -481,10 +827,13 @@ static unsigned char *SWFloodEnclosedRegion(NSBitmapImageRep *image, NSInteger s
 
 BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 {
+	if (!image || !isfinite(imagePoint.x) || !isfinite(imagePoint.y))
+		return NO;
 	NSInteger bbox[4];
 	unsigned char *region = SWFloodEnclosedRegion(image, (NSInteger)floor(imagePoint.x), (NSInteger)floor(imagePoint.y), 0, bbox);
+	BOOL enclosed = (region != NULL);
 	free(region);
-	return region != NULL;
+	return enclosed;
 }
 
 
@@ -493,8 +842,13 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 						  viewportSize:(NSSize)viewport
 							  reason:(NSString **)reason
 {
+	if (!ds || !isfinite(point.x) || !isfinite(point.y))
+		return nil;
+
 	// Whatever outline you can see makes the box, whichever layer it's on
 	NSBitmapImageRep *image = [ds visibleImage];
+	if (!image)
+		return nil;
 	NSInteger w = [image pixelsWide];
 	NSInteger bbox[4];
 	unsigned char *region = SWFloodEnclosedRegion(image, (NSInteger)floor(point.x), (NSInteger)floor(point.y), 48, bbox);
@@ -504,14 +858,10 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 		return nil;
 	}
 	NSInteger minX = bbox[0], minY = bbox[1], maxX = bbox[2], maxY = bbox[3];
-	NSInteger stackCap = 4096, stackLen = 0;
-	NSInteger *stack = malloc(sizeof(NSInteger) * 2 * stackCap);
-	
 	NSInteger bw = maxX - minX + 1, bh = maxY - minY + 1;
 	if (bw < 8 || bh < 8)
 	{
 		free(region);
-		free(stack);
 		if (reason) *reason = NSLocalizedString(@"That shape is too small to be a dream box.", nil);
 		return nil;
 	}
@@ -519,32 +869,99 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 	// Fill in the holes: anything inside the shape that isn't reachable from
 	// outside it (writing, doodles) belongs to the box too.
 	NSInteger ex0 = minX - 1, ey0 = minY - 1;
-	NSInteger ew = bw + 2, eh = bh + 2;
-	unsigned char *outside = calloc(ew * eh, 1);
-	stackLen = 0;
-	for (NSInteger i = 0; i < ew; i++) { PUSH(i, 0); PUSH(i, eh - 1); }
-	for (NSInteger j = 0; j < eh; j++) { PUSH(0, j); PUSH(ew - 1, j); }
-	while (stackLen > 0)
+	size_t ew = (size_t)bw + 2, eh = (size_t)bh + 2;
+	size_t outsideBytes = 0, maskBytes = 0;
+	if (__builtin_mul_overflow(ew, eh, &outsideBytes) ||
+		__builtin_mul_overflow((size_t)bw, (size_t)bh, &maskBytes))
 	{
-		stackLen--;
-		NSInteger lx = stack[2 * stackLen], ly = stack[2 * stackLen + 1];
-		if (lx < 0 || ly < 0 || lx >= ew || ly >= eh)
-			continue;
-		if (outside[ly * ew + lx] || region[(ly + ey0) * w + (lx + ex0)])
-			continue;
-		outside[ly * ew + lx] = 1;
-		PUSH(lx + 1, ly); PUSH(lx - 1, ly); PUSH(lx, ly + 1); PUSH(lx, ly - 1);
+		free(region);
+		return nil;
 	}
 
-	NSMutableData *maskData = [NSMutableData dataWithLength:bw * bh];
-	unsigned char *m = [maskData mutableBytes];
+	unsigned char *outside = calloc(outsideBytes, 1);
+	SWPointStack stack;
+	if (!outside || !SWPointStackInit(&stack, 4096))
+	{
+		free(outside);
+		free(region);
+		return nil;
+	}
+
+	BOOL oom = NO;
+	for (NSInteger i = 0; i < (NSInteger)ew && !oom; i++)
+	{
+		NSInteger ys[2] = { 0, (NSInteger)eh - 1 };
+		for (int k = 0; k < 2; k++)
+		{
+			NSInteger ly = ys[k];
+			size_t idx = (size_t)ly * ew + (size_t)i;
+			if (!outside[idx] && !region[(size_t)(ly + ey0) * (size_t)w + (size_t)(i + ex0)])
+			{
+				outside[idx] = 1;
+				if (!SWPointStackPush(&stack, i, ly)) { oom = YES; break; }
+			}
+		}
+	}
+	for (NSInteger j = 1; j < (NSInteger)eh - 1 && !oom; j++)
+	{
+		NSInteger xs[2] = { 0, (NSInteger)ew - 1 };
+		for (int k = 0; k < 2; k++)
+		{
+			NSInteger lx = xs[k];
+			size_t idx = (size_t)j * ew + (size_t)lx;
+			if (!outside[idx] && !region[(size_t)(j + ey0) * (size_t)w + (size_t)(lx + ex0)])
+			{
+				outside[idx] = 1;
+				if (!SWPointStackPush(&stack, lx, j)) { oom = YES; break; }
+			}
+		}
+	}
+
+	static const NSInteger dx4[4] = { 1, -1, 0, 0 };
+	static const NSInteger dy4[4] = { 0, 0, 1, -1 };
+	while (stack.len > 0 && !oom)
+	{
+		stack.len--;
+		NSInteger lx = stack.items[2 * stack.len];
+		NSInteger ly = stack.items[2 * stack.len + 1];
+		for (int d = 0; d < 4; d++)
+		{
+			NSInteger nx = lx + dx4[d];
+			NSInteger ny = ly + dy4[d];
+			if (nx < 0 || ny < 0 || nx >= (NSInteger)ew || ny >= (NSInteger)eh)
+				continue;
+			size_t nidx = (size_t)ny * ew + (size_t)nx;
+			if (outside[nidx] || region[(size_t)(ny + ey0) * (size_t)w + (size_t)(nx + ex0)])
+				continue;
+			outside[nidx] = 1;
+			if (!SWPointStackPush(&stack, nx, ny))
+			{
+				oom = YES;
+				break;
+			}
+		}
+	}
+
+	SWPointStackFree(&stack);
+	free(region);
+	if (oom)
+	{
+		free(outside);
+		return nil;
+	}
+
+	NSMutableData *maskData = [NSMutableData dataWithLength:maskBytes];
+	unsigned char *m = maskData ? [maskData mutableBytes] : NULL;
+	if (!m)
+	{
+		free(outside);
+		return nil;
+	}
 	for (NSInteger r = 0; r < bh; r++)
 		for (NSInteger c = 0; c < bw; c++)
-			m[r * bw + c] = outside[(r + 1) * ew + (c + 1)] ? 0 : 255;
+			m[(size_t)r * (size_t)bw + (size_t)c] = outside[(size_t)(r + 1) * ew + (size_t)(c + 1)] ? 0 : 255;
 
 	free(outside);
-	free(region);
-	free(stack);
 
 	SWPortal *p = [[[SWPortal alloc] init] autorelease];
 	NSPoint o = [ds origin];
@@ -556,21 +973,26 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 	CGFloat k = MIN(viewport.width / bw, viewport.height / bh);
 	if (!isfinite(k) || k <= 0)
 		k = 1.0;
-	p->homeRect = NSMakeRect(-round(bw * k / 2), -round(bh * k / 2), round(bw * k), round(bh * k));
+	CGFloat hw = MAX(1.0, round(bw * k));
+	CGFloat hh = MAX(1.0, round(bh * k));
+	p->homeRect = NSMakeRect(-round(hw / 2.0), -round(hh / 2.0), hw, hh);
 	return p;
 }
 
 
 - (BOOL)containsWorldPoint:(NSPoint)point
 {
-	if (!NSPointInRect(point, bounds))
+	if (!mask || !isfinite(point.x) || !isfinite(point.y) || !NSPointInRect(point, bounds))
 		return NO;
 	NSInteger c = (NSInteger)floor(point.x - NSMinX(bounds));
 	NSInteger r = (NSInteger)floor(point.y - NSMinY(bounds));
 	NSInteger bw = (NSInteger)NSWidth(bounds), bh = (NSInteger)NSHeight(bounds);
 	if (c < 0 || r < 0 || c >= bw || r >= bh)
 		return NO;
-	return ((const unsigned char *)[mask bytes])[r * bw + c] != 0;
+	NSUInteger idx = (NSUInteger)r * (NSUInteger)bw + (NSUInteger)c;
+	if (idx >= [mask length])
+		return NO;
+	return ((const unsigned char *)[mask bytes])[idx] != 0;
 }
 
 
@@ -579,12 +1001,17 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 	if (!maskImage && mask)
 	{
 		size_t bw = (size_t)NSWidth(bounds), bh = (size_t)NSHeight(bounds);
-		CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
-		CGDataProviderRef provider = CGDataProviderCreateWithCFData((CFDataRef)mask);
-		maskImage = CGImageCreate(bw, bh, 8, 8, bw, gray, (CGBitmapInfo)kCGImageAlphaNone, provider, NULL, false,
-								  kCGRenderingIntentDefault);
-		CGDataProviderRelease(provider);
-		CGColorSpaceRelease(gray);
+		size_t expected = 0;
+		if (bw > 0 && bh > 0 && !__builtin_mul_overflow(bw, bh, &expected) && expected <= [mask length])
+		{
+			CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+			CGDataProviderRef provider = CGDataProviderCreateWithCFData((CFDataRef)mask);
+			if (gray && provider)
+				maskImage = CGImageCreate(bw, bh, 8, 8, bw, gray, (CGBitmapInfo)kCGImageAlphaNone, provider, NULL, false,
+										  kCGRenderingIntentDefault);
+			if (provider) CGDataProviderRelease(provider);
+			if (gray) CGColorSpaceRelease(gray);
+		}
 	}
 	return maskImage;
 }
@@ -592,17 +1019,12 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 
 - (CGAffineTransform)childToParentTransform
 {
-	CGFloat s = NSWidth(bounds) / NSWidth(homeRect);
+	CGFloat hw = NSWidth(homeRect);
+	CGFloat s = (hw > 0.0) ? (NSWidth(bounds) / hw) : 1.0;
 	CGAffineTransform t = CGAffineTransformMakeTranslation(NSMinX(bounds), NSMinY(bounds));
 	t = CGAffineTransformScale(t, s, s);
 	t = CGAffineTransformTranslate(t, -NSMinX(homeRect), -NSMinY(homeRect));
 	return t;
-}
-
-
-- (NSPoint)parentPointFromChildPoint:(NSPoint)p
-{
-	return NSPointFromCGPoint(CGPointApplyAffineTransform(NSPointToCGPoint(p), [self childToParentTransform]));
 }
 
 
@@ -614,46 +1036,113 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 
 - (NSDictionary *)archive
 {
+	return [self archiveWithDepth:0];
+}
+
+
+- (NSDictionary *)archiveWithDepth:(NSUInteger)depth
+{
+	if (depth > kSWMaxPortalDepth)
+		return nil;
+
 	NSMutableDictionary *dict = [NSMutableDictionary dictionary];
 	[dict setObject:SWArrayFromRect(bounds) forKey:@"bounds"];
 	[dict setObject:SWArrayFromRect(homeRect) forKey:@"home"];
-	NSData *packed = [mask compressedDataUsingAlgorithm:NSDataCompressionAlgorithmZlib error:NULL];
-	[dict setObject:(packed ? packed : mask) forKey:@"mask"];
+	if (mask)
+	{
+		NSData *packed = [mask compressedDataUsingAlgorithm:NSDataCompressionAlgorithmZlib error:NULL];
+		if (packed && [packed length] < [mask length])
+		{
+			[dict setObject:packed forKey:@"mask"];
+			[dict setObject:[NSNumber numberWithBool:YES] forKey:@"maskCompressed"];
+		}
+		else
+		{
+			[dict setObject:mask forKey:@"mask"];
+			[dict setObject:[NSNumber numberWithBool:NO] forKey:@"maskCompressed"];
+		}
+	}
 	if (name)
 		[dict setObject:name forKey:@"name"];
 	if (child)
-		[dict setObject:[child archive] forKey:@"child"];
+	{
+		NSDictionary *childArchive = [child archiveWithDepth:depth];
+		if (childArchive)
+			[dict setObject:childArchive forKey:@"child"];
+	}
 	return dict;
 }
 
 
 + (SWPortal *)portalWithArchive:(NSDictionary *)dict
 {
-	if (![dict isKindOfClass:[NSDictionary class]])
+	return [self portalWithArchive:dict depth:0];
+}
+
+
++ (SWPortal *)portalWithArchive:(NSDictionary *)dict depth:(NSUInteger)depth
+{
+	if (depth > kSWMaxPortalDepth || ![dict isKindOfClass:[NSDictionary class]])
 		return nil;
 
-	NSRect b = NSIntegralRect(SWRectFromArray([dict objectForKey:@"bounds"]));
-	NSRect home = SWRectFromArray([dict objectForKey:@"home"]);
-	NSData *packed = [dict objectForKey:@"mask"];
-	NSUInteger expected = (NSUInteger)(NSWidth(b) * NSHeight(b));
-	if (NSIsEmptyRect(b) || NSIsEmptyRect(home) || !packed)
+	NSRect b = NSZeroRect;
+	if (!SWCheckedRect([dict objectForKey:@"bounds"], &b, YES, YES))
+		return nil;
+	b = NSIntegralRect(b);
+	if (NSWidth(b) < 1.0 || NSHeight(b) < 1.0 ||
+		NSWidth(b) > (CGFloat)kSWMaxCanvasDimension || NSHeight(b) > (CGFloat)kSWMaxCanvasDimension)
 		return nil;
 
-	NSData *raw = packed;
-	if ([packed length] != expected)
-		raw = [packed decompressedDataUsingAlgorithm:NSDataCompressionAlgorithmZlib error:NULL];
-	if ([raw length] != expected)
+	NSUInteger bw = (NSUInteger)NSWidth(b);
+	NSUInteger bh = (NSUInteger)NSHeight(b);
+	NSUInteger expected = 0;
+	if (__builtin_mul_overflow(bw, bh, &expected) || expected == 0 || expected > kSWMaxCanvasPixels)
+		return nil;
+
+	NSRect home = NSZeroRect;
+	if (!SWCheckedRect([dict objectForKey:@"home"], &home, YES, NO))
+		return nil;
+	if (NSWidth(home) > 1e7 || NSHeight(home) > 1e7)
+		return nil;
+
+	NSData *packed = SWCheckedData([dict objectForKey:@"mask"]);
+	if (!packed)
+		return nil;
+
+	NSData *raw = nil;
+	NSNumber *compressedFlag = SWCheckedNumber([dict objectForKey:@"maskCompressed"]);
+	if (compressedFlag)
+	{
+		if ([compressedFlag boolValue])
+			raw = SWBoundedZlibInflate(packed, expected);
+		else
+			raw = packed;
+	}
+	else
+	{
+		// Legacy files without maskCompressed key
+		if ([packed length] == expected)
+			raw = packed;
+		else
+			raw = SWBoundedZlibInflate(packed, expected);
+	}
+	if (!raw || [raw length] != expected)
 		return nil;
 
 	SWPortal *p = [[[SWPortal alloc] init] autorelease];
 	p->bounds = b;
 	p->homeRect = home;
 	p->mask = [raw retain];
-	[p setName:[dict objectForKey:@"name"]];
+	NSString *portalName = SWCheckedString([dict objectForKey:@"name"]);
+	[p setName:(portalName ? portalName : NSLocalizedString(@"Box", nil))];
 
-	NSDictionary *childDict = [dict objectForKey:@"child"];
-	if (childDict)
-		[p setChild:[SWLayer layerWithArchive:childDict]];
+	id childObj = [dict objectForKey:@"child"];
+	if ([childObj isKindOfClass:[NSDictionary class]])
+	{
+		SWLayer *childLayer = [SWLayer layerWithArchive:(NSDictionary *)childObj depth:depth];
+		if (childLayer)
+			[p setChild:childLayer];
+	}
 	return p;
 }
 

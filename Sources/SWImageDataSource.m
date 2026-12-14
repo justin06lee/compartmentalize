@@ -26,10 +26,21 @@
 // edge doesn't reallocate on every mouse-down.
 #define kSWGrowthChunk 512.0
 
+static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
+{
+	if (!isfinite(width) || !isfinite(height))
+		return NO;
+	if (width < 1.0 || height < 1.0 ||
+		width > (CGFloat)kSWMaxCanvasDimension || height > (CGFloat)kSWMaxCanvasDimension)
+		return NO;
+	uint64_t w = (uint64_t)width;
+	uint64_t h = (uint64_t)height;
+	return w > 0 && h > 0 && (w * h) <= kSWMaxCanvasPixels;
+}
+
 
 @implementation SWPaintLayer
 
-@synthesize bitmap;
 @synthesize name;
 @synthesize visible;
 @synthesize bitmapOrigin;
@@ -41,6 +52,22 @@
 	if (self)
 		visible = YES;
 	return self;
+}
+
+- (NSBitmapImageRep *)bitmap
+{
+	return bitmap;
+}
+
+- (void)setBitmap:(NSBitmapImageRep *)newBitmap
+{
+	if (bitmap != newBitmap)
+	{
+		[newBitmap retain];
+		[bitmap release];
+		bitmap = newBitmap;
+	}
+	[tiles invalidateAll];
 }
 
 - (void)dealloc
@@ -55,7 +82,7 @@
 
 
 @interface SWImageDataSource (Private)
-- (void)reframeTo:(NSRect)frame;
+- (BOOL)reframeTo:(NSRect)frame;
 @end
 
 
@@ -67,6 +94,17 @@
 @synthesize canvasColor;
 @synthesize nextLayerNumber;
 
+- (void)setCanvasColor:(NSColor *)newColor
+{
+	if (canvasColor != newColor)
+	{
+		[newColor retain];
+		[canvasColor release];
+		canvasColor = newColor;
+	}
+	canvasPixelValid = NO;
+}
+
 // -----------------------------------------------------------------------------
 //  Initializers
 // -----------------------------------------------------------------------------
@@ -75,6 +113,8 @@
 {
 	NSBitmapImageRep *rep = nil;
 	[SWImageTools initImageRep:&rep withSize:s];
+	if (!rep)
+		return nil;
 	SWLockFocus(rep);
 	[canvasColor setFill];
 	NSRectFill((NSRect) { NSZeroPoint, s });
@@ -83,51 +123,95 @@
 }
 
 
-- (id)initWithWorldRect:(NSRect)rect
+- (id)initWithWorldRect:(NSRect)rect canvasColor:(NSColor *)color
 {
 	self = [super init];
 	if (self)
 	{
+		if (!isfinite(rect.origin.x) || !isfinite(rect.origin.y) ||
+			!isfinite(rect.size.width) || !isfinite(rect.size.height))
+		{
+			[self release];
+			return nil;
+		}
 		rect = NSIntegralRect(rect);
+		CGFloat w = (rect.size.width >= 1.0) ? rect.size.width : 1.0;
+		CGFloat h = (rect.size.height >= 1.0) ? rect.size.height : 1.0;
+		if (!SWIsValidCanvasSize(w, h))
+		{
+			[self release];
+			return nil;
+		}
+
 		origin = rect.origin;
-		size = NSMakeSize(MAX(1, rect.size.width), MAX(1, rect.size.height));
-		canvasColor = [[SWDefaultCanvasColor() colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]] retain];
+		size = NSMakeSize(w, h);
+		NSColor *initialColor = color ? color : SWDefaultCanvasColor();
+		canvasColor = [[initialColor colorUsingColorSpace:[NSColorSpace genericRGBColorSpace]] retain];
+		if (!canvasColor)
+			canvasColor = [[NSColor colorWithCalibratedRed:1 green:1 blue:1 alpha:1] retain];
+		canvasPixelValid = NO;
 		nextLayerNumber = 1;
+
+		NSBitmapImageRep *paper = [self newPaperOfSize:size];
+		[SWImageTools initImageRep:&bufferImage withSize:size];
+		if (!paper || !bufferImage)
+		{
+			[paper release];
+			[self release];
+			return nil;
+		}
 
 		SWPaintLayer *background = [[SWPaintLayer alloc] init];
 		[background setName:NSLocalizedString(@"Background", @"The bottom layer of a canvas")];
-		NSBitmapImageRep *paper = [self newPaperOfSize:size];
 		[background setBitmap:paper];
 		[background setBitmapOrigin:origin];
 		[paper release];
 		paintLayers = [[NSMutableArray alloc] initWithObjects:background, nil];
 		[background release];
-
-		[SWImageTools initImageRep:&bufferImage withSize:size];
 	}
+	return self;
+}
+
+
+- (id)initWithWorldRect:(NSRect)rect
+{
+	return [self initWithWorldRect:rect canvasColor:nil];
+}
+
+
+- (id)initWithBitmap:(NSBitmapImageRep *)bitmap atOrigin:(NSPoint)anOrigin canvasColor:(NSColor *)color
+{
+	if (!bitmap || [bitmap pixelsWide] < 1 || [bitmap pixelsHigh] < 1)
+	{
+		[self release];
+		return nil;
+	}
+	self = [self initWithWorldRect:NSMakeRect(anOrigin.x, anOrigin.y, [bitmap pixelsWide], [bitmap pixelsHigh])
+					   canvasColor:color];
+	if (self)
+		[SWImageTools drawToImage:[self baseImage] fromImage:bitmap withComposition:NO];
 	return self;
 }
 
 
 - (id)initWithBitmap:(NSBitmapImageRep *)bitmap atOrigin:(NSPoint)anOrigin
 {
-	self = [self initWithWorldRect:NSMakeRect(anOrigin.x, anOrigin.y, [bitmap pixelsWide], [bitmap pixelsHigh])];
-	if (self)
-		[SWImageTools drawToImage:[self baseImage] fromImage:bitmap withComposition:YES];
-	return self;
+	return [self initWithBitmap:bitmap atOrigin:anOrigin canvasColor:nil];
 }
 
 
 // Opening a plain image: it becomes the top-left corner of an infinite canvas
 - (id)initWithImageRep:(NSImageRep *)tempImage
 {
-	if (![tempImage isKindOfClass:[NSBitmapImageRep class]])
+	if (![tempImage isKindOfClass:[NSBitmapImageRep class]] ||
+		[tempImage pixelsWide] < 1 || [tempImage pixelsHigh] < 1)
 	{
 		[self release];
 		return nil;
 	}
 
-	self = [self initWithWorldRect:NSMakeRect(0, 0, [tempImage pixelsWide], [tempImage pixelsHigh])];
+	self = [self initWithWorldRect:NSMakeRect(0, 0, [tempImage pixelsWide], [tempImage pixelsHigh])
+					   canvasColor:nil];
 	if (self)
 	{
 		[SWImageTools drawToImage:[self baseImage] fromImage:(NSBitmapImageRep *)tempImage withComposition:YES];
@@ -136,12 +220,6 @@
 		[SWImageTools flipImageVertical:[self baseImage]];
 	}
 	return self;
-}
-
-
-- (id)initWithURL:(NSURL *)url
-{
-	return [self initWithImageRep:[NSBitmapImageRep imageRepWithContentsOfURL:url]];
 }
 
 
@@ -214,11 +292,14 @@
 		return;
 	NSBitmapImageRep *rep = nil;
 	[SWImageTools initImageRep:&rep withSize:size];
+	if (!rep)
+		return;
 	if (old)
 		[SWImageTools drawToImage:rep fromImage:old
 						  atPoint:NSMakePoint(oldOrigin.x - origin.x, oldOrigin.y - origin.y) withComposition:NO];
 	[l setBitmap:rep];
 	[l setBitmapOrigin:origin];
+	[[l tiles] invalidateAll];
 	[rep release];
 }
 
@@ -269,37 +350,82 @@
 
 
 // Every layer to a new frame, keeping their pixels where they are in the world
-- (void)reframeTo:(NSRect)frame
+- (BOOL)reframeTo:(NSRect)frame
 {
-	NSPoint oldOrigin = origin;
-	origin = frame.origin;
-	size = NSMakeSize(MAX(1, frame.size.width), MAX(1, frame.size.height));
-	NSPoint offset = NSMakePoint(oldOrigin.x - origin.x, oldOrigin.y - origin.y);
+	if (!isfinite(frame.origin.x) || !isfinite(frame.origin.y) ||
+		!isfinite(frame.size.width) || !isfinite(frame.size.height))
+		return NO;
 
-	for (NSUInteger i = 0; i < [paintLayers count]; i++)
+	NSPoint newOrigin = frame.origin;
+	CGFloat newW = (frame.size.width >= 1.0) ? frame.size.width : 1.0;
+	CGFloat newH = (frame.size.height >= 1.0) ? frame.size.height : 1.0;
+	if (!SWIsValidCanvasSize(newW, newH))
+		return NO;
+	NSSize newSize = NSMakeSize(newW, newH);
+
+	NSPoint offset = NSMakePoint(origin.x - newOrigin.x, origin.y - newOrigin.y);
+	NSUInteger count = [paintLayers count];
+	NSMutableArray *newBitmaps = [[NSMutableArray alloc] initWithCapacity:count];
+	BOOL ok = YES;
+
+	for (NSUInteger i = 0; i < count; i++)
 	{
-		SWPaintLayer *l = [paintLayers objectAtIndex:i];
 		NSBitmapImageRep *rep = nil;
 		if (i == 0)
-			rep = [self newPaperOfSize:size];
+			rep = [self newPaperOfSize:newSize];
 		else
-			[SWImageTools initImageRep:&rep withSize:size];
+			[SWImageTools initImageRep:&rep withSize:newSize];
+		if (!rep)
+		{
+			ok = NO;
+			break;
+		}
+		[newBitmaps addObject:rep];
+		[rep release];
+	}
+
+	NSBitmapImageRep *newBuffer = nil;
+	if (ok)
+	{
+		[SWImageTools initImageRep:&newBuffer withSize:newSize];
+		if (!newBuffer)
+			ok = NO;
+	}
+
+	if (!ok)
+	{
+		[newBuffer release];
+		[newBitmaps release];
+		return NO;
+	}
+
+	origin = newOrigin;
+	size = newSize;
+	for (NSUInteger i = 0; i < count; i++)
+	{
+		SWPaintLayer *l = [paintLayers objectAtIndex:i];
+		NSBitmapImageRep *rep = [newBitmaps objectAtIndex:i];
 		// Image coordinates are bitmap-context coordinates, so the old pixels
 		// go in at their offset from the new origin
 		[SWImageTools drawToImage:rep fromImage:[l bitmap] atPoint:offset withComposition:NO];
 		[l setBitmap:rep];
 		[l setBitmapOrigin:origin];
-		[rep release];
+		[[l tiles] invalidateAll];
 	}
 
 	[bufferImage release];
-	bufferImage = nil;
-	[SWImageTools initImageRep:&bufferImage withSize:size];
+	bufferImage = newBuffer;
+	[newBitmaps release];
+	return YES;
 }
 
 
 - (BOOL)ensureCoversWorldRect:(NSRect)worldRect
 {
+	if (!isfinite(worldRect.origin.x) || !isfinite(worldRect.origin.y) ||
+		!isfinite(worldRect.size.width) || !isfinite(worldRect.size.height))
+		return NO;
+
 	NSRect current = [self worldFrame];
 	worldRect = NSIntegralRect(worldRect);
 	if (NSContainsRect(current, worldRect))
@@ -318,8 +444,12 @@
 	maxX = MAX(maxX, NSMaxX(current));
 	maxY = MAX(maxY, NSMaxY(current));
 
-	[self reframeTo:NSMakeRect(minX, minY, maxX - minX, maxY - minY)];
-	return YES;
+	CGFloat w = maxX - minX;
+	CGFloat h = maxY - minY;
+	if (!SWIsValidCanvasSize(w, h))
+		return NO;
+
+	return [self reframeTo:NSMakeRect(minX, minY, w, h)];
 }
 
 
@@ -331,16 +461,10 @@
 - (NSData *)copyImageDataOfLayer:(SWPaintLayer *)l
 {
 	NSBitmapImageRep *rep = [l bitmap];
-	if (!rep)
+	if (!rep || ![rep bitmapData] || [rep bytesPerRow] <= 0 || [rep pixelsHigh] <= 0)
 		return nil;
-	NSUInteger length = [rep bytesPerRow] * [rep pixelsHigh];
+	NSUInteger length = (NSUInteger)[rep bytesPerRow] * (NSUInteger)[rep pixelsHigh];
 	return [[NSData alloc] initWithBytes:[rep bitmapData] length:length];
-}
-
-
-- (NSData *)copyMainImageData
-{
-	return [self copyImageDataOfLayer:[self activeLayer]];
 }
 
 
@@ -350,7 +474,10 @@
 		return;
 
 	if (!NSEqualRects(frame, [self worldFrame]))
-		[self reframeTo:frame];
+	{
+		if (![self reframeTo:frame])
+			return;
+	}
 
 	// A layer that isn't on the canvas right now (it will be by the time
 	// anything shows it) still gets the snapshot, at the snapshot's size
@@ -359,44 +486,25 @@
 	{
 		NSBitmapImageRep *rep = nil;
 		[SWImageTools initImageRep:&rep withSize:frame.size];
+		if (!rep)
+			return;
 		[l setBitmap:rep];
 		[rep release];
 	}
 	[l setBitmapOrigin:frame.origin];
 
 	NSBitmapImageRep *rep = [l bitmap];
-	NSUInteger length = [rep bytesPerRow] * [rep pixelsHigh];
+	if (!rep || ![rep bitmapData] || [rep bytesPerRow] <= 0 || [rep pixelsHigh] <= 0)
+		return;
+	NSUInteger length = (NSUInteger)[rep bytesPerRow] * (NSUInteger)[rep pixelsHigh];
 	if ([rawData length] == length)
+	{
 		memcpy([rep bitmapData], [rawData bytes], length);
+		[[l tiles] invalidateAll];
+	}
 	else
 		NSLog(@"Undo snapshot has an unexpected size (%lu vs %lu)",
 			  (unsigned long)[rawData length], (unsigned long)length);
-}
-
-
-- (void)restoreBufferImageFromData:(NSData *)tiffData
-{
-	if (!tiffData)
-		return;
-
-	NSBitmapImageRep *imageRep = [[NSBitmapImageRep alloc] initWithData:tiffData];
-
-	// Unlike the main image, the buffer image can have its size change.  Do that here.
-	NSRect bufferImageRect = NSMakeRect(0, 0, [bufferImage pixelsWide], [bufferImage pixelsHigh]);
-	NSRect pastedImageRect = NSMakeRect(0, 0, [imageRep pixelsWide], [imageRep pixelsHigh]);
-	NSRect finalRect = NSUnionRect(bufferImageRect, pastedImageRect);
-
-	if (!NSEqualRects(bufferImageRect, finalRect))
-	{
-		// Pasting something bigger than the previous image, so create a new one with the new size
-		[bufferImage release];
-		bufferImage = nil;
-
-		[SWImageTools initImageRep:&bufferImage withSize:finalRect.size];
-	}
-
-	[SWImageTools drawToImage:bufferImage fromImage:imageRep withComposition:NO];
-	[imageRep release];
 }
 
 
@@ -410,6 +518,8 @@
 		return [self baseImage];
 
 	NSBitmapImageRep *out = [self newPaperOfSize:size];
+	if (!out)
+		return [self baseImage];
 	for (SWPaintLayer *l in paintLayers)
 		if ([l visible])
 			[SWImageTools drawToImage:out fromImage:[l bitmap] withComposition:YES];
@@ -419,32 +529,84 @@
 
 - (NSColor *)visibleColorAtImagePoint:(NSPoint)point
 {
+	if (!isfinite(point.x) || !isfinite(point.y))
+		return canvasColor;
 	NSInteger x = (NSInteger)floor(point.x), y = (NSInteger)floor(point.y);
-	if (x < 0 || y < 0 || x >= size.width || y >= size.height)
+	if (x < 0 || y < 0 || x >= (NSInteger)size.width || y >= (NSInteger)size.height)
 		return canvasColor;
 
-	NSBitmapImageRep *probe = [self newPaperOfSize:NSMakeSize(1, 1)];
+	uint32_t bgPx = [self canvasPixel];
+	double dr = (bgPx & 0xFF) / 255.0;
+	double dg = ((bgPx >> 8) & 0xFF) / 255.0;
+	double db = ((bgPx >> 16) & 0xFF) / 255.0;
+	double da = ((bgPx >> 24) & 0xFF) / 255.0;
+
 	for (SWPaintLayer *l in paintLayers)
-		if ([l visible])
-			[SWImageTools drawToImage:probe fromImage:[l bitmap] atPoint:NSMakePoint(-x, -y) withComposition:YES];
-	NSColor *c = [probe colorAtX:0 y:0];
-	[probe release];
-	return c;
+	{
+		if (![l visible])
+			continue;
+		NSBitmapImageRep *rep = [l bitmap];
+		if (!rep || [rep isPlanar] || [rep bitsPerPixel] != 32)
+			continue;
+		NSInteger w = [rep pixelsWide], h = [rep pixelsHigh];
+		if (x >= w || y >= h)
+			continue;
+		const unsigned char *data = [rep bitmapData];
+		if (!data)
+			continue;
+		const unsigned char *p = data + (h - 1 - y) * [rep bytesPerRow] + x * 4;
+		double sa = p[3] / 255.0;
+		if (sa == 0.0)
+			continue;
+		double sr = p[0] / 255.0;
+		double sg = p[1] / 255.0;
+		double sb = p[2] / 255.0;
+		if ([rep bitmapFormat] & NSBitmapFormatAlphaNonpremultiplied)
+		{
+			sr *= sa;
+			sg *= sa;
+			sb *= sa;
+		}
+		double invA = 1.0 - sa;
+		dr = sr + dr * invA;
+		dg = sg + dg * invA;
+		db = sb + db * invA;
+		da = sa + da * invA;
+	}
+
+	if (da <= 0.0)
+		return [NSColor colorWithCalibratedRed:0 green:0 blue:0 alpha:0];
+	CGFloat outR = (CGFloat)MIN(1.0, MAX(0.0, dr / da));
+	CGFloat outG = (CGFloat)MIN(1.0, MAX(0.0, dg / da));
+	CGFloat outB = (CGFloat)MIN(1.0, MAX(0.0, db / da));
+	CGFloat outA = (CGFloat)MIN(1.0, MAX(0.0, da));
+	return [NSColor colorWithCalibratedRed:outR green:outG blue:outB alpha:outA];
 }
 
 
 // The canvas colour exactly as the bitmap stores it
 - (uint32_t)canvasPixel
 {
-	NSBitmapImageRep *probe = nil;
-	[SWImageTools initImageRep:&probe withSize:NSMakeSize(1, 1)];
-	SWLockFocus(probe);
-	[canvasColor setFill];
-	NSRectFillUsingOperation(NSMakeRect(0, 0, 1, 1), NSCompositingOperationCopy);
-	SWUnlockFocus(probe);
-	uint32_t pixel = *(uint32_t *)[probe bitmapData];
-	[probe release];
-	return pixel;
+	if (!canvasPixelValid)
+	{
+		NSBitmapImageRep *probe = nil;
+		[SWImageTools initImageRep:&probe withSize:NSMakeSize(1, 1)];
+		if (probe)
+		{
+			SWLockFocus(probe);
+			[canvasColor setFill];
+			NSRectFillUsingOperation(NSMakeRect(0, 0, 1, 1), NSCompositingOperationCopy);
+			SWUnlockFocus(probe);
+			cachedCanvasPixel = *(uint32_t *)[probe bitmapData];
+			[probe release];
+			canvasPixelValid = YES;
+		}
+		else
+		{
+			cachedCanvasPixel = 0xFFFFFFFFu;
+		}
+	}
+	return cachedCanvasPixel;
 }
 
 
@@ -459,8 +621,12 @@
 	for (NSUInteger i = 0; i < [paintLayers count]; i++)
 	{
 		NSBitmapImageRep *rep = [[paintLayers objectAtIndex:i] bitmap];
+		if (!rep || [rep isPlanar] || [rep bitsPerPixel] != 32)
+			continue;
 		NSInteger w = [rep pixelsWide], h = [rep pixelsHigh], bpr = [rep bytesPerRow];
 		unsigned char *data = [rep bitmapData];
+		if (!data || w <= 0 || h <= 0 || bpr <= 0)
+			continue;
 		for (NSInteger row = 0; row < h; row++)
 		{
 			const uint32_t *px = (const uint32_t *)(data + row * bpr);
@@ -475,6 +641,9 @@
 
 - (BOOL)isCanvasColorAtImagePoint:(NSPoint)point inImage:(NSBitmapImageRep *)image
 {
+	if (!image || !isfinite(point.x) || !isfinite(point.y) ||
+		[image isPlanar] || [image bitsPerPixel] != 32 || ![image bitmapData])
+		return YES;
 	NSInteger x = (NSInteger)floor(point.x), y = (NSInteger)floor(point.y);
 	NSInteger w = [image pixelsWide], h = [image pixelsHigh];
 	if (x < 0 || y < 0 || x >= w || y >= h)
@@ -487,13 +656,17 @@
 - (NSRect)contentBounds
 {
 	NSBitmapImageRep *image = [self visibleImage];
+	if (!image || [image isPlanar] || [image bitsPerPixel] != 32)
+		return NSZeroRect;
 	NSInteger w = [image pixelsWide];
 	NSInteger h = [image pixelsHigh];
 	NSInteger bpr = [image bytesPerRow];
 	unsigned char *data = [image bitmapData];
+	if (!data || w <= 0 || h <= 0 || bpr <= 0)
+		return NSZeroRect;
 
 	uint32_t blank = [self canvasPixel];
-	
+
 	NSInteger minX = w, minY = h, maxX = -1, maxY = -1;
 	for (NSInteger row = 0; row < h; row++)
 	{
