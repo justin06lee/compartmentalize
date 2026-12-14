@@ -9,12 +9,12 @@
 
 #ifdef DEBUG
 
-#define DebugLog(args...) _DebugLog(__FILE__,__LINE__,__PRETTY_FUNCTION__,args);
+#define DebugLog(args...) do { _DebugLog(__FILE__, __LINE__, __PRETTY_FUNCTION__, args); } while (0)
 
 #else
 
-#define DebugLog(x...)
+#define DebugLog(x...) do {} while (0)
 
 #endif
 
-void _DebugLog(const char *file, int lineNumber, const char *funcName, NSString *format,...);
+void _DebugLog(const char *file, int lineNumber, const char *funcName, NSString *format, ...) NS_FORMAT_FUNCTION(4, 5);

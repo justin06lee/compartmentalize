@@ -20,6 +20,9 @@
 
 #import <Cocoa/Cocoa.h>
 
+#define kSWMaxCanvasDimension	16384
+#define kSWMaxCanvasPixels		(64ULL * 1024ULL * 1024ULL)
+
 @class SWTileCache;
 
 // One layer of a canvas: a sheet of pixels, all of a canvas's layers the same
@@ -66,14 +69,17 @@
 	NSSize size;			// Cached size
 	NSPoint origin;			// World coordinate of the bitmap's top-left pixel
 	NSColor *canvasColor;	// What the infinite canvas is "made of" outside the ink
+	uint32_t cachedCanvasPixel;
+	BOOL canvasPixelValid;
 }
 
 // Initializers
 - (id)initWithWorldRect:(NSRect)rect;
-- (id)initWithURL:(NSURL *)url;
+- (id)initWithWorldRect:(NSRect)rect canvasColor:(NSColor *)color;
 - (id)initWithData:(NSData *)data;
 - (id)initWithPasteboard;
 - (id)initWithBitmap:(NSBitmapImageRep *)bitmap atOrigin:(NSPoint)origin;
+- (id)initWithBitmap:(NSBitmapImageRep *)bitmap atOrigin:(NSPoint)origin canvasColor:(NSColor *)color;
 
 // The infinite canvas: make sure the bitmaps cover a world rectangle, growing
 // them (in generous chunks) if needed. Returns YES if they were reallocated.
@@ -98,8 +104,6 @@
 // Undo support: a raw snapshot of a layer's pixels plus the frame they cover
 - (NSData *)copyImageDataOfLayer:(SWPaintLayer *)l;
 - (void)restoreLayer:(SWPaintLayer *)l fromData:(NSData *)rawData worldFrame:(NSRect)frame;
-- (NSData *)copyMainImageData;		// the active layer
-- (void)restoreBufferImageFromData:(NSData *)tiffData; // For pasting
 
 // What you see: the canvas colour with the visible layers over it. Just the
 // Background itself when that's all there is (autoreleased; don't keep it).

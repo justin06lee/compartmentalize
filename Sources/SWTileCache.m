@@ -25,7 +25,17 @@
 
 static NSNumber *SWTileKey(NSInteger tx, NSInteger ty)
 {
-	return [NSNumber numberWithLongLong:((long long)tx << 32) | (long long)(uint32_t)ty];
+	return [NSNumber numberWithUnsignedLongLong:((uint64_t)(uint32_t)tx << 32) | (uint32_t)ty];
+}
+
+static CGColorSpaceRef SWGenericRGBColorSpace(void)
+{
+	static CGColorSpaceRef space = NULL;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		space = CGColorSpaceCreateWithName(kCGColorSpaceGenericRGB);
+	});
+	return space;
 }
 
 static void SWReleaseTileBytes(void *info, const void *data, size_t size)
@@ -64,23 +74,66 @@ static void SWReleaseTileBytes(void *info, const void *data, size_t size)
 - (void)invalidateAll
 {
 	[tiles removeAllObjects];
+	source = nil;
+	sourceWidth = 0;
+	sourceHeight = 0;
 }
 
 
 - (void)invalidateImageRect:(NSRect)rect
 {
-	if (NSIsEmptyRect(rect) || [tiles count] == 0)
+	if ([tiles count] == 0)
 		return;
-	if (NSMinX(rect) > 1e12 || NSMinY(rect) > 1e12 || NSWidth(rect) > 1e12 || NSHeight(rect) > 1e12)
+	if (!isfinite(rect.origin.x) || !isfinite(rect.origin.y) ||
+		!isfinite(rect.size.width) || !isfinite(rect.size.height))
 	{
 		[self invalidateAll];
 		return;
 	}
-	NSInteger tx0 = (NSInteger)floor(NSMinX(rect) / kSWTileSize), tx1 = (NSInteger)floor((NSMaxX(rect) - 1) / kSWTileSize);
-	NSInteger ty0 = (NSInteger)floor(NSMinY(rect) / kSWTileSize), ty1 = (NSInteger)floor((NSMaxY(rect) - 1) / kSWTileSize);
-	for (NSInteger ty = ty0; ty <= ty1; ty++)
-		for (NSInteger tx = tx0; tx <= tx1; tx++)
-			[tiles removeObjectForKey:SWTileKey(tx, ty)];
+	if (NSIsEmptyRect(rect) || sourceWidth <= 0 || sourceHeight <= 0)
+		return;
+
+	double minX = NSMinX(rect), minY = NSMinY(rect);
+	double maxX = NSMaxX(rect), maxY = NSMaxY(rect);
+	if (!isfinite(maxX) || !isfinite(maxY))
+	{
+		[self invalidateAll];
+		return;
+	}
+	if (maxX <= 0.0 || maxY <= 0.0 || minX >= (double)sourceWidth || minY >= (double)sourceHeight)
+		return;
+	if (minX < 0.0) minX = 0.0;
+	if (minY < 0.0) minY = 0.0;
+	if (maxX > (double)sourceWidth) maxX = (double)sourceWidth;
+	if (maxY > (double)sourceHeight) maxY = (double)sourceHeight;
+
+	NSInteger maxTileX = (sourceWidth - 1) / kSWTileSize;
+	NSInteger maxTileY = (sourceHeight - 1) / kSWTileSize;
+	NSInteger tx0 = MAX(0, MIN(maxTileX, (NSInteger)floor(minX / kSWTileSize)));
+	NSInteger tx1 = MAX(0, MIN(maxTileX, (NSInteger)ceil(maxX / kSWTileSize) - 1));
+	NSInteger ty0 = MAX(0, MIN(maxTileY, (NSInteger)floor(minY / kSWTileSize)));
+	NSInteger ty1 = MAX(0, MIN(maxTileY, (NSInteger)ceil(maxY / kSWTileSize) - 1));
+	if (tx1 < tx0 || ty1 < ty0)
+		return;
+
+	uint64_t rangeCount = (uint64_t)(tx1 - tx0 + 1) * (uint64_t)(ty1 - ty0 + 1);
+	if (rangeCount > [tiles count])
+	{
+		for (NSNumber *key in [tiles allKeys])
+		{
+			uint64_t k = [key unsignedLongLongValue];
+			NSInteger tx = (NSInteger)(int32_t)(k >> 32);
+			NSInteger ty = (NSInteger)(int32_t)(k & 0xFFFFFFFFu);
+			if (tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1)
+				[tiles removeObjectForKey:key];
+		}
+	}
+	else
+	{
+		for (NSInteger ty = ty0; ty <= ty1; ty++)
+			for (NSInteger tx = tx0; tx <= tx1; tx++)
+				[tiles removeObjectForKey:SWTileKey(tx, ty)];
+	}
 }
 
 
@@ -88,22 +141,28 @@ static void SWReleaseTileBytes(void *info, const void *data, size_t size)
 // pre-flipped order, so the tile draws exactly like the whole bitmap would.
 - (id)makeTileAtX:(NSInteger)tx y:(NSInteger)ty
 {
+	if (!source || tx < 0 || ty < 0)
+		return nil;
 	NSInteger x0 = tx * kSWTileSize, y0 = ty * kSWTileSize;
 	NSInteger tw = MIN(kSWTileSize, sourceWidth - x0), th = MIN(kSWTileSize, sourceHeight - y0);
 	if (tw <= 0 || th <= 0)
 		return [NSNull null];
-	
+
 	NSInteger bpr = [source bytesPerRow];
 	const unsigned char *src = [source bitmapData];
-	size_t rowBytes = tw * 4;
-	unsigned char *bytes = malloc(rowBytes * th);
+	if (!src || bpr <= 0)
+		return nil;
+	size_t rowBytes = (size_t)tw * 4;
+	unsigned char *bytes = malloc(rowBytes * (size_t)th);
+	if (!bytes)
+		return nil;
 	BOOL blank = YES;
 	for (NSInteger i = 0; i < th; i++)
 	{
 		const unsigned char *row = src + (sourceHeight - y0 - th + i) * bpr + x0 * 4;
-		memcpy(bytes + i * rowBytes, row, rowBytes);
+		memcpy(bytes + (size_t)i * rowBytes, row, rowBytes);
 		if (blank && skipsBlankTiles)
-			for (NSInteger x = 3; x < (NSInteger)rowBytes; x += 4)
+			for (size_t x = 3; x < rowBytes; x += 4)
 				if (row[x]) { blank = NO; break; }
 	}
 	if (skipsBlankTiles && blank)
@@ -111,14 +170,25 @@ static void SWReleaseTileBytes(void *info, const void *data, size_t size)
 		free(bytes);
 		return [NSNull null];
 	}
-	
-	CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, bytes, rowBytes * th, SWReleaseTileBytes);
-	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceGenericRGB);
+
+	CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, bytes, rowBytes * (size_t)th, SWReleaseTileBytes);
+	if (!provider)
+	{
+		free(bytes);
+		return nil;
+	}
+	CGColorSpaceRef space = SWGenericRGBColorSpace();
+	if (!space)
+	{
+		CGDataProviderRelease(provider);
+		return nil;
+	}
 	CGBitmapInfo info = (CGBitmapInfo)(([source bitmapFormat] & NSBitmapFormatAlphaNonpremultiplied)
 									   ? kCGImageAlphaLast : kCGImageAlphaPremultipliedLast);
-	CGImageRef image = CGImageCreate(tw, th, 8, 32, rowBytes, space, info, provider, NULL, false, kCGRenderingIntentDefault);
-	CGColorSpaceRelease(space);
+	CGImageRef image = CGImageCreate((size_t)tw, (size_t)th, 8, 32, rowBytes, space, info, provider, NULL, false, kCGRenderingIntentDefault);
 	CGDataProviderRelease(provider);
+	if (!image)
+		return nil;
 	return [(id)image autorelease];
 }
 
@@ -128,9 +198,13 @@ static void SWReleaseTileBytes(void *info, const void *data, size_t size)
 		 worldRect:(NSRect)worldRect
 		 inContext:(CGContextRef)ctx
 {
-	if (!bitmap || [bitmap bitsPerPixel] != 32 || [bitmap isPlanar])
+	if (!bitmap || !ctx || [bitmap bitsPerPixel] != 32 || [bitmap isPlanar])
 		return;
-	
+	if (!isfinite(origin.x) || !isfinite(origin.y) ||
+		!isfinite(worldRect.origin.x) || !isfinite(worldRect.origin.y) ||
+		!isfinite(worldRect.size.width) || !isfinite(worldRect.size.height))
+		return;
+
 	// A different (or regrown) bitmap: start over
 	if (bitmap != source || [bitmap pixelsWide] != sourceWidth || [bitmap pixelsHigh] != sourceHeight)
 	{
@@ -139,15 +213,23 @@ static void SWReleaseTileBytes(void *info, const void *data, size_t size)
 		sourceWidth = [bitmap pixelsWide];
 		sourceHeight = [bitmap pixelsHigh];
 	}
-	
+	if (sourceWidth <= 0 || sourceHeight <= 0)
+		return;
+
 	NSRect visible = NSIntersectionRect(NSOffsetRect(worldRect, -origin.x, -origin.y),
 										NSMakeRect(0, 0, sourceWidth, sourceHeight));
 	if (NSIsEmptyRect(visible))
 		return;
-	
-	NSInteger tx0 = (NSInteger)floor(NSMinX(visible) / kSWTileSize), tx1 = (NSInteger)floor((NSMaxX(visible) - 1) / kSWTileSize);
-	NSInteger ty0 = (NSInteger)floor(NSMinY(visible) / kSWTileSize), ty1 = (NSInteger)floor((NSMaxY(visible) - 1) / kSWTileSize);
-	
+
+	NSInteger maxTileX = (sourceWidth - 1) / kSWTileSize;
+	NSInteger maxTileY = (sourceHeight - 1) / kSWTileSize;
+	NSInteger tx0 = MAX(0, MIN(maxTileX, (NSInteger)floor(NSMinX(visible) / kSWTileSize)));
+	NSInteger tx1 = MAX(0, MIN(maxTileX, (NSInteger)ceil(NSMaxX(visible) / kSWTileSize) - 1));
+	NSInteger ty0 = MAX(0, MIN(maxTileY, (NSInteger)floor(NSMinY(visible) / kSWTileSize)));
+	NSInteger ty1 = MAX(0, MIN(maxTileY, (NSInteger)ceil(NSMaxY(visible) / kSWTileSize) - 1));
+	if (tx1 < tx0 || ty1 < ty0)
+		return;
+
 	// Tiles meet exactly on whole pixels; no antialiased seams between them
 	CGContextSaveGState(ctx);
 	CGContextSetShouldAntialias(ctx, false);
@@ -160,6 +242,8 @@ static void SWReleaseTileBytes(void *info, const void *data, size_t size)
 			if (!tile)
 			{
 				tile = [self makeTileAtX:tx y:ty];
+				if (!tile)
+					continue;
 				[tiles setObject:tile forKey:key];
 			}
 			if (tile == [NSNull null])
@@ -171,14 +255,17 @@ static void SWReleaseTileBytes(void *info, const void *data, size_t size)
 		}
 	}
 	CGContextRestoreGState(ctx);
-	
+
 	// Keep memory bounded when wandering around a big canvas
-	if ([tiles count] > kSWMaxCachedTiles)
+	NSUInteger visibleCount = (NSUInteger)(tx1 - tx0 + 1) * (NSUInteger)(ty1 - ty0 + 1);
+	NSUInteger limit = MAX((NSUInteger)kSWMaxCachedTiles, visibleCount + 64);
+	if ([tiles count] > limit)
 	{
 		for (NSNumber *key in [tiles allKeys])
 		{
-			long long k = [key longLongValue];
-			NSInteger tx = (NSInteger)(k >> 32), ty = (NSInteger)(int32_t)(k & 0xFFFFFFFF);
+			uint64_t k = [key unsignedLongLongValue];
+			NSInteger tx = (NSInteger)(int32_t)(k >> 32);
+			NSInteger ty = (NSInteger)(int32_t)(k & 0xFFFFFFFFu);
 			if (tx < tx0 || tx > tx1 || ty < ty0 || ty > ty1)
 				[tiles removeObjectForKey:key];
 		}
