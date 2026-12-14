@@ -46,7 +46,7 @@
 					<bool key="EncodedWithXMLCoder">YES</bool>
 					<object class="NSMenuItem" id="576465740">
 						<reference key="NSMenu" ref="1008561093"/>
-						<string key="NSTitle">Paintbrush</string>
+						<string key="NSTitle">Compartmentalize</string>
 						<string key="NSKeyEquiv"/>
 						<int key="NSKeyEquivModMask">1048576</int>
 						<int key="NSMnemonicLoc">2147483647</int>
@@ -60,22 +60,13 @@
 						</object>
 						<string key="NSAction">submenuAction:</string>
 						<object class="NSMenu" key="NSSubmenu" id="114208058">
-							<string key="NSTitle">Paintbrush</string>
+							<string key="NSTitle">Compartmentalize</string>
 							<object class="NSMutableArray" key="NSMenuItems">
 								<bool key="EncodedWithXMLCoder">YES</bool>
 								<object class="NSMenuItem" id="1049881017">
 									<reference key="NSMenu" ref="114208058"/>
 									<string key="NSTitle">About Paintbrush</string>
 									<string key="NSKeyEquiv"/>
-									<int key="NSMnemonicLoc">2147483647</int>
-									<reference key="NSOnImage" ref="284147593"/>
-									<reference key="NSMixedImage" ref="493264723"/>
-								</object>
-								<object class="NSMenuItem" id="3261836">
-									<reference key="NSMenu" ref="114208058"/>
-									<string key="NSTitle">Check for Updates...</string>
-									<string key="NSKeyEquiv"/>
-									<int key="NSKeyEquivModMask">1048576</int>
 									<int key="NSMnemonicLoc">2147483647</int>
 									<reference key="NSOnImage" ref="284147593"/>
 									<reference key="NSMixedImage" ref="493264723"/>
@@ -799,7 +790,7 @@
 								<object class="NSMenuItem" id="587301691">
 									<reference key="NSMenu" ref="631020511"/>
 									<string key="NSTitle">Bigger</string>
-									<string key="NSKeyEquiv">+</string>
+									<string key="NSKeyEquiv"/>
 									<int key="NSKeyEquivModMask">1048576</int>
 									<int key="NSMnemonicLoc">2147483647</int>
 									<reference key="NSOnImage" ref="284147593"/>
@@ -809,7 +800,7 @@
 								<object class="NSMenuItem" id="961010734">
 									<reference key="NSMenu" ref="631020511"/>
 									<string key="NSTitle">Smaller</string>
-									<string key="NSKeyEquiv">-</string>
+									<string key="NSKeyEquiv"/>
 									<int key="NSKeyEquivModMask">1048576</int>
 									<int key="NSMnemonicLoc">2147483647</int>
 									<reference key="NSOnImage" ref="284147593"/>
@@ -1160,9 +1151,6 @@
 			<object class="NSCustomObject" id="856597917">
 				<string key="NSClassName">NSFontManager</string>
 			</object>
-			<object class="NSCustomObject" id="516961026">
-				<string key="NSClassName">SUUpdater</string>
-			</object>
 		</object>
 		<object class="IBObjectContainer" key="IBDocument.Objects">
 			<object class="NSMutableArray" key="connectionRecords">
@@ -1430,14 +1418,6 @@
 						<reference key="destination" ref="691109700"/>
 					</object>
 					<int key="connectionID">211</int>
-				</object>
-				<object class="IBConnectionRecord">
-					<object class="IBActionConnection" key="connection">
-						<string key="label">checkForUpdates:</string>
-						<reference key="source" ref="516961026"/>
-						<reference key="destination" ref="3261836"/>
-					</object>
-					<int key="connectionID">224</int>
 				</object>
 				<object class="IBConnectionRecord">
 					<object class="IBActionConnection" key="connection">
@@ -1751,14 +1731,6 @@
 					</object>
 					<int key="connectionID">566</int>
 				</object>
-				<object class="IBConnectionRecord">
-					<object class="IBOutletConnection" key="connection">
-						<string key="label">delegate</string>
-						<reference key="source" ref="516961026"/>
-						<reference key="destination" ref="733876074"/>
-					</object>
-					<int key="connectionID">567</int>
-				</object>
 			</object>
 			<object class="IBMutableOrderedSet" key="objectRecords">
 				<object class="NSArray" key="orderedObjects">
@@ -1840,7 +1812,6 @@
 							<reference ref="148182206"/>
 							<reference ref="2100307"/>
 							<reference ref="825999060"/>
-							<reference ref="3261836"/>
 						</object>
 						<reference key="parent" ref="576465740"/>
 					</object>
@@ -2322,17 +2293,6 @@
 						<string key="objectName">Font Manager</string>
 					</object>
 					<object class="IBObjectRecord">
-						<int key="objectID">222</int>
-						<reference key="object" ref="516961026"/>
-						<reference key="parent" ref="0"/>
-						<string key="objectName">SUUpdater</string>
-					</object>
-					<object class="IBObjectRecord">
-						<int key="objectID">223</int>
-						<reference key="object" ref="3261836"/>
-						<reference key="parent" ref="114208058"/>
-					</object>
-					<object class="IBObjectRecord">
 						<int key="objectID">497</int>
 						<reference key="object" ref="234992736"/>
 						<reference key="parent" ref="11789318"/>
@@ -2728,9 +2688,6 @@
 					<string>218.ImportedFromIB2</string>
 					<string>220.IBPluginDependency</string>
 					<string>220.ImportedFromIB2</string>
-					<string>222.ImportedFromIB2</string>
-					<string>223.IBPluginDependency</string>
-					<string>223.ImportedFromIB2</string>
 					<string>23.IBPluginDependency</string>
 					<string>23.ImportedFromIB2</string>
 					<string>24.IBEditorWindowLastContentRect</string>
@@ -2947,9 +2904,6 @@
 					<integer value="1"/>
 					<integer value="1"/>
 					<string>com.apple.InterfaceBuilder.CocoaPlugin</string>
-					<integer value="1"/>
-					<string>com.apple.InterfaceBuilder.CocoaPlugin</string>
-					<integer value="1"/>
 					<integer value="1"/>
 					<string>com.apple.InterfaceBuilder.CocoaPlugin</string>
 					<integer value="1"/>

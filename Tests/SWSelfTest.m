@@ -34,6 +34,10 @@
 #import "SWToolList.h"
 #import "SWToolbox.h"
 
+@interface SWSwatchGrid : NSView
+- (id)initWithColors:(NSArray *)c current:(NSColor *)cur target:(id)t action:(SEL)a;
+@end
+
 @interface SWSelfTest : NSObject
 {
 	NSMutableArray *steps;
@@ -68,6 +72,17 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 }
 
 @implementation SWSelfTest
+
+- (void)dealloc
+{
+	[sampler invalidate];
+	sampler = nil;
+	[outDir release];
+	[steps release];
+	[samples release];
+	[lastShapes release];
+	[super dealloc];
+}
 
 + (void)load
 {
@@ -140,6 +155,7 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	NSString *path = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%02ld-%@.png", (long)++shot, name]];
 	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
 	printf("  shot %s\n", [path UTF8String]);
+	fflush(stdout);
 }
 
 #pragma mark Synthetic input
@@ -265,6 +281,7 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	NSString *path = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%02ld-%@.png", (long)++shot, name]];
 	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
 	printf("  shot %s\n", [path UTF8String]);
+	fflush(stdout);
 }
 
 - (void)key:(NSString *)chars code:(unsigned short)code down:(BOOL)down
@@ -482,6 +499,7 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	NSString *path = [outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%02ld-%@.png", (long)++shot, name]];
 	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
 	printf("  shot %s\n", [path UTF8String]);
+	fflush(stdout);
 }
 
 #pragma mark The script
@@ -524,11 +542,15 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	}
 	if ([steps count] == 0)
 	{
-		printf("selftest finished: %ld failure(s)\n", (long)failures);
+		NSInteger failed = failures;
+		printf("selftest finished: %ld failure(s)\n", (long)failed);
 		fflush(stdout);
 		// Don't leave a crash-looking quit behind for state restoration
 		[[NSUserDefaults standardUserDefaults] synchronize];
-		exit(failures ? 1 : 0);
+		SWSelfTest *done = gSelfTest;
+		gSelfTest = nil;
+		[done release];
+		exit(failed ? 1 : 0);
 	}
 	NSArray *step = [[[steps objectAtIndex:0] retain] autorelease];
 	[steps removeObjectAtIndex:0];
@@ -546,7 +568,6 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
 	__block SWSelfTest *t = self;
 	__block SWPortal *box1 = nil;
-	__block NSString *savedPath = nil;
 
 	if (![self doc])
 		[[NSDocumentController sharedDocumentController] openUntitledDocumentAndDisplay:YES error:NULL];
@@ -558,7 +579,8 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		[t check:[[[t view] canvasLayer] parent] == nil what:@"starts on the top-level canvas"];
 		// Invisible, but still drawing and taking events
 		[[t window] setAlphaValue:0.0];
-		[[tc window] setAlphaValue:0.0];
+		if ([tc respondsToSelector:@selector(window)])
+			[[(id)tc window] setAlphaValue:0.0];
 		[t check:[[t doc] isBlank] what:@"a new window starts blank (opening a file would replace it)"];
 		[tc selectToolNamed:@"Brush"];
 		[tc setLineWidthDisplay:2];
@@ -707,8 +729,8 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		[chrome performSelector:@selector(swatchChosen:) withObject:[swatches objectAtIndex:5]];
 		[t check:[t color:[tc foregroundColor] is:[swatches objectAtIndex:5]] what:@"picking a swatch sets the ink"];
 		[tc setForegroundColor:ink];
-		NSView *grid = [[[NSClassFromString(@"SWSwatchGrid") alloc] performSelector:@selector(initWithColors:current:target:action:)
-			withObject:swatches withObject:ink] autorelease];
+		NSView *grid = [[(SWSwatchGrid *)[NSClassFromString(@"SWSwatchGrid") alloc]
+			initWithColors:swatches current:ink target:nil action:NULL] autorelease];
 		[t snapView:grid name:@"swatches"];
 		NSMenuItem *five = [[[NSMenuItem alloc] initWithTitle:@"5" action:NULL keyEquivalent:@""] autorelease];
 		[five setTag:5];
@@ -739,13 +761,14 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	}];
 	[self then:0.4 do:^{ [t snap:@"dreamed-hover"]; }];
 
-	[self then:0.25 do:^{
+	[self then:0.08 do:^{
 		[t click:NSMakePoint(500, 300) flags:0];
 		[t check:[[t view] isTransitioning] what:@"clicking the dream box starts the dive"];
 	}];
-	[self then:0.01 do:^{ [t snap:@"diving-early"]; }];
-	[self then:0.7 do:^{ [t snap:@"diving-late"]; }];
-	[self then:0.6 do:^{
+	[self then:0.25 do:^{ [t snap:@"diving-early"]; }];
+	[self then:0.0 do:^{ [t snap:@"diving-late"]; }];
+	[self waitUntil:^BOOL{ return ![[t view] isTransitioning]; } timeout:4];
+	[self then:0.2 do:^{
 		SWLayer *l = [[t view] canvasLayer];
 		[t check:[l parent] != nil && [l portal] == box1 what:@"we're inside Box 1's own canvas"];
 		[t check:[[l dataSource] contentBounds].size.width == 0 what:@"the new canvas starts empty"];
@@ -781,9 +804,9 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	}];
 	[self then:0.4 do:^{ [t snap:@"inside-box1"]; }];
 
-	[self then:0.9 do:^{ [t click:NSMakePoint(600, 260) flags:0]; }];
-	[self then:0.25 do:^{ [t snap:@"diving-second"]; }];
-	[self then:0.6 do:^{}];
+	[self then:0.25 do:^{ [t click:NSMakePoint(600, 260) flags:0]; }];
+	[self then:0.0 do:^{ [t snap:@"diving-second"]; }];
+	[self waitUntil:^BOOL{ return ![[t view] isTransitioning]; } timeout:4];
 	[self then:0.2 do:^{
 		[tc selectToolNamed:@"Brush"];
 		[t drag:[t scribbleAt:NSMakePoint(200, 300) width:500] flags:0];
@@ -827,13 +850,15 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	[self then:0.3 do:^{ [t snap:@"panned-far"]; }];
 
 	// Back up two levels, with the zoom-out
-	[self then:0.3 do:^{ [[t doc] goUpOneLevel:nil]; }];
-	[self then:0.8 do:^{ [t snap:@"surfacing"]; }];
-	[self then:1.0 do:^{
+	[self then:0.25 do:^{ [[t doc] goUpOneLevel:nil]; }];
+	[self then:0.0 do:^{ [t snap:@"surfacing"]; }];
+	[self waitUntil:^BOOL{ return ![[t view] isTransitioning]; } timeout:4];
+	[self then:0.0 do:^{
 		[t check:[[[[t view] canvasLayer] pathFromRoot] count] == 2 what:@"⌘↑ goes up one level"];
 		[[t doc] goUpOneLevel:nil];
 	}];
-	[self then:1.0 do:^{
+	[self waitUntil:^BOOL{ return ![[t view] isTransitioning]; } timeout:4];
+	[self then:0.2 do:^{
 		[t check:[[[t view] canvasLayer] parent] == nil what:@"back on the top-level canvas"];
 		[t check:[[box1 child] parent] != nil && [[[box1 child] dataSource] contentBounds].size.width > 0
 			what:@"Box 1 keeps what was drawn inside it"];
@@ -845,7 +870,7 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	[self then:0.2 do:^{ [t snap:@"back-on-top"]; }];
 
 	// Undo / redo of the dream box itself
-	[self then:1.0 do:^{
+	[self then:0.0 do:^{
 		NSUndoManager *undo = [[t doc] undoManager];
 		[undo undo];
 		[t check:[[[[t view] canvasLayer] portals] count] == 0 what:@"undo turns the dream box back into a plain shape"];
@@ -857,17 +882,19 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		[t click:NSMakePoint(500, 300) flags:NSEventModifierFlagCommand];
 		[t check:[[t view] isTransitioning] what:@"⌘-click with the brush dives in"];
 	}];
-	[self then:0.2 do:^{
+	[self waitUntil:^BOOL{ return ![[t view] isTransitioning]; } timeout:4];
+	[self then:0.0 do:^{
 		[t check:[[[t view] canvasLayer] portal] == box1 what:@"...into Box 1"];
 		[t check:[[[[[t view] canvasLayer] portals] lastObject] name] != nil &&
 			[[[[[[t view] canvasLayer] portals] lastObject] name] isEqualToString:@"Box 1.1"] what:@"nested boxes are numbered under their parent"];
+		[[t doc] goToTopLevel:nil];
 	}];
-	[self then:1.0 do:^{ [[t doc] goToTopLevel:nil]; }];
+	[self waitUntil:^BOOL{ return ![[t view] isTransitioning]; } timeout:4];
 	[self then:0.2 do:^{
 		[t check:[[[t view] canvasLayer] parent] == nil what:@"Go to Top Level"];
 
 		// Save, reopen, compare
-		savedPath = [[t->outDir stringByAppendingPathComponent:@"selftest.compartment"] retain];
+		NSString *savedPath = [t->outDir stringByAppendingPathComponent:@"selftest.compartment"];
 		NSError *error = nil;
 		BOOL ok = [[t doc] writeToURL:[NSURL fileURLWithPath:savedPath] ofType:kSWCanvasDocumentType error:&error];
 		[t check:ok what:@"saves as a .compartment file"];
@@ -990,8 +1017,14 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		NSPoint o = [ds origin];
 		NSRect vis = [[t view] visibleWorldRect];
 		NSInteger ix = (NSInteger)(NSMinX(vis) + 140 - o.x), iy = (NSInteger)(NSMinY(vis) + 562 - o.y);
-		unsigned char *px = [bmp bitmapData] + ([bmp pixelsHigh] - 1 - iy) * [bmp bytesPerRow] + ix * 4;
-		[t check:left == 0 && px[3] == 0 what:@"the eraser on a layer clears it, rather than painting"];
+		NSInteger bw = [bmp pixelsWide], bh = [bmp pixelsHigh];
+		BOOL cleared = NO;
+		if (ix >= 0 && ix < bw && iy >= 0 && iy < bh)
+		{
+			unsigned char *px = [bmp bitmapData] + (bh - 1 - iy) * [bmp bytesPerRow] + ix * 4;
+			cleared = (px[3] == 0);
+		}
+		[t check:left == 0 && cleared what:@"the eraser on a layer clears it, rather than painting"];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(200, 550, 80, 30) layer:1] > 20 what:@"...only where it went"];
 		[tc setLineWidthDisplay:3];
 
@@ -1004,11 +1037,22 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		SWPaintLayer *l1 = [cds layerCount] > 1 ? [[cds paintLayers] objectAtIndex:1] : nil;
 		NSUInteger inkAfter = 0;
 		NSBitmapImageRep *b2 = [l1 bitmap];
-		for (NSInteger i = 0; b2 && i < [b2 bytesPerRow] * [b2 pixelsHigh]; i += 4)
-			if ([b2 bitmapData][i + 3] > 128) inkAfter++;
+		if (b2)
+		{
+			NSInteger w2 = [b2 pixelsWide], h2 = [b2 pixelsHigh], bpr2 = [b2 bytesPerRow];
+			unsigned char *d2 = [b2 bitmapData];
+			for (NSInteger y = 0; y < h2; y++)
+				for (NSInteger x = 0; x < w2; x++)
+					if (d2[y * bpr2 + x * 4 + 3] > 128) inkAfter++;
+		}
 		NSUInteger inkBefore = 0;
-		for (NSInteger i = 0; i < [bmp bytesPerRow] * [bmp pixelsHigh]; i += 4)
-			if ([bmp bitmapData][i + 3] > 128) inkBefore++;
+		{
+			NSInteger w1 = [bmp pixelsWide], h1 = [bmp pixelsHigh], bpr1 = [bmp bytesPerRow];
+			unsigned char *d1 = [bmp bitmapData];
+			for (NSInteger y = 0; y < h1; y++)
+				for (NSInteger x = 0; x < w1; x++)
+					if (d1[y * bpr1 + x * 4 + 3] > 128) inkBefore++;
+		}
 		[t check:[cds layerCount] == 2 && [[l1 name] isEqualToString:@"Layer 1"] && [cds activeLayerIndex] == 1
 			what:@"...and opens with its layers, names and chosen layer"];
 		[t check:inkBefore > 0 && inkAfter == inkBefore what:@"...and each layer's own ink"];
@@ -1287,6 +1331,157 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 		gPretendFocused = YES;
 		[t finishEventCycle];
 	}];
+	// Regression 1: malicious .compartment archives passed to [SWLayer layerWithArchive:]
+	[self then:0.2 do:^{
+		[t check:[SWLayer layerWithArchive:(id)@"not-a-dict"] == nil
+			what:@"malicious archive: non-dictionary safely returns nil"];
+
+		NSDictionary *wrongTypes = @{@"version": @"bad", @"portals": @123, @"frame": @"bad", @"layers": @42, @"view": @"bad"};
+		SWLayer *wt = [SWLayer layerWithArchive:wrongTypes];
+		[t check:wt == nil || [[wt portals] count] == 0
+			what:@"malicious archive: wrong field types don't crash and yield no portals"];
+
+		NSArray *nanRect = @[@(NAN), @(0), @(100), @(100)];
+		NSArray *infRect = @[@(0), @(0), @(INFINITY), @(100)];
+		SWLayer *nanFrame = [SWLayer layerWithArchive:@{@"frame": nanRect}];
+		NSRect nwf = nanFrame ? [[nanFrame dataSource] worldFrame] : NSZeroRect;
+		BOOL frameFinite = (!nanFrame) || (isfinite(nwf.origin.x) && isfinite(nwf.origin.y) &&
+										   isfinite(nwf.size.width) && isfinite(nwf.size.height));
+		[t check:frameFinite what:@"malicious archive: NaN frame safely rejected or finite"];
+
+		NSData *m4x4 = [NSMutableData dataWithLength:16];
+		NSDictionary *nanPortal = @{@"bounds": nanRect, @"home": @[@0, @0, @100, @100], @"mask": m4x4};
+		NSDictionary *infPortal = @{@"bounds": infRect, @"home": @[@0, @0, @100, @100], @"mask": m4x4};
+		NSDictionary *badHomePortal = @{@"bounds": @[@0, @0, @4, @4], @"home": nanRect, @"mask": m4x4};
+		SWLayer *badPortals = [SWLayer layerWithArchive:@{@"portals": @[nanPortal, infPortal, badHomePortal]}];
+		[t check:!badPortals || [[badPortals portals] count] == 0
+			what:@"malicious archive: NaN/Inf portal bounds and home are rejected"];
+
+		NSDictionary *bogusMask1 = @{@"bounds": @[@0, @0, @100, @100], @"home": @[@0, @0, @100, @100],
+									 @"mask": [NSData dataWithBytes:"notzlib" length:7]};
+		NSDictionary *bogusMask2 = @{@"bounds": @[@0, @0, @100000, @100000], @"home": @[@0, @0, @100, @100],
+									 @"mask": m4x4};
+		SWLayer *bogusMask = [SWLayer layerWithArchive:@{@"portals": @[bogusMask1, bogusMask2]}];
+		[t check:!bogusMask || [[bogusMask portals] count] == 0
+			what:@"malicious archive: bogus mask data/length is rejected"];
+
+		NSDictionary *nested = @{};
+		for (int depth = 0; depth < 100; depth++)
+		{
+			NSDictionary *pd = @{@"bounds": @[@0, @0, @4, @4], @"home": @[@0, @0, @4, @4], @"mask": m4x4, @"child": nested};
+			nested = @{@"portals": @[pd]};
+		}
+		SWLayer *deep = [SWLayer layerWithArchive:nested];
+		NSInteger actualDepth = 0;
+		SWLayer *cur = deep;
+		while (cur && [[cur portals] count] > 0 && actualDepth <= 100)
+		{
+			cur = [[[cur portals] objectAtIndex:0] child];
+			actualDepth++;
+		}
+		[t check:actualDepth <= 64 what:@"malicious archive: deep portal recursion is capped (<= 64)"];
+	}];
+
+	// Regression 2: toast capsule hit-test passes through to paintView underneath
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:3];
+		[[t chrome] showToast:@"Pass-through check"];
+		NSView *toastView = [[t chrome] valueForKey:@"toast"];
+		NSRect tb = [toastView bounds];
+		NSPoint toastCenterWin = [toastView convertPoint:NSMakePoint(NSMidX(tb), NSMidY(tb)) toView:nil];
+		NSView *content = [[t window] contentView];
+		NSPoint toastCenterContent = [content convertPoint:toastCenterWin fromView:nil];
+		NSView *hit = [content hitTest:toastCenterContent];
+		[t check:hit != toastView && ![hit isDescendantOf:toastView] && (hit == [t view] || [hit isDescendantOf:[t view]])
+			what:@"toast capsule hit-test passes through to paintView"];
+
+		NSPoint toastInView = [[t view] convertPoint:toastCenterWin fromView:nil];
+		NSRect underToast = NSMakeRect(toastInView.x - 30, toastInView.y - 10, 60, 20);
+		NSUInteger beforeToast = [t darkPixelsInViewRect:underToast];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(toastInView.x - 20, toastInView.y)],
+				 [NSValue valueWithPoint:NSMakePoint(toastInView.x + 20, toastInView.y)], nil] flags:0];
+		[t check:[t darkPixelsInViewRect:underToast] > beforeToast + 20
+			what:@"...and drawing right across the toast draws on the canvas"];
+		[t finishEventCycle];
+	}];
+
+	// Regression 3: SWBombTool undo restores pre-bomb pixels
+	__block NSUInteger preBombInk = 0;
+	NSRect bombSpot = NSMakeRect(95, 355, 130, 30);
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:4];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(105, 370)],
+				 [NSValue valueWithPoint:NSMakePoint(215, 370)], nil] flags:0];
+		preBombInk = [t darkPixelsInViewRect:bombSpot];
+		[t check:preBombInk > 100 what:@"(a stroke ready for bomb undo test)"];
+		[t finishEventCycle];
+	}];
+	[self then:0.1 do:^{
+		[tc selectToolNamed:@"Bomb"];
+		[t click:NSMakePoint(160, 370) flags:0];
+	}];
+	[self waitUntil:^BOOL{
+		SWTool *cur = [[[t doc] toolbox] currentTool];
+		return ![cur isKindOfClass:[SWBombTool class]] || ![[cur valueForKey:@"isExploding"] boolValue];
+	} timeout:6];
+	[self then:0.2 do:^{
+		[t check:[t darkPixelsInViewRect:bombSpot] == 0 what:@"bomb tool clears the canvas"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[[t doc] undoManager] undo];
+		[t check:[t darkPixelsInViewRect:bombSpot] == preBombInk what:@"undo after bomb restores pre-bomb pixels"];
+		[tc selectToolNamed:@"Brush"];
+		[t finishEventCycle];
+	}];
+
+	// Regression 4: Shift-constrained Line / Rectangle / Ellipse with zero delta and H/V drag
+	[self then:0.2 do:^{
+		[tc setLineWidthDisplay:3];
+		[tc setFillStyle:STROKE_ONLY];
+
+		[tc selectToolNamed:@"Line"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(310, 370)],
+				 [NSValue valueWithPoint:NSMakePoint(310, 370)], nil] flags:NSEventModifierFlagShift];
+		NSRect hLineRect = NSMakeRect(330, 355, 100, 25);
+		NSUInteger hBefore = [t darkPixelsInViewRect:hLineRect];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(335, 365)],
+				 [NSValue valueWithPoint:NSMakePoint(420, 369)], nil] flags:NSEventModifierFlagShift];
+		[t check:[t darkPixelsInViewRect:hLineRect] > hBefore + 20 what:@"Shift-constrained horizontal Line draws cleanly"];
+
+		NSRect vLineRect = NSMakeRect(430, 345, 25, 85);
+		NSUInteger vBefore = [t darkPixelsInViewRect:vLineRect];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(442, 350)],
+				 [NSValue valueWithPoint:NSMakePoint(445, 420)], nil] flags:NSEventModifierFlagShift];
+		[t check:[t darkPixelsInViewRect:vLineRect] > vBefore + 20 what:@"Shift-constrained vertical Line draws cleanly"];
+
+		[tc selectToolNamed:@"Rectangle"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(465, 370)],
+				 [NSValue valueWithPoint:NSMakePoint(465, 370)], nil] flags:NSEventModifierFlagShift];
+		NSRect sqRect = NSMakeRect(465, 350, 65, 65);
+		NSUInteger sqBefore = [t darkPixelsInViewRect:sqRect];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(470, 355)],
+				 [NSValue valueWithPoint:NSMakePoint(520, 405)], nil] flags:NSEventModifierFlagShift];
+		[t check:[t darkPixelsInViewRect:sqRect] > sqBefore + 40 what:@"Shift-constrained Rectangle (with zero-delta) draws cleanly"];
+
+		[tc selectToolNamed:@"Ellipse"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(545, 370)],
+				 [NSValue valueWithPoint:NSMakePoint(545, 370)], nil] flags:NSEventModifierFlagShift];
+		NSRect elRect = NSMakeRect(545, 350, 65, 65);
+		NSUInteger elBefore = [t darkPixelsInViewRect:elRect];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(550, 355)],
+				 [NSValue valueWithPoint:NSMakePoint(600, 405)], nil] flags:NSEventModifierFlagShift];
+		[t check:[t darkPixelsInViewRect:elRect] > elBefore + 40 what:@"Shift-constrained Ellipse (with zero-delta) draws cleanly"];
+
+		NSRect wf = [[[[t view] canvasLayer] dataSource] worldFrame];
+		[t check:isfinite(wf.origin.x) && isfinite(wf.origin.y) && isfinite(wf.size.width) && isfinite(wf.size.height)
+			what:@"Shift-constrained shapes keep canvas worldFrame finite"];
+		[tc selectToolNamed:@"Brush"];
+		[t finishEventCycle];
+	}];
+
 	[self then:0.2 do:^{ [t snap:@"final"]; }];
 	
 	[self runNext];

@@ -1,13 +1,13 @@
 # Compartmentalize — build, install and launch the macOS app.
 #
 #   make          build → install to /Applications → launch
-#   make build    build build/Compartmentalize.app only
+#   make build    build build/Compartmentalize.app only (signed & notarized)
 #   make install  copy the app to /Applications and link the CLI launcher
 #   make update   quit the running app, remove the old one, rebuild, reinstall, relaunch
 
 APP        := Compartmentalize
 BUNDLE_ID  := com.justin06lee.compartmentalize
-VERSION    := 0.6.3
+VERSION    := 0.7.0
 MIN_MACOS  := 13.0
 ARCHS      := -arch arm64 -arch x86_64
 
@@ -18,6 +18,11 @@ ifeq ($(origin DEVELOPER_DIR),undefined)
     export DEVELOPER_DIR := /Applications/Xcode.app/Contents/Developer
   endif
 endif
+
+TEAM_ID    ?= $(shell security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/.*"Developer ID Application: .* \(([A-Z0-9]{10})\)".*/\1/p' | head -1)
+SIGN_ID    ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk '/"Developer ID Application: .*\($(TEAM_ID)\)"/ { print $$2; exit }')
+NOTARIZE   ?= 1
+SIGN       ?=
 
 BUILD      := build
 OBJDIR     := $(BUILD)/obj
@@ -32,21 +37,48 @@ XIBS       := $(wildcard Resources/English.lproj/*.xib)
 NIBS       := $(patsubst Resources/English.lproj/%.xib,$(RES)/English.lproj/%.nib,$(XIBS))
 
 CC         := xcrun clang
-CFLAGS     := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) -fno-objc-arc -O2 -g \
+CFLAGS     := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) -fno-objc-arc -O2 \
               -DAPPSTORE -include Sources/Paintbrush_Prefix.pch -ISources \
-              -Wno-deprecated-declarations -Wno-objc-missing-super-calls
+              -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations
 LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
-              -framework Cocoa -framework QuartzCore -framework Security -framework UniformTypeIdentifiers
+              -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers -lz
 
-.PHONY: all build install update launch quit clean selftest
+.PHONY: all build app-unsigned resources install _install update launch quit clean selftest
 
-all: build quit install launch
+all:
+	@$(MAKE) --no-print-directory build
+	@$(MAKE) --no-print-directory quit
+	@$(MAKE) --no-print-directory _install
+	@$(MAKE) --no-print-directory launch
 
-build: $(CONTENTS)/MacOS/$(APP) $(NIBS) resources
-	@codesign --force --sign - $(APPDIR) >/dev/null 2>&1
+app-unsigned: $(CONTENTS)/MacOS/$(APP) $(NIBS) resources
+	@for nib in $(RES)/English.lproj/*.nib; do \
+		[ -e "$$nib" ] || continue; \
+		base=$$(basename "$$nib" .nib); \
+		[ -f "Resources/English.lproj/$$base.xib" ] || rm -rf "$$nib"; \
+	done
+
+build: app-unsigned
+ifeq ($(SIGN),adhoc)
+	@codesign --force --sign - $(APPDIR)
+else
+	@if [ -z "$(SIGN_ID)" ]; then \
+		echo "error: no Developer ID Application signing identity found (pass SIGN=adhoc for local ad-hoc signing)" >&2; \
+		exit 1; \
+	fi
+	@codesign --force --options runtime --timestamp --sign "$(SIGN_ID)" $(APPDIR)
+  ifeq ($(NOTARIZE),1)
+	@echo "  notarize $(APPDIR)"
+	@rm -f $(BUILD)/$(APP).zip
+	@ditto -c -k --keepParent $(APPDIR) $(BUILD)/$(APP).zip
+	@xcrun notarytool submit $(BUILD)/$(APP).zip --keychain-profile justin06lee --wait
+	@xcrun stapler staple $(APPDIR)
+	@rm -f $(BUILD)/$(APP).zip
+  endif
+endif
 	@echo "built $(APPDIR)"
 
-$(OBJDIR)/%.o: Sources/%.m Sources/*.h | $(OBJDIR)
+$(OBJDIR)/%.o: Sources/%.m Sources/*.h Sources/Paintbrush_Prefix.pch Makefile | $(OBJDIR)
 	@echo "  cc   $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
@@ -58,51 +90,66 @@ $(CONTENTS)/MacOS/$(APP): $(OBJECTS)
 $(RES)/English.lproj/%.nib: Resources/English.lproj/%.xib
 	@mkdir -p $(dir $@)
 	@echo "  nib  $(notdir $<)"
-	@xcrun ibtool --errors --minimum-deployment-target $(MIN_MACOS) \
-		--compile $@ $< > $(BUILD)/ibtool.log 2>&1 || (cat $(BUILD)/ibtool.log; exit 1)
+	@if ! xcrun ibtool --errors --warnings --minimum-deployment-target $(MIN_MACOS) \
+		--compile $@ $< > $@.log 2>&1; then \
+		cat $@.log; rm -f $@.log; exit 1; \
+	fi; rm -f $@.log
 
-.PHONY: resources
 resources:
 	@mkdir -p $(RES)/English.lproj
-	@cp Resources/*.png Resources/*.icns COPYING.txt $(RES)/
+	@rm -f $(RES)/*.png $(RES)/*.icns $(RES)/English.lproj/*.strings
+	@cp Resources/*.png Resources/*.icns Resources/LICENSE-Lucide.txt COPYING.txt $(RES)/
 	@cp Resources/English.lproj/*.strings $(RES)/English.lproj/
-	@sed 's/__VERSION__/$(VERSION)/g' Resources/Info.plist > $(CONTENTS)/Info.plist
+	@sed -e 's/__VERSION__/$(VERSION)/g' -e 's/__MIN_MACOS__/$(MIN_MACOS)/g' \
+		Resources/Info.plist > $(CONTENTS)/Info.plist
 	@printf 'APPL????' > $(CONTENTS)/PkgInfo
 
 $(OBJDIR):
 	@mkdir -p $@
 
-install: build
+_install:
 	@rm -rf /Applications/$(APP).app
 	@cp -R $(APPDIR) /Applications/
 	@mkdir -p $(BIN_DIR)
 	@printf '#!/bin/sh\nexec open -a "/Applications/$(APP).app" "$$@"\n' > $(BIN_DIR)/compartmentalize
 	@chmod +x $(BIN_DIR)/compartmentalize
-	@/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/$(APP).app
+	@/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/$(APP).app || true
 	@echo "installed /Applications/$(APP).app (run: compartmentalize [file])"
+
+install: build
+	@$(MAKE) --no-print-directory _install
 
 quit:
 	-@osascript -e 'if application id "$(BUNDLE_ID)" is running then tell application id "$(BUNDLE_ID)" to quit' >/dev/null 2>&1 || true
+	@for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do \
+		pgrep -x $(APP) >/dev/null 2>&1 || break; \
+		sleep 0.2; \
+	done
 	-@pkill -x $(APP) 2>/dev/null || true
 
 launch:
 	@open /Applications/$(APP).app
 
-update: quit
-	@rm -rf /Applications/$(APP).app $(APPDIR)
-	@$(MAKE) --no-print-directory build install launch
+update:
+	@$(MAKE) --no-print-directory quit
+	@rm -rf /Applications/$(APP).app $(APPDIR) $(OBJDIR)
+	@$(MAKE) --no-print-directory build
+	@$(MAKE) --no-print-directory _install
+	@$(MAKE) --no-print-directory launch
 
 # Internal: drive a hidden window through drawing, dreaming, diving, panning,
 # undo and save/reopen; screenshots land in build/selftest/out
 SELFTEST_APP := $(BUILD)/selftest/$(APP).app
-selftest: build
+selftest: app-unsigned
 	@rm -rf $(BUILD)/selftest && mkdir -p $(BUILD)/selftest
 	@cp -R $(APPDIR) $(SELFTEST_APP)
+	@sed -i '' 's|<string>$(BUNDLE_ID)</string>|<string>$(BUNDLE_ID).selftest</string>|' \
+		$(SELFTEST_APP)/Contents/Info.plist
 	@$(CC) $(CFLAGS) -c Tests/SWSelfTest.m -o $(OBJDIR)/SWSelfTest.o
 	@$(CC) $(LDFLAGS) $(OBJECTS) $(OBJDIR)/SWSelfTest.o -o $(SELFTEST_APP)/Contents/MacOS/$(APP)
-	@codesign --force --sign - $(SELFTEST_APP) >/dev/null 2>&1
-	@SELFTEST_OUT=$(abspath $(BUILD)/selftest/out) $(SELFTEST_APP)/Contents/MacOS/$(APP) \
-		-Appearance 1 -KeepToolsVisible NO -ApplePersistenceIgnoreState YES
+	@codesign --force --sign - $(SELFTEST_APP)
+	@SELFTEST_OUT="$(abspath $(BUILD)/selftest/out)" $(SELFTEST_APP)/Contents/MacOS/$(APP) \
+		-Appearance 1 -KeepToolsVisible NO -SelectionLasso NO -UndoLevels 10 -ApplePersistenceIgnoreState YES
 
 clean:
 	@rm -rf $(BUILD)
