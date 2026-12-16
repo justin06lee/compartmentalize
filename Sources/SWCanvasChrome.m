@@ -20,6 +20,8 @@
 #import "SWCanvasChrome.h"
 #import "SWLayersPanel.h"
 #import "SWSharePanel.h"
+#import "SWObjectsPanel.h"
+#import "SWObject.h"
 #import "SWShareSession.h"
 #import "SWIcons.h"
 #import "SWImageDataSource.h"
@@ -494,6 +496,19 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		[content addSubview:shareButton];
 		sharePanel = [[SWSharePanel alloc] initWithDocument:doc];
 
+		objectsButton = [[NSButton alloc] initWithFrame:NSMakeRect(NSMinX([shareButton frame]) - 34, kSWEdgeInset - 4, 28, 24)];
+		[objectsButton setBordered:NO];
+		[objectsButton setImagePosition:NSImageOnly];
+		[objectsButton setImage:SWIcon(@"shapes", 15)];
+		[objectsButton setContentTintColor:[NSColor secondaryLabelColor]];
+		[objectsButton setToolTip:NSLocalizedString(@"Objects", nil)];
+		[objectsButton setTarget:self];
+		[objectsButton setAction:@selector(toggleObjectsPanel:)];
+		[objectsButton setRefusesFirstResponder:YES];
+		[objectsButton setAutoresizingMask:NSViewMinXMargin | NSViewMaxYMargin];
+		[content addSubview:objectsButton];
+		objectsPanel = [[SWObjectsPanel alloc] initWithDocument:doc];
+
 		// Messages: a small capsule, bottom centre
 		toast = [[SWNotchView alloc] initWithFrame:NSMakeRect(0, kSWEdgeInset, 200, kSWToastHeight) capsule:YES];
 		[toast setAutoresizingMask:NSViewMinXMargin | NSViewMaxXMargin | NSViewMaxYMargin];
@@ -603,6 +618,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[self relinquishColorPanel];
 	[layersPanel teardown];
 	[sharePanel teardown];
+	[objectsPanel teardown];
 	[morphTimer invalidate]; morphTimer = nil;
 	[collapseTimer invalidate]; collapseTimer = nil;
 	[toastTimer invalidate]; toastTimer = nil;
@@ -624,6 +640,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[zoomButton setTarget:nil];
 	[layersButton setTarget:nil];
 	[shareButton setTarget:nil];
+	[objectsButton setTarget:nil];
 	for (NSView *v in [crumbs arrangedSubviews])
 		if ([v isKindOfClass:[NSControl class]])
 			[(NSControl *)v setTarget:nil];
@@ -633,6 +650,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[zoomButton removeFromSuperview];
 	[layersButton removeFromSuperview];
 	[shareButton removeFromSuperview];
+	[objectsButton removeFromSuperview];
 	[toast removeFromSuperview];
 	window = nil;
 	document = nil;
@@ -659,6 +677,9 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[layersPanel release];
 	[shareButton release];
 	[sharePanel release];
+	[objectsButton release];
+	[objectsPanel release];
+	[editingObject release];
 	[toast release];
 	[toastLabel release];
 	[toastText release];
@@ -1289,6 +1310,23 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		[crumbs removeArrangedSubview:v];
 		[v removeFromSuperview];
 	}
+	if (editingObject)
+	{
+		// Editing an object: Done takes you back
+		NSButton *done = [self crumbTitled:NSLocalizedString(@"Done", nil) current:NO index:0];
+		[done setTarget:document];
+		[done setAction:@selector(finishEditingObject:)];
+		[done setToolTip:NSLocalizedString(@"Back to the canvas (⌘↑)", nil)];
+		[crumbs addArrangedSubview:done];
+		NSImageView *chevron = [NSImageView imageViewWithImage:
+								[[NSImage imageWithSystemSymbolName:@"chevron.compact.right" accessibilityDescription:nil]
+								 imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10 weight:NSFontWeightSemibold]]];
+		[chevron setContentTintColor:[NSColor tertiaryLabelColor]];
+		[crumbs addArrangedSubview:chevron];
+		[crumbs addArrangedSubview:[self crumbTitled:[editingObject name] current:YES index:1]];
+		[self layoutCrumbs];
+		return;
+	}
 	NSUInteger i = 0, n = [layers count];
 	for (SWLayer *l in layers)
 	{
@@ -1373,6 +1411,32 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[shareButton setContentTintColor:session ? [NSColor labelColor] : [NSColor secondaryLabelColor]];
 	CGFloat w = MAX(28, ceil([shareButton fittingSize].width) + 4);
 	[shareButton setFrame:NSMakeRect(NSMinX([layersButton frame]) - 6 - w, NSMinY([layersButton frame]), w, NSHeight([layersButton frame]))];
+	[objectsButton setFrame:NSMakeRect(NSMinX([shareButton frame]) - 6 - 28, NSMinY([shareButton frame]), 28, NSHeight([shareButton frame]))];
+}
+
+
+- (IBAction)toggleObjectsPanel:(id)sender
+{
+	if ([objectsPanel isShown])
+		[objectsPanel close];
+	else
+		[objectsPanel showRelativeToView:objectsButton];
+}
+
+
+- (void)showObjectsPanel
+{
+	[objectsPanel showRelativeToView:objectsButton];
+}
+
+
+- (void)setEditingObject:(SWObject *)object
+{
+	[object retain];
+	[editingObject release];
+	editingObject = object;
+	[objectsButton setContentTintColor:object ? [NSColor labelColor] : [NSColor secondaryLabelColor]];
+	[self setPath:layers];
 }
 
 

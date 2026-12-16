@@ -19,6 +19,7 @@
 
 
 #import <Cocoa/Cocoa.h>
+#import "SWLayer.h"	// SWViewState
 
 @class SWPaintView;
 @class SWTool;
@@ -31,6 +32,13 @@
 @class SWCanvasChrome;
 @class SWPaintLayer;
 @class SWShareSession;
+@class SWObject;
+@class SWObjectInstance;
+@class SWObjectLibrary;
+
+// Posted (object: the document) when its objects change: made, edited,
+// deleted, renamed, or arriving from someone else on a shared board
+extern NSString * const SWObjectsDidChangeNotification;
 
 // The native document type: a tree of infinite canvases
 extern NSString * const kSWCanvasDocumentType;
@@ -59,6 +67,11 @@ extern NSString * const kSWCanvasDocumentType;
 	// Drawing on this board together with others
 	SWShareSession *shareSession;
 	BOOL replacesBlankWindow;
+
+	// Editing an object's drawing on a canvas of its own
+	SWObject *editingObject;
+	SWLayer *editReturnCanvas;
+	SWViewState editReturnState;
 }
 
 // Properties
@@ -155,3 +168,30 @@ extern NSString * const kSWCanvasDocumentType;
 - (void)sharedBoardWillGrowCanvas:(SWLayer *)canvas;
 
 @end
+
+// Objects: drawings kept once and placed anywhere (SWDocument+Objects.m)
+@interface SWDocument (Objects)
+- (SWObjectLibrary *)objectLibrary;
+- (BOOL)canMakeObject;							// there's a selection with a drawing in it
+- (IBAction)makeObject:(id)sender;				// the selection becomes an object, placed where it was
+- (void)placeObject:(SWObject *)object;			// a new copy in the middle of the view
+- (void)placeObject:(SWObject *)object atWorldPoint:(NSPoint)center;
+- (void)addInstance:(SWObjectInstance *)instance toCanvas:(SWLayer *)canvas atIndex:(NSUInteger)index;	// undoable
+- (void)removeInstance:(SWObjectInstance *)instance fromCanvas:(SWLayer *)canvas;	// undoable
+- (void)moveInstance:(SWObjectInstance *)instance onCanvas:(SWLayer *)canvas to:(NSPoint)origin;	// undoable
+- (void)deleteObject:(SWObject *)object;		// and every copy of it; undoable
+- (NSArray *)usesOfObject:(SWObject *)object;	// [canvas, instance] pairs, top canvas first
+- (IBAction)showUsesOfSelectedObject:(id)sender;
+- (void)showUsesOfInstance:(SWObjectInstance *)instance;	// zoom out to every place it's used
+- (void)goToInstance:(SWObjectInstance *)instance onCanvas:(SWLayer *)canvas scale:(CGFloat)scale;
+- (void)editObject:(SWObject *)object;			// its drawing alone, on a canvas of its own
+- (IBAction)finishEditingObject:(id)sender;		// back where you were, every copy updated
+- (SWObject *)editingObject;
+- (void)objectsChanged;
+- (void)copyObjectInstance:(SWObjectInstance *)instance;
+- (BOOL)pasteObjectFromPasteboard:(NSPasteboard *)pb;	// NO if there isn't one on it
+// Shared boards
+- (void)sharedBoardChangedObjects;
+- (void)sharedBoardWillChangeInstance:(SWObjectInstance *)instance onCanvas:(SWLayer *)canvas;
+@end
+

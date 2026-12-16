@@ -23,6 +23,7 @@
 #import "SWImageDataSource.h"
 #import "SWTileCache.h"
 #import "SWToolbox.h"
+#import "SWObject.h"
 
 #define kSWTile				64
 #define kSWMaxWorld			1e7
@@ -144,6 +145,7 @@ static NSArray *SWRGBA(NSColor *color)
 		document = doc;
 		records = [[NSMutableDictionary alloc] init];
 		pixelKeys = [[NSMutableSet alloc] init];
+		objectRecords = [[NSMutableDictionary alloc] init];
 	}
 	return self;
 }
@@ -153,6 +155,7 @@ static NSArray *SWRGBA(NSColor *color)
 {
 	[records release];
 	[pixelKeys release];
+	[objectRecords release];
 	[super dealloc];
 }
 
@@ -244,8 +247,12 @@ static NSArray *SWRGBA(NSColor *color)
 	for (SWPortal *p in [canvas portals])
 		if ([p uid])
 			[boxes addObject:[p uid]];
+	NSMutableArray *placed = [NSMutableArray array];
+	for (SWObjectInstance *i in [canvas instances])
+		[placed addObject:[NSArray arrayWithObjects:[i uid], [i objectUID],
+						   [NSNumber numberWithDouble:[i origin].x], [NSNumber numberWithDouble:[i origin].y], nil]];
 	return [NSDictionary dictionaryWithObjectsAndKeys:
-			order, @"order", props, @"props", boxes, @"boxes",
+			order, @"order", props, @"props", boxes, @"boxes", placed, @"inst",
 			[NSNumber numberWithUnsignedInt:[ds canvasPixel]], @"paper", nil];
 }
 
@@ -261,10 +268,20 @@ static NSArray *SWRGBA(NSColor *color)
 }
 
 
+- (NSArray *)objectStateOf:(SWObject *)o
+{
+	return [NSArray arrayWithObjects:[NSNumber numberWithUnsignedInteger:[o revision]], [o name] ? [o name] : @"",
+			[NSValue valueWithPointer:o], nil];
+}
+
+
 - (void)takeBaseline
 {
 	[records removeAllObjects];
 	[pixelKeys removeAllObjects];
+	[objectRecords removeAllObjects];
+	for (SWObject *o in [[[document rootLayer] objectLibrary] objects])
+		[objectRecords setObject:[self objectStateOf:o] forKey:[o uid]];
 	[self forEachCanvas:^(SWLayer *canvas, NSString *key) {
 		SWCanvasRecord *r = [self recordForKey:key];
 		[r->structure release];
@@ -325,6 +342,27 @@ static NSArray *SWRGBA(NSColor *color)
 			[newCommon addObject:uid];
 	if (![oldCommon isEqualToArray:newCommon])
 		[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"order", @"o", key, @"c", newOrder, @"ids", nil]];
+
+	// Placed objects: new ones, moved ones, removed ones
+	NSMutableDictionary *oldPlaced = [NSMutableDictionary dictionary];
+	for (NSArray *e in (was ? [was objectForKey:@"inst"] : [NSArray array]))
+		[oldPlaced setObject:e forKey:[e objectAtIndex:0]];
+	NSMutableSet *nowIDs = [NSMutableSet set];
+	for (NSArray *e in [now objectForKey:@"inst"])
+	{
+		NSString *uid = [e objectAtIndex:0];
+		[nowIDs addObject:uid];
+		NSArray *before = [oldPlaced objectForKey:uid];
+		if (!before)
+			[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"inst+", @"o", key, @"c", uid, @"id",
+							[e objectAtIndex:1], @"obj", [e objectAtIndex:2], @"x", [e objectAtIndex:3], @"y", nil]];
+		else if (![before isEqualToArray:e])
+			[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"inst@", @"o", key, @"c", uid, @"id",
+							[e objectAtIndex:2], @"x", [e objectAtIndex:3], @"y", nil]];
+	}
+	for (NSString *uid in oldPlaced)
+		if (![nowIDs containsObject:uid])
+			[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"inst-", @"o", key, @"c", uid, @"id", nil]];
 
 	NSArray *oldBoxes = was ? [was objectForKey:@"boxes"] : [NSArray array];
 	NSArray *newBoxes = [now objectForKey:@"boxes"];
@@ -428,6 +466,29 @@ static NSArray *SWRGBA(NSColor *color)
 
 - (NSArray *)collectLocalChangesComparingPixels:(BOOL)pixels
 {
+	// Objects first: the copies placed below may need them
+	NSMutableArray *objectOps = [NSMutableArray array];
+	NSMutableSet *liveObjects = [NSMutableSet set];
+	for (SWObject *o in [[[document rootLayer] objectLibrary] objects])
+	{
+		[liveObjects addObject:[o uid]];
+		NSArray *state = [self objectStateOf:o];
+		if ([[objectRecords objectForKey:[o uid]] isEqualToArray:state])
+			continue;
+		NSData *png = [[o image] representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+		if (!png)
+			continue;
+		[objectOps addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"obj", @"o", @"", @"c", [o uid], @"id",
+							  [o name] ? [o name] : @"", @"name", png, @"pixels", nil]];
+		[objectRecords setObject:state forKey:[o uid]];
+	}
+	for (NSString *uid in [objectRecords allKeys])
+		if (![liveObjects containsObject:uid])
+		{
+			[objectOps addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"obj-", @"o", @"", @"c", uid, @"id", nil]];
+			[objectRecords removeObjectForKey:uid];
+		}
+
 	NSMutableArray *structureOps = [NSMutableArray array];
 	NSMutableArray *pixelOps = [NSMutableArray array];
 	NSMutableSet *alive = [NSMutableSet set];
@@ -468,7 +529,8 @@ static NSArray *SWRGBA(NSColor *color)
 			[pixelKeys addObject:currentKey];
 	}
 	[structureOps addObjectsFromArray:pixelOps];
-	return structureOps;
+	[objectOps addObjectsFromArray:structureOps];
+	return objectOps;
 }
 
 
@@ -635,6 +697,76 @@ static NSArray *SWRGBA(NSColor *color)
 		SWPortal *p = [SWPortal portalWithArchive:bare];
 		if (p)
 			[canvas addPortal:p];
+	}
+	else if ([kind isEqualToString:@"obj"])
+	{
+		structural = NO;
+		NSString *uid = SWStr(op, @"id");
+		NSData *png = [op objectForKey:@"pixels"];
+		NSString *name = SWStr(op, @"name");
+		if ([uid length] == 0 || ![png isKindOfClass:[NSData class]])
+			return;
+		SWObject *incoming = [SWObject objectWithArchive:[NSDictionary dictionaryWithObjectsAndKeys:uid, @"id",
+														  png, @"pixels", name ? name : @"", @"name", nil]];
+		if (!incoming)
+			return;
+		SWObjectLibrary *lib = [[document rootLayer] objectLibrary];
+		SWObject *o = [lib objectWithUID:uid];
+		if (o)
+		{
+			[o setImage:[incoming image]];
+			[o setName:[incoming name]];
+		}
+		else
+		{
+			o = incoming;
+			[lib addObject:o];
+		}
+		[objectRecords setObject:[self objectStateOf:o] forKey:uid];
+		[document sharedBoardChangedObjects];
+		appliedToCurrent = YES;
+		return;
+	}
+	else if ([kind isEqualToString:@"obj-"])
+	{
+		structural = NO;
+		SWObjectLibrary *lib = [[document rootLayer] objectLibrary];
+		SWObject *o = [lib objectWithUID:SWStr(op, @"id")];
+		if (!o)
+			return;
+		[objectRecords removeObjectForKey:[o uid]];
+		[lib removeObject:o];
+		[document sharedBoardChangedObjects];
+		appliedToCurrent = YES;
+		return;
+	}
+	else if ([kind isEqualToString:@"inst+"] || [kind isEqualToString:@"inst@"])
+	{
+		NSString *uid = SWStr(op, @"id");
+		NSNumber *x = SWNum(op, @"x"), *y = SWNum(op, @"y");
+		if ([uid length] == 0 || !x || !y || !isfinite([x doubleValue]) || !isfinite([y doubleValue])
+			|| fabs([x doubleValue]) > kSWMaxWorld || fabs([y doubleValue]) > kSWMaxWorld)
+			return;
+		SWObjectInstance *i = [canvas instanceWithUID:uid];
+		if (i)
+			[i setOrigin:NSMakePoint([x doubleValue], [y doubleValue])];
+		else if ([kind isEqualToString:@"inst+"] && [SWStr(op, @"obj") length])
+		{
+			i = [[[SWObjectInstance alloc] initWithObjectUID:SWStr(op, @"obj") origin:NSMakePoint([x doubleValue], [y doubleValue])] autorelease];
+			[i setUid:uid];
+			[canvas insertInstance:i atIndex:[[canvas instances] count]];
+		}
+		else
+			return;
+		[document sharedBoardWillChangeInstance:i onCanvas:canvas];
+	}
+	else if ([kind isEqualToString:@"inst-"])
+	{
+		SWObjectInstance *i = [canvas instanceWithUID:SWStr(op, @"id")];
+		if (!i)
+			return;
+		[document sharedBoardWillChangeInstance:i onCanvas:canvas];
+		[canvas removeInstance:i];
 	}
 	else if ([kind isEqualToString:@"box-"])
 	{

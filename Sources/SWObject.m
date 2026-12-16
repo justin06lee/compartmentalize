@@ -1,0 +1,362 @@
+/**
+ * Compartmentalize
+ * Copyright (C) 2026  the Compartmentalize authors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+
+#import "SWObject.h"
+#import "SWImageTools.h"
+#import <Security/Security.h>
+
+NSString *SWNewObjectID(void)
+{
+	unsigned char b[9];
+	if (SecRandomCopyBytes(kSecRandomDefault, sizeof(b), b) != errSecSuccess)
+		arc4random_buf(b, sizeof(b));
+	NSString *s = [[NSData dataWithBytes:b length:sizeof(b)] base64EncodedStringWithOptions:0];
+	s = [s stringByReplacingOccurrencesOfString:@"+" withString:@"-"];
+	return [s stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+}
+
+
+static NSString *SWCleanID(id s)
+{
+	if (![s isKindOfClass:[NSString class]] || [(NSString *)s length] == 0 || [(NSString *)s length] > 64)
+		return nil;
+	return s;
+}
+
+
+// A bitmap in the canvas's own pixel format, copied from anything
+static NSBitmapImageRep *SWNewCanvasBitmap(NSBitmapImageRep *from)
+{
+	NSInteger w = [from pixelsWide], h = [from pixelsHigh];
+	if (w < 1 || h < 1 || w > kSWMaxObjectDimension || h > kSWMaxObjectDimension)
+		return nil;
+	NSBitmapImageRep *rep = nil;
+	[SWImageTools initImageRep:&rep withSize:NSMakeSize(w, h)];
+	if (!rep)
+		return nil;
+	[from setSize:NSMakeSize(w, h)];
+	[SWImageTools drawToImage:rep fromImage:from withComposition:NO];
+	return rep;
+}
+
+
+@implementation SWObject
+
+@synthesize uid;
+@synthesize name;
+@synthesize image;
+@synthesize revision;
+
+- (id)initWithImage:(NSBitmapImageRep *)rep name:(NSString *)aName
+{
+	self = [super init];
+	if (self)
+	{
+		uid = [SWNewObjectID() copy];
+		name = [aName copy];
+		image = [rep retain];
+	}
+	return self;
+}
+
+
+- (void)dealloc
+{
+	[uid release];
+	[name release];
+	[image release];
+	[super dealloc];
+}
+
+
+- (void)setImage:(NSBitmapImageRep *)rep
+{
+	if (rep == image)
+		return;
+	[image release];
+	image = [rep retain];
+	revision++;
+}
+
+
+- (NSSize)size
+{
+	return NSMakeSize([image pixelsWide], [image pixelsHigh]);
+}
+
+
+- (BOOL)hasInkAtPoint:(NSPoint)p slop:(NSInteger)slop
+{
+	NSInteger W = [image pixelsWide], H = [image pixelsHigh], bpr = [image bytesPerRow];
+	const unsigned char *data = [image bitmapData];
+	if (!data || [image bitsPerPixel] != 32)
+		return NO;
+	NSInteger cx = (NSInteger)floor(p.x), cy = (NSInteger)floor(p.y);
+	for (NSInteger y = MAX(0, cy - slop); y <= MIN(H - 1, cy + slop); y++)
+	{
+		const uint32_t *row = (const uint32_t *)(data + (H - 1 - y) * bpr);
+		for (NSInteger x = MAX(0, cx - slop); x <= MIN(W - 1, cx + slop); x++)
+			if ((row[x] >> 24) != 0)
+				return YES;
+	}
+	return NO;
+}
+
+
+- (NSImage *)thumbnailOfSize:(CGFloat)side
+{
+	NSImage *thumb = [[[NSImage alloc] initWithSize:NSMakeSize(side, side)] autorelease];
+	NSSize s = [self size];
+	if (s.width < 1 || s.height < 1)
+		return thumb;
+	CGFloat k = MIN(side / s.width, side / s.height);
+	k = MIN(k, 4.0);
+	CGFloat w = s.width * k, h = s.height * k;
+	CGRect r = CGRectMake(round((side - w) / 2), round((side - h) / 2), w, h);
+	CGImageRef cg = [image CGImage];
+	[thumb lockFocus];
+	CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+	CGContextSetInterpolationQuality(ctx, k >= 1 ? kCGInterpolationNone : kCGInterpolationHigh);
+	// The bitmap is stored for a y-down world; this context is y-up
+	CGContextTranslateCTM(ctx, 0, CGRectGetMinY(r) + CGRectGetMaxY(r));
+	CGContextScaleCTM(ctx, 1, -1);
+	CGContextDrawImage(ctx, r, cg);
+	[thumb unlockFocus];
+	return thumb;
+}
+
+
+- (NSDictionary *)archive
+{
+	NSMutableDictionary *d = [NSMutableDictionary dictionary];
+	[d setObject:uid forKey:@"id"];
+	[d setObject:(name ? name : @"") forKey:@"name"];
+	NSData *png = [image representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]];
+	if (png)
+		[d setObject:png forKey:@"pixels"];
+	return d;
+}
+
+
++ (SWObject *)objectWithArchive:(NSDictionary *)dict
+{
+	if (![dict isKindOfClass:[NSDictionary class]])
+		return nil;
+	NSString *anID = SWCleanID([dict objectForKey:@"id"]);
+	NSData *png = [dict objectForKey:@"pixels"];
+	if (!anID || ![png isKindOfClass:[NSData class]] || [png length] == 0)
+		return nil;
+	NSBitmapImageRep *raw = [NSBitmapImageRep imageRepWithData:png];
+	if (![raw isKindOfClass:[NSBitmapImageRep class]])
+		return nil;
+	NSBitmapImageRep *rep = SWNewCanvasBitmap(raw);
+	if (!rep)
+		return nil;
+	NSString *n = [dict objectForKey:@"name"];
+	if (![n isKindOfClass:[NSString class]])
+		n = @"";
+	if ([n length] > 200)
+		n = [n substringToIndex:200];
+	SWObject *o = [[[SWObject alloc] initWithImage:rep name:n] autorelease];
+	[rep release];
+	[o setUid:anID];
+	return o;
+}
+
+
++ (NSBitmapImageRep *)newTrimmedImage:(NSBitmapImageRep *)rep offset:(NSPoint *)offset
+{
+	NSInteger W = [rep pixelsWide], H = [rep pixelsHigh], bpr = [rep bytesPerRow];
+	const unsigned char *data = [rep bitmapData];
+	if (!data || [rep bitsPerPixel] != 32 || W < 1 || H < 1)
+		return nil;
+	NSInteger minX = W, maxX = -1, minY = H, maxY = -1;
+	for (NSInteger y = 0; y < H; y++)	// y down from the top
+	{
+		const uint32_t *row = (const uint32_t *)(data + (H - 1 - y) * bpr);
+		for (NSInteger x = 0; x < W; x++)
+			if ((row[x] >> 24) != 0)
+			{
+				if (x < minX) minX = x;
+				if (x > maxX) maxX = x;
+				if (y < minY) minY = y;
+				if (y > maxY) maxY = y;
+			}
+	}
+	if (maxX < 0)
+		return nil;
+	NSInteger w = maxX - minX + 1, h = maxY - minY + 1;
+	if (w > kSWMaxObjectDimension || h > kSWMaxObjectDimension)
+		return nil;
+	NSBitmapImageRep *out = nil;
+	[SWImageTools initImageRep:&out withSize:NSMakeSize(w, h)];
+	if (!out || ![out bitmapData])
+	{
+		[out release];
+		return nil;
+	}
+	unsigned char *odata = [out bitmapData];
+	NSInteger obpr = [out bytesPerRow];
+	for (NSInteger y = 0; y < h; y++)
+		memcpy(odata + (h - 1 - y) * obpr, data + (H - 1 - (minY + y)) * bpr + minX * 4, (size_t)w * 4);
+	if (offset)
+		*offset = NSMakePoint(minX, minY);
+	return out;
+}
+
+@end
+
+
+@implementation SWObjectLibrary
+
+@synthesize objects;
+@synthesize nextNumber;
+
+- (id)init
+{
+	self = [super init];
+	if (self)
+	{
+		objects = [[NSMutableArray alloc] init];
+		nextNumber = 1;
+	}
+	return self;
+}
+
+
+- (void)dealloc
+{
+	[objects release];
+	[super dealloc];
+}
+
+
+- (SWObject *)objectWithUID:(NSString *)anID
+{
+	if (!anID)
+		return nil;
+	for (SWObject *o in objects)
+		if ([[o uid] isEqualToString:anID])
+			return o;
+	return nil;
+}
+
+
+- (void)addObject:(SWObject *)object
+{
+	[self insertObject:object atIndex:[objects count]];
+}
+
+
+- (void)insertObject:(SWObject *)object atIndex:(NSUInteger)index
+{
+	if (!object || [objects containsObject:object] || [self objectWithUID:[object uid]] || [objects count] >= kSWMaxObjects)
+		return;
+	[objects insertObject:object atIndex:MIN(index, [objects count])];
+}
+
+
+- (void)removeObject:(SWObject *)object
+{
+	[objects removeObject:object];
+}
+
+
+- (NSString *)nextName
+{
+	return [NSString stringWithFormat:NSLocalizedString(@"Object %ld", @"Default name of an object"), (long)nextNumber++];
+}
+
+
+- (NSArray *)archive
+{
+	NSMutableArray *list = [NSMutableArray array];
+	for (SWObject *o in objects)
+		[list addObject:[o archive]];
+	return list;
+}
+
+
+- (void)loadArchive:(NSArray *)list
+{
+	if (![list isKindOfClass:[NSArray class]])
+		return;
+	for (id item in list)
+	{
+		SWObject *o = [SWObject objectWithArchive:item];
+		if (o)
+			[self addObject:o];
+	}
+	nextNumber = MAX(nextNumber, (NSInteger)[objects count] + 1);
+}
+
+@end
+
+
+@implementation SWObjectInstance
+
+@synthesize uid;
+@synthesize objectUID;
+@synthesize origin;
+
+- (id)initWithObjectUID:(NSString *)objectID origin:(NSPoint)o
+{
+	self = [super init];
+	if (self)
+	{
+		uid = [SWNewObjectID() copy];
+		objectUID = [objectID copy];
+		origin = NSMakePoint(round(o.x), round(o.y));
+	}
+	return self;
+}
+
+
+- (void)dealloc
+{
+	[uid release];
+	[objectUID release];
+	[super dealloc];
+}
+
+
+- (NSDictionary *)archive
+{
+	return [NSDictionary dictionaryWithObjectsAndKeys:uid, @"id", objectUID, @"object",
+			[NSNumber numberWithDouble:origin.x], @"x", [NSNumber numberWithDouble:origin.y], @"y", nil];
+}
+
+
++ (SWObjectInstance *)instanceWithArchive:(NSDictionary *)dict
+{
+	if (![dict isKindOfClass:[NSDictionary class]])
+		return nil;
+	NSString *anID = SWCleanID([dict objectForKey:@"id"]), *obj = SWCleanID([dict objectForKey:@"object"]);
+	id x = [dict objectForKey:@"x"], y = [dict objectForKey:@"y"];
+	if (!anID || !obj || ![x isKindOfClass:[NSNumber class]] || ![y isKindOfClass:[NSNumber class]])
+		return nil;
+	double dx = [x doubleValue], dy = [y doubleValue];
+	if (!isfinite(dx) || !isfinite(dy) || fabs(dx) > 1e7 || fabs(dy) > 1e7)
+		return nil;
+	SWObjectInstance *i = [[[SWObjectInstance alloc] initWithObjectUID:obj origin:NSMakePoint(dx, dy)] autorelease];
+	[i setUid:anID];
+	return i;
+}
+
+@end

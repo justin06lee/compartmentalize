@@ -34,6 +34,8 @@
 //
 // Canvases are named by the box that leads into them ("" is the top one);
 // layers by an id that is the same on every copy ("bg" is the Background).
+// Objects (drawings placed anywhere) go as a whole, PNG and name, whenever
+// one is made or edited; placed copies are part of each canvas's structure.
 // Pixels travel in 64-pixel tiles of world space, only the ones that
 // changed, with untouched canvas sent as 0 so each Mac shows its own paper.
 @interface SWBoardSync : NSObject
@@ -41,6 +43,7 @@
 	SWDocument *document;		// weak
 	NSMutableDictionary *records;	// canvas key -> what was last in sync
 	NSMutableSet *pixelKeys;	// canvases to compare pixels of next time
+	NSMutableDictionary *objectRecords;	// object id -> [revision, name] as last in sync
 	BOOL appliedToCurrent, structureOfCurrent;
 	BOOL reapplying;
 }

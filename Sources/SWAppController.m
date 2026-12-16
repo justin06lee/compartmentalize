@@ -212,6 +212,18 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 	[fileMenu insertItem:cloudSave atIndex:exportIndex + 5];
 	[fileMenu insertItem:cloudOpen atIndex:exportIndex + 6];
 
+	// Edit ▸ Make Object, Show Where It's Used
+	NSMenu *editMenu = [[mainMenu itemWithTitle:@"Edit"] submenu];
+	if (editMenu)
+	{
+		[editMenu addItem:[NSMenuItem separatorItem]];
+		NSMenuItem *makeObject = [editMenu addItemWithTitle:NSLocalizedString(@"Make Object", nil)
+													 action:@selector(makeObject:) keyEquivalent:@"o"];
+		[makeObject setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
+		[editMenu addItemWithTitle:NSLocalizedString(@"Show Where It's Used", nil)
+							action:@selector(showUsesOfSelectedObject:) keyEquivalent:@""];
+	}
+
 	// Canvas: getting around the tree of dream boxes
 	NSMenu *canvasMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Canvas", nil)] autorelease];
 	NSString *up = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];

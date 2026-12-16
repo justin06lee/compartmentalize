@@ -1030,6 +1030,11 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	return selectedImage;
 }
 
+- (NSBitmapImageRep *)inkImage
+{
+	return selImageWithTransparency ? selImageWithTransparency : selectedImage;
+}
+
 - (BOOL)isSelected
 {
 	return isSelected;

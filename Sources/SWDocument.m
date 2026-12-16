@@ -31,6 +31,7 @@
 #import "SWAppearance.h"
 #import "SWShareSession.h"
 #import "SWAccount.h"
+#import "SWObject.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSString * const kSWCanvasDocumentType = @"dev.justin06lee.compartmentalize.canvas";
@@ -91,6 +92,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 {
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 	[self setUndoManager:nil];
+	[editingObject release];
+	[editReturnCanvas release];
 	[shareSession release];
 	[textController release];
 	[chrome release];
@@ -319,6 +322,12 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (void)dreamClickAtImagePoint:(NSPoint)point removing:(BOOL)removing
 {
+	if (editingObject)
+	{
+		NSBeep();
+		[paintView showToast:NSLocalizedString(@"Dream boxes can't go inside objects", nil)];
+		return;
+	}
 	NSPoint world = [paintView worldPointFromImagePoint:point];
 	SWPortal *portal = [currentLayer portalAtWorldPoint:world];
 
@@ -456,6 +465,11 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (IBAction)goUpOneLevel:(id)sender
 {
+	if (editingObject)
+	{
+		[self finishEditingObject:sender];
+		return;
+	}
 	SWLayer *child = currentLayer;
 	SWLayer *parent = [child parent];
 	SWPortal *portal = [child portal];
@@ -964,6 +978,16 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (IBAction)cut:(id)sender
 {
+	SWTool *tool = [toolbox currentTool];
+	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
+	SWObjectInstance *placed = selecting ? nil : [paintView selectedInstance];
+	if (placed)
+	{
+		[self copyObjectInstance:placed];
+		[self removeInstance:placed fromCanvas:currentLayer];
+		[[self undoManager] setActionName:NSLocalizedString(@"Cut Object", nil)];
+		return;
+	}
 	[self copy:sender];
 	[paintView clearOverlay];
 }
@@ -971,12 +995,21 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (IBAction)copy:(id)sender
 {
+	SWTool *tool = [toolbox currentTool];
+	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
+	if (!selecting && [paintView selectedInstance])
+	{
+		[self copyObjectInstance:[paintView selectedInstance]];
+		return;
+	}
 	[self writeImageToPasteboard:[NSPasteboard generalPasteboard]];
 }
 
 
 - (IBAction)paste:(id)sender
 {
+	if ([self pasteObjectFromPasteboard:[NSPasteboard generalPasteboard]])
+		return;
 	NSData *data = [SWImageTools readImageFromPasteboard:[NSPasteboard generalPasteboard]];
 	if (data)
 		[self placeImageData:data centeredAt:NULL];
@@ -1124,10 +1157,17 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	if ((action == @selector(copy:)) || (action == @selector(cut:)))
 	{
 		return ([[[toolbox currentTool] class] isEqualTo:[SWSelectionTool class]] &&
-				[(SWSelectionTool *)[toolbox currentTool] isSelected]);
+				[(SWSelectionTool *)[toolbox currentTool] isSelected]) || [paintView selectedInstance] != nil;
 	}
 	else if (action == @selector(paste:))
-		return [SWImageTools pasteboardHasImage:[NSPasteboard generalPasteboard]];
+		return [SWImageTools pasteboardHasImage:[NSPasteboard generalPasteboard]]
+			|| [[NSPasteboard generalPasteboard] dataForType:@"dev.justin06lee.compartmentalize.object"] != nil;
+	else if (action == @selector(makeObject:))
+		return [self canMakeObject];
+	else if (action == @selector(showUsesOfSelectedObject:))
+		return [paintView selectedInstance] != nil && !editingObject;
+	else if (action == @selector(finishEditingObject:))
+		return editingObject != nil;
 	else if (action == @selector(zoomIn:))
 		return [paintView scaleFactor] < kSWMaxScale;
 	else if (action == @selector(zoomOut:))
@@ -1138,7 +1178,9 @@ static BOOL kSWDocumentWillShowSheet = YES;
 			[(NSMenuItem *)anItem setState:[paintView showsGrid] ? NSControlStateValueOn : NSControlStateValueOff];
 		return [paintView scaleFactor] > 2.0;
 	}
-	else if (action == @selector(goUpOneLevel:) || action == @selector(goToTopLevel:))
+	else if (action == @selector(goUpOneLevel:))
+		return ([currentLayer parent] != nil || editingObject) && ![paintView isTransitioning];
+	else if (action == @selector(goToTopLevel:))
 		return [currentLayer parent] != nil && ![paintView isTransitioning];
 	else if (action == @selector(printDocument:) || action == @selector(runPageLayout:))
 		return NO;
@@ -1169,6 +1211,8 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (BOOL)isBlank
 {
 	if (shareSession || replacesBlankWindow || [self fileURL] || !rootLayer || [[rootLayer portals] count] > 0)
+		return NO;
+	if ([[rootLayer instances] count] || [[[rootLayer objectLibrary] objects] count] || editingObject)
 		return NO;
 	if ([[rootLayer dataSource] layerCount] > 1)
 		return NO;
