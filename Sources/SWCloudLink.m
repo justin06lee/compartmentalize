@@ -594,7 +594,9 @@ static NSArray *SWSplitPixelOp(NSDictionary *op, NSUInteger limit)
 		for (NSDictionary *piece in pieces)
 		{
 			NSData *pd = [piece isKindOfClass:[NSDictionary class]] ? [piece objectForKey:@"d"] : nil;
-			NSUInteger size = 256 + ([pd isKindOfClass:[NSData class]] ? [pd length] : 0);
+			NSData *png = [piece isKindOfClass:[NSDictionary class]] ? [piece objectForKey:@"pixels"] : nil;
+			NSUInteger size = 256 + ([pd isKindOfClass:[NSData class]] ? [pd length] : 0)
+				+ ([png isKindOfClass:[NSData class]] ? [png length] : 0);
 			if ([current count] && (bytes + size > kSWBatchBytes || [current count] >= kSWBatchOps))
 			{
 				[batches addObject:current];

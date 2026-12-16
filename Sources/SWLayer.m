@@ -17,6 +17,7 @@
  */
 
 
+#import "SWObject.h"
 #import "SWLayer.h"
 #import "SWImageDataSource.h"
 #import <zlib.h>
@@ -262,6 +263,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 @synthesize undoManager;
 @synthesize viewState;
 @synthesize hasViewState;
+@synthesize instances;
 
 - (id)initWithDataSource:(SWImageDataSource *)ds
 {
@@ -270,6 +272,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	{
 		dataSource = [ds retain];
 		portals = [[NSMutableArray alloc] init];
+		instances = [[NSMutableArray alloc] init];
 		undoManager = [[NSUndoManager alloc] init];
 		NSNumber *undo = SWCheckedNumber([[NSUserDefaults standardUserDefaults] objectForKey:@"UndoLevels"]);
 		NSInteger levels = undo ? MAX(0, [undo integerValue]) : 0;
@@ -286,6 +289,8 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		[[p child] setParent:nil];
 	[dataSource release];
 	[portals release];
+	[instances release];
+	[objectLibrary release];
 	[undoManager removeAllActions];
 	[undoManager release];
 	[super dealloc];
@@ -327,6 +332,94 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		}
 	}
 	return best;
+}
+
+
+#pragma mark Objects
+
+- (SWLayer *)topCanvas
+{
+	SWLayer *l = self;
+	while ([l parent])
+		l = [l parent];
+	return l;
+}
+
+
+- (SWObjectLibrary *)objectLibrary
+{
+	SWLayer *top = [self topCanvas];
+	if (!top->objectLibrary)
+		top->objectLibrary = [[SWObjectLibrary alloc] init];
+	return top->objectLibrary;
+}
+
+
+- (NSRect)worldRectOfInstance:(SWObjectInstance *)instance
+{
+	SWObject *o = [[self objectLibrary] objectWithUID:[instance objectUID]];
+	if (!o)
+		return NSZeroRect;
+	return (NSRect) { [instance origin], [o size] };
+}
+
+
+- (SWObjectInstance *)instanceAtWorldPoint:(NSPoint)point slop:(NSInteger)slop
+{
+	SWObjectLibrary *lib = [self objectLibrary];
+	for (SWObjectInstance *i in [instances reverseObjectEnumerator])
+	{
+		SWObject *o = [lib objectWithUID:[i objectUID]];
+		if (!o)
+			continue;
+		NSRect r = NSInsetRect((NSRect) { [i origin], [o size] }, -slop, -slop);
+		if (!NSPointInRect(point, r))
+			continue;
+		if ([o hasInkAtPoint:NSMakePoint(point.x - [i origin].x, point.y - [i origin].y) slop:slop])
+			return i;
+	}
+	return nil;
+}
+
+
+- (SWObjectInstance *)instanceWithUID:(NSString *)anID
+{
+	for (SWObjectInstance *i in instances)
+		if ([[i uid] isEqualToString:anID])
+			return i;
+	return nil;
+}
+
+
+- (void)insertInstance:(SWObjectInstance *)instance atIndex:(NSUInteger)index
+{
+	if (!instance || [instances containsObject:instance] || [instances count] >= kSWMaxInstancesPerCanvas)
+		return;
+	[instances insertObject:instance atIndex:MIN(index, [instances count])];
+}
+
+
+- (void)removeInstance:(SWObjectInstance *)instance
+{
+	[[instance retain] autorelease];
+	[instances removeObject:instance];
+}
+
+
+// Placed objects sit over the layers, in the order they were placed
+- (void)drawObjectsInContext:(CGContextRef)ctx worldRect:(NSRect)worldRect
+{
+	if (![instances count])
+		return;
+	SWObjectLibrary *lib = [self objectLibrary];
+	for (SWObjectInstance *i in instances)
+	{
+		SWObject *o = [lib objectWithUID:[i objectUID]];
+		NSRect r = (NSRect) { [i origin], [o size] };
+		if (!o || !NSIntersectsRect(r, worldRect))
+			continue;
+		CGContextDrawImage(ctx, NSRectToCGRect(r), [[o image] CGImage]);
+	}
 }
 
 
@@ -397,6 +490,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		}
 	}
 
+	[self drawObjectsInContext:ctx worldRect:worldRect];
 	[self drawPortalsInContext:ctx worldRect:worldRect highlighting:highlighted];
 
 	CGContextRestoreGState(ctx);
@@ -491,6 +585,20 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 			[portalArchives addObject:pa];
 	}
 	[dict setObject:portalArchives forKey:@"portals"];
+
+	if ([instances count])
+	{
+		NSMutableArray *placed = [NSMutableArray array];
+		for (SWObjectInstance *i in instances)
+			[placed addObject:[i archive]];
+		[dict setObject:placed forKey:@"instances"];
+	}
+	// The document's objects live with the top canvas
+	if (depth == 0 && !parent && [[objectLibrary objects] count])
+	{
+		[dict setObject:[objectLibrary archive] forKey:@"objects"];
+		[dict setObject:[NSNumber numberWithInteger:[objectLibrary nextNumber]] forKey:@"nextObjectNumber"];
+	}
 	return dict;
 }
 
@@ -642,6 +750,26 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 			SWPortal *p = [SWPortal portalWithArchive:(NSDictionary *)item depth:depth + 1];
 			if (p)
 				[layer addPortal:p];
+		}
+	}
+
+	NSArray *placed = SWCheckedArray([dict objectForKey:@"instances"]);
+	for (id item in placed)
+	{
+		SWObjectInstance *i = [SWObjectInstance instanceWithArchive:item];
+		if (i && ![layer instanceWithUID:[i uid]])
+			[layer insertInstance:i atIndex:[[layer instances] count]];
+	}
+	if (depth == 0)
+	{
+		NSArray *objectList = SWCheckedArray([dict objectForKey:@"objects"]);
+		if (objectList)
+		{
+			layer->objectLibrary = [[SWObjectLibrary alloc] init];
+			[layer->objectLibrary loadArchive:objectList];
+			NSNumber *nextObject = SWCheckedNumber([dict objectForKey:@"nextObjectNumber"]);
+			if (nextObject)
+				[layer->objectLibrary setNextNumber:MAX([layer->objectLibrary nextNumber], [nextObject integerValue])];
 		}
 	}
 	return layer;

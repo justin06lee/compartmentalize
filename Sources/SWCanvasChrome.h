@@ -25,6 +25,8 @@
 @class SWColorDots;
 @class SWLayersPanel;
 @class SWSharePanel;
+@class SWObjectsPanel;
+@class SWObject;
 
 // Everything over a document's canvas:
 //  - the toolbox, a small notch hanging from the top edge of the window that
@@ -75,6 +77,9 @@
 	SWLayersPanel *layersPanel;
 	NSButton *shareButton;		// drawing together: who's here, invite, join
 	SWSharePanel *sharePanel;
+	NSButton *objectsButton;	// the document's objects
+	SWObjectsPanel *objectsPanel;
+	SWObject *editingObject;	// the crumbs say so while one is being edited
 	SWNotchView *toast;
 	NSTextField *toastLabel;
 	NSString *toastText;
@@ -93,7 +98,10 @@
 - (void)showSharePanel;
 - (void)showJoinField;
 - (IBAction)toggleSharePanel:(id)sender;
-- (void)shareChanged;		// the board started or stopped being shared, or people came and went
+- (void)shareChanged;
+- (IBAction)toggleObjectsPanel:(id)sender;
+- (void)showObjectsPanel;
+- (void)setEditingObject:(SWObject *)object;	// nil when done		// the board started or stopped being shared, or people came and went
 - (void)showToast:(NSString *)text;
 - (void)setHint:(NSString *)text;
 

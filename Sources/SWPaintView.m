@@ -18,6 +18,7 @@
  */
 
 
+#import "SWObject.h"
 #import "SWPaintView.h"
 #import "SWToolList.h"
 #import "SWToolbox.h"
@@ -190,6 +191,13 @@ static CGFloat SWEaseInOut(CGFloat t)
 	hoveredPortal = nil;
 	[panPortal release];
 	panPortal = nil;
+	[selectedInstance release];
+	selectedInstance = nil;
+	[hoveredInstance release];
+	hoveredInstance = nil;
+	[panInstance release];
+	panInstance = nil;
+	draggingInstance = NO;
 
 	if (!toolboxController)
 	{
@@ -232,6 +240,9 @@ static CGFloat SWEaseInOut(CGFloat t)
 	holdTimer = nil;
 	[hoveredPortal release];
 	[panPortal release];
+	[selectedInstance release];
+	[hoveredInstance release];
+	[panInstance release];
 	[bufferTiles release];
 	[layer release];
 	[dataSource release];
@@ -390,6 +401,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 - (BOOL)isTracking
 {
+	if (draggingInstance)
+		return YES;
 	return isPayingAttention || rightDragging;
 }
 
@@ -441,7 +454,25 @@ static CGFloat SWEaseInOut(CGFloat t)
 		if (i == active)
 			[bufferTiles drawBitmap:[dataSource bufferImage] atOrigin:[dataSource origin] worldRect:worldRect inContext:ctx];
 	}
+	[layer drawObjectsInContext:ctx worldRect:worldRect];
 	[layer drawPortalsInContext:ctx worldRect:worldRect highlighting:hoveredPortal];
+
+	// The picked object: a thin outline in the accent colour
+	if (selectedInstance && ![[layer instances] containsObject:selectedInstance])
+	{
+		[selectedInstance release];
+		selectedInstance = nil;
+	}
+	if (selectedInstance)
+	{
+		NSRect r = NSInsetRect([layer worldRectOfInstance:selectedInstance], -3.0 / view.scale, -3.0 / view.scale);
+		CGContextSetStrokeColorWithColor(ctx, [[NSColor controlAccentColor] CGColor]);
+		CGContextSetLineWidth(ctx, 1.5 / view.scale);
+		CGPathRef path = CGPathCreateWithRoundedRect(NSRectToCGRect(r), 3.0 / view.scale, 3.0 / view.scale, NULL);
+		CGContextAddPath(ctx, path);
+		CGContextStrokePath(ctx);
+		CGPathRelease(path);
+	}
 
 	// The grid lines sit on pixel boundaries
 	if (showsGrid && view.scale > 2.0)
@@ -496,8 +527,45 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
+#pragma mark Placed objects
+
+- (SWObjectInstance *)selectedInstance
+{
+	return [[layer instances] containsObject:selectedInstance] ? selectedInstance : nil;
+}
+
+
+- (void)selectInstance:(SWObjectInstance *)instance
+{
+	if (instance == selectedInstance)
+		return;
+	[instance retain];
+	[selectedInstance release];
+	selectedInstance = instance;
+	[self redisplay];
+}
+
+
+- (NSRect)viewRectForWorldRect:(NSRect)r
+{
+	return [self viewRectFromWorldRect:r];
+}
+
+
+// The object under a point, within a few screen points of its ink
+- (SWObjectInstance *)instanceAtViewPoint:(NSPoint)p
+{
+	if (![[layer instances] count])
+		return nil;
+	NSInteger slop = (NSInteger)ceil(MAX(1.0, 4.0 / view.scale));
+	return [layer instanceAtWorldPoint:[self worldPointFromViewPoint:p] slop:slop];
+}
+
+
 - (NSString *)hoverHint
 {
+	if (hoveredInstance && !hoveredPortal)
+		return commandDown ? NSLocalizedString(@"⌘-click to see everywhere it's used", nil) : nil;
 	if (!hoveredPortal)
 		return nil;
 	NSString *verb = commandDown && ![[toolbox currentTool] isKindOfClass:[SWDreamTool class]]
@@ -603,7 +671,15 @@ static CGFloat SWEaseInOut(CGFloat t)
 	SWPortal *portal = panMoved ? nil : [panPortal retain];
 	[panPortal release];
 	panPortal = nil;
+	SWObjectInstance *thing = panMoved ? nil : [[panInstance retain] autorelease];
+	[panInstance release];
+	panInstance = nil;
 	[self cursorUpdate:nil];
+	if (thing && [[layer instances] containsObject:thing])
+	{
+		[document showUsesOfInstance:thing];
+		return;
+	}
 	if (portal && [[layer portals] containsObject:portal])
 		[document enterPortal:portal];
 	[portal release];
@@ -636,7 +712,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if ([event modifierFlags] & NSEventModifierFlagCommand)
 	{
 		[self startPanWithEvent:event];
-		SWPortal *hit = [layer portalAtWorldPoint:world];
+		SWObjectInstance *thing = [self instanceAtViewPoint:viewPoint];
+		[thing retain];
+		[panInstance release];
+		panInstance = thing;
+		SWPortal *hit = thing ? nil : [layer portalAtWorldPoint:world];
 		[hit retain];
 		[panPortal release];
 		panPortal = hit;
@@ -663,6 +743,30 @@ static CGFloat SWEaseInOut(CGFloat t)
 	SWTool *tool = [toolbox currentTool];
 	BOOL isNonDrawingTool = [tool isKindOfClass:[SWZoomTool class]] ||
 		[tool isKindOfClass:[SWEyeDropperTool class]] || [tool isKindOfClass:[SWDreamTool class]];
+
+	// A click on a placed object picks it up, whatever the tool (except the
+	// ones that look rather than draw); a click anywhere else lets it go
+	if ([event type] == NSEventTypeLeftMouseDown && !rightDragging && !isNonDrawingTool)
+	{
+		BOOL onSelection = [tool isKindOfClass:[SWSelectionTool class]] &&
+			[(SWSelectionTool *)tool isOnSelection:[self imagePointFromEvent:event]];
+		SWObjectInstance *thing = onSelection ? nil : [self instanceAtViewPoint:viewPoint];
+		if (thing)
+		{
+			[toolbox tieUpLooseEndsForCurrentTool];
+			if ([toolbox isBorrowing])
+				[toolbox returnBorrowedTool];
+			[self selectInstance:thing];
+			draggingInstance = YES;
+			dragStartWorld = world;
+			dragStartOrigin = [thing origin];
+			isPayingAttention = NO;
+			[[NSCursor closedHandCursor] set];
+			return;
+		}
+		if (selectedInstance)
+			[self selectInstance:nil];
+	}
 	if (![[dataSource activeLayer] visible] && !isNonDrawingTool)
 	{
 		NSBeep();
@@ -766,6 +870,14 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[self continuePanWithEvent:event];
 		return;
 	}
+	if (draggingInstance)
+	{
+		NSPoint w = [self worldPointFromViewPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+		[selectedInstance setOrigin:NSMakePoint(round(dragStartOrigin.x + w.x - dragStartWorld.x),
+												round(dragStartOrigin.y + w.y - dragStartWorld.y))];
+		[self redisplay];
+		return;
+	}
 
 	// Still deciding whether this is a hold: small wobbles don't count as
 	// moving, and don't reach the tool; moving off for real makes it a stroke
@@ -805,6 +917,17 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (isPanning)
 	{
 		[self endPan];
+		return;
+	}
+	if (draggingInstance)
+	{
+		// One undoable move, from where it was picked up
+		draggingInstance = NO;
+		NSPoint to = [selectedInstance origin];
+		[selectedInstance setOrigin:dragStartOrigin];
+		if (selectedInstance)
+			[document moveInstance:selectedInstance onCanvas:layer to:to];
+		[self cursorUpdate:nil];
 		return;
 	}
 
@@ -981,14 +1104,28 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if ([self wantsPortalHover] && !isPanning && !spaceDown && NSPointInRect(p, [self bounds]))
 		portal = [layer portalAtWorldPoint:[self worldPointFromViewPoint:p]];
 
+	SWObjectInstance *thing = nil;
+	if (!isPanning && !spaceDown && NSPointInRect(p, [self bounds]))
+		thing = [self instanceAtViewPoint:p];
+	if (thing)
+		portal = nil;	// the object is on top
+	BOOL hintChanged = thing != hoveredInstance;
+	if (thing != hoveredInstance)
+	{
+		[thing retain];
+		[hoveredInstance release];
+		hoveredInstance = thing;
+	}
 	if (portal != hoveredPortal)
 	{
 		[portal retain];
 		[hoveredPortal release];
 		hoveredPortal = portal;
 		[self redisplay];
-		[document hoverHintChanged:[self hoverHint]];
+		hintChanged = YES;
 	}
+	if (hintChanged)
+		[document hoverHintChanged:[self hoverHint]];
 	if (isPanning)
 		[[self currentCursor] set];
 	else if (NSPointInRect(p, [self bounds]))
@@ -1006,6 +1143,10 @@ static CGFloat SWEaseInOut(CGFloat t)
 		return [NSCursor closedHandCursor];
 	if (spaceDown)
 		return [NSCursor openHandCursor];
+	if (draggingInstance)
+		return [NSCursor closedHandCursor];
+	if (hoveredInstance)
+		return commandDown ? [NSCursor pointingHandCursor] : [NSCursor openHandCursor];
 	if (commandDown && !hoveredPortal)
 		return [NSCursor openHandCursor];
 	if (hoveredPortal)
@@ -1066,6 +1207,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 			[self cursorUpdate:nil];
 		}
 		isPayingAttention = NO;
+		if (selectedInstance)
+			[self selectInstance:nil];
 		SWTool *tool = [toolbox currentTool];
 		if ([tool isKindOfClass:[SWSelectionTool class]])
 		{
@@ -1402,6 +1545,13 @@ static CGFloat SWEaseInOut(CGFloat t)
 	// the pointer
 	SWTool *tool = [toolbox currentTool];
 	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
+	if (!selecting && [self selectedInstance])
+	{
+		// The placed copy goes; the object stays in the objects list
+		[document removeInstance:selectedInstance fromCanvas:layer];
+		[[document undoManager] setActionName:NSLocalizedString(@"Delete Object", nil)];
+		return;
+	}
 	if (!selecting && hoveredPortal)
 	{
 		SWPortal *doomed = [hoveredPortal retain];
@@ -1426,7 +1576,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	{
 		SWTool *tool = [toolbox currentTool];
 		BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
-		return selecting || hoveredPortal != nil;
+		return selecting || hoveredPortal != nil || [self selectedInstance] != nil;
 	}
 	return YES;
 }

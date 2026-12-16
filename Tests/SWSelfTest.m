@@ -38,6 +38,9 @@
 #import "SWBoardSync.h"
 #import "SWAccount.h"
 #import "SWCloudLink.h"
+#import "SWObject.h"
+#import "SWObjectUses.h"
+#import "SWObjectsPanel.h"
 
 // Private to the panel: opening a board in a window, waiting for a session
 @interface SWSharePanel (SelfTest)
@@ -947,6 +950,267 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 	[self waitUntil:^BOOL{ return ![SWCloudLink isFinishing]; } timeout:20];
 }
 
+#pragma mark Objects
+
+static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
+{
+	NSUInteger n = 0;
+	SWPaintLayer *bg = [[ds paintLayers] objectAtIndex:0];
+	for (NSInteger y = (NSInteger)NSMinY(world); y < (NSInteger)NSMaxY(world); y++)
+		for (NSInteger x = (NSInteger)NSMinX(world); x < (NSInteger)NSMaxX(world); x++)
+			if (SWBoardPixel(ds, bg, x, y))
+				n++;
+	return n;
+}
+
+- (NSUInteger)instancesOf:(SWObject *)o inDocument:(SWDocument *)d
+{
+	return [[d usesOfObject:o] count];
+}
+
+// Make an object from a drawing, place it again (here and inside a box),
+// zoom out to every place it's used and jump to one, edit its drawing (all
+// copies change), drag one, delete, copy and paste, save and reopen, and
+// send it all to another copy of the board
+- (void)testObjects
+{
+	__block SWSelfTest *t = self;
+	__block SWDocument *d = nil;
+	__block SWObject *o = nil;
+	__block SWPortal *box = nil;
+	__block SWObjectInstance *first = nil, *second = nil, *inside = nil;
+	__block SWLayer *top = nil;
+	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
+
+	[self then:0.3 do:^{
+		[[NSDocumentController sharedDocumentController] openUntitledDocumentAndDisplay:YES error:NULL];
+		d = [[t doc] retain];
+		[[t window] setAlphaValue:0.0];
+		top = [d rootLayer];
+		[tc selectToolNamed:@"Brush"];
+		[t paintRect:NSMakeRect(100, 100, 60, 40) color:[NSColor systemRedColor] inDocument:d];
+	}];
+	[self then:0.2 do:^{
+		[t finishEventCycle];
+		[(id)d selectAll:nil];
+	}];
+	[self then:0.2 do:^{
+		[t check:[d canMakeObject] what:@"objects: a selection can be made an object"];
+		NSMenuItem *item = nil;
+		for (NSMenuItem *m in [[[[NSApp mainMenu] itemWithTitle:@"Edit"] submenu] itemArray])
+			if ([m action] == @selector(makeObject:))
+				item = m;
+		[t check:item != nil && [[item keyEquivalent] isEqualToString:@"o"] what:@"objects: Edit ▸ Make Object (⇧⌘O) is there"];
+		[d makeObject:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		o = [[[[d objectLibrary] objects] firstObject] retain];
+		first = [[[top instances] firstObject] retain];
+		[t check:o && [o size].width == 60 && [o size].height == 40 what:@"objects: Make Object keeps just the drawing (60×40)"];
+		[t check:first && NSEqualPoints([first origin], NSMakePoint(100, 100)) what:@"objects: it stays where it was drawn"];
+		[t check:SWInkPixels([top dataSource], NSMakeRect(100, 100, 60, 40)) == 0 what:@"objects: the drawing leaves the layer (it's the object now)"];
+		[t check:[[t view] selectedInstance] == first what:@"objects: the new object is picked"];
+		[d placeObject:o atWorldPoint:NSMakePoint(430, 320)];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		second = [[[top instances] lastObject] retain];
+		[t check:[[top instances] count] == 2 && [[second objectUID] isEqualToString:[o uid]] what:@"objects: placing it again adds a second copy"];
+		// A dream box to put one inside
+		[t paintRect:NSMakeRect(600, 100, 200, 4) color:[NSColor blackColor] inDocument:d];
+		[t paintRect:NSMakeRect(600, 296, 200, 4) color:[NSColor blackColor] inDocument:d];
+		[t paintRect:NSMakeRect(600, 100, 4, 200) color:[NSColor blackColor] inDocument:d];
+		[t paintRect:NSMakeRect(796, 100, 4, 200) color:[NSColor blackColor] inDocument:d];
+		NSPoint io = [[d dataSource] origin];
+		[d dreamClickAtImagePoint:NSMakePoint(700 - io.x, 200 - io.y) removing:NO];
+		box = [[[top portals] lastObject] retain];
+		[t check:box != nil what:@"objects: (a dream box to go inside)"];
+		[d enterPortal:box];
+	}];
+	[self waitUntil:^BOOL{ return [d currentLayer] != top && ![[d paintView] isTransitioning]; } timeout:5];
+	[self then:0.2 do:^{
+		[d placeObject:o];
+		inside = [[[[d currentLayer] instances] lastObject] retain];
+		[t check:inside != nil && [[d usesOfObject:o] count] == 3 what:@"objects: placed inside a box too: used in 3 places"];
+		[d jumpToLayer:top];
+	}];
+	[self waitUntil:^BOOL{ return [d currentLayer] == top && ![[d paintView] isTransitioning]; } timeout:5];
+
+	// ⌘-click: everywhere it's used
+	[self then:0.3 do:^{
+		[[t view] selectInstance:nil];
+		NSRect r = [[t view] viewRectForWorldRect:[top worldRectOfInstance:first]];
+		[t click:NSMakePoint(NSMidX(r), NSMidY(r)) flags:NSEventModifierFlagCommand];
+	}];
+	[self waitUntil:^BOOL{ return [SWObjectUsesView shownInView:[[t window] contentView]] != nil; } timeout:3];
+	[self then:0.6 do:^{
+		SWObjectUsesView *uses = [SWObjectUsesView shownInView:[[t window] contentView]];
+		[t check:[[uses tiles] count] == 3 what:@"objects: ⌘-click zooms out to all 3 places it's used"];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"objects-uses"];
+		[[t window] setAlphaValue:0.0];
+		NSUInteger target = NSNotFound;
+		for (NSUInteger i = 0; i < [[uses tiles] count]; i++)
+			if ([[[uses tiles] objectAtIndex:i] instance] == inside)
+				target = i;
+		[t check:target != NSNotFound what:@"objects: (the copy in the box has a cutout)"];
+		[uses choose:target];
+	}];
+	[self waitUntil:^BOOL{ return [SWObjectUsesView shownInView:[[t window] contentView]] == nil && [d currentLayer] == [box child]; } timeout:4];
+	[self then:0.3 do:^{
+		[t check:[d currentLayer] == [box child] && [[t view] selectedInstance] == inside
+			 what:@"objects: clicking a cutout takes you there, at any depth"];
+		NSRect r = [[box child] worldRectOfInstance:inside];
+		NSRect v = [[t view] visibleWorldRect];
+		[t check:fabs(NSMidX(v) - NSMidX(r)) < 2 && fabs(NSMidY(v) - NSMidY(r)) < 2 what:@"objects: ... centred on it"];
+		[d jumpToLayer:top];
+	}];
+	[self waitUntil:^BOOL{ return [d currentLayer] == top && ![[d paintView] isTransitioning]; } timeout:5];
+
+	// Editing the drawing changes every copy, and the copies stay put
+	[self then:0.2 do:^{
+		[d editObject:o];
+	}];
+	[self then:0.3 do:^{
+		[t check:[d editingObject] == o && [[d currentLayer] parent] == nil && [d currentLayer] != top
+			 what:@"objects: the pencil opens the drawing on a canvas of its own"];
+		[t paintRect:NSMakeRect(-20, 0, 20, 40) color:[NSColor systemBlueColor] inDocument:d];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"objects-editing"];
+		[[t window] setAlphaValue:0.0];
+		[d finishEditingObject:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.3 do:^{
+		[t check:[d currentLayer] == top && ![d editingObject] what:@"objects: Done goes back where you were"];
+		[t check:[o size].width == 80 && NSEqualPoints([first origin], NSMakePoint(80, 100)) && NSEqualPoints([second origin], NSMakePoint(380, 300))
+			 what:[NSString stringWithFormat:@"objects: every copy grows to the left, in place (size %.0f, at %.0f,%.0f)", [o size].width, [first origin].x, [first origin].y]];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:[o size].width == 60 && NSEqualPoints([first origin], NSMakePoint(100, 100)) what:@"objects: undo takes the edit back"];
+		// Dragging one with the brush moves it and paints nothing
+		NSRect r = [[t view] viewRectForWorldRect:[top worldRectOfInstance:second]];
+		NSPoint a = NSMakePoint(NSMidX(r), NSMidY(r));
+		CGFloat k = [[t view] scaleFactor];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:a], [NSValue valueWithPoint:NSMakePoint(a.x + 50 * k, a.y + 30 * k)], nil] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[t check:NSEqualPoints([second origin], NSMakePoint(450, 330)) && SWInkPixels([top dataSource], NSMakeRect(380, 280, 160, 120)) == 0
+			 what:[NSString stringWithFormat:@"objects: a brush drag on one moves it and draws nothing (at %.0f,%.0f)", [second origin].x, [second origin].y]];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:NSEqualPoints([second origin], NSMakePoint(400, 300)) what:@"objects: undo puts it back"];
+		[[t view] selectInstance:second];
+		[[t view] delete:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:[[top instances] count] == 1 && [[[d objectLibrary] objects] count] == 1 what:@"objects: Delete removes the copy, not the object"];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:[[top instances] count] == 2 what:@"objects: undo brings the copy back"];
+		[[t view] selectInstance:first];
+		[d copy:nil];
+		[d paste:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWObjectInstance *pasted = [[top instances] lastObject];
+		[t check:[[top instances] count] == 3 && [[pasted objectUID] isEqualToString:[o uid]] && [[[d objectLibrary] objects] count] == 1
+			 what:@"objects: copy and paste places another copy of the same object"];
+		[[t view] selectInstance:pasted];
+		[[t view] delete:nil];
+		[t finishEventCycle];
+
+		// The objects popover
+		[[d valueForKey:@"chrome"] showObjectsPanel];
+	}];
+	[self then:0.6 do:^{
+		NSPopover *pop = [[[d valueForKey:@"chrome"] valueForKey:@"objectsPanel"] valueForKey:@"popover"];
+		[t check:[pop isShown] what:@"objects: the objects button opens the list"];
+		NSView *v = [[pop contentViewController] view];
+		[t snapView:[[[v window] contentView] superview] ? [[[v window] contentView] superview] : v name:@"objects-panel"];
+		[pop close];
+
+		// Saved and opened again: objects and every copy come back
+		NSData *data = [d sharedBoardArchive];
+		NSDictionary *file = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+		SWLayer *again = [SWLayer layerWithArchive:[file objectForKey:@"root"]];
+		SWObject *o2 = [[again objectLibrary] objectWithUID:[o uid]];
+		SWPortal *box2 = [again portalWithUID:[box uid]];
+		[t check:o2 && [o2 size].width == 60 && [[again instances] count] == 2 && [[[box2 child] instances] count] == 1
+			 what:@"objects: saving and opening keeps the objects and every copy, at every depth"];
+	}];
+
+	// Another copy of the board gets them too
+	__block SWDocument *other = nil;
+	__block SWBoardSync *syncA = nil, *syncB = nil;
+	[self then:0.2 do:^{
+		NSData *before = [d sharedBoardArchive];
+		other = [[[NSDocumentController sharedDocumentController] makeUntitledDocumentOfType:kSWCanvasDocumentType error:NULL] retain];
+		[other readFromData:before ofType:kSWCanvasDocumentType error:NULL];
+		syncA = [[SWBoardSync alloc] initWithDocument:d];
+		syncB = [[SWBoardSync alloc] initWithDocument:other];
+		[syncA takeBaseline];
+		[syncB takeBaseline];
+		[d moveInstance:first onCanvas:top to:NSMakePoint(140, 160)];
+		[d editObject:o];
+	}];
+	[self then:0.2 do:^{
+		[t paintRect:NSMakeRect(0, 40, 60, 10) color:[NSColor systemGreenColor] inDocument:d];
+		[d finishEditingObject:nil];
+		[d placeObject:o atWorldPoint:NSMakePoint(300, 500)];
+	}];
+	[self then:0.2 do:^{
+		NSArray *ops = [syncA collectLocalChangesComparingPixels:YES];
+		[syncB applyOps:ops];
+		SWObject *ob = [[[other rootLayer] objectLibrary] objectWithUID:[o uid]];
+		NSArray *ia = [[d rootLayer] instances], *ib = [[other rootLayer] instances];
+		BOOL same = [ia count] == [ib count];
+		for (NSUInteger i = 0; same && i < [ia count]; i++)
+			same = [[[ia objectAtIndex:i] uid] isEqualToString:[[ib objectAtIndex:i] uid]] && NSEqualPoints([[ia objectAtIndex:i] origin], [[ib objectAtIndex:i] origin]);
+		[t check:ob && NSEqualSizes([ob size], [o size]) && same
+			 what:[NSString stringWithFormat:@"objects: a shared board gets the edit, the move and the new copy (%lu ops)", (unsigned long)[ops count]]];
+		[t check:[[syncA collectLocalChangesComparingPixels:YES] count] == 0 && [[syncB collectLocalChangesComparingPixels:YES] count] == 0
+			 what:@"objects: ... and nothing echoes back"];
+
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		// Deleting the object takes every copy with it, at every depth; undo brings them back
+		[d deleteObject:o];
+		[t check:[[d usesOfObject:o] count] == 0 && ![[d objectLibrary] objectWithUID:[o uid]] what:@"objects: deleting an object removes every copy"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[t check:[[d usesOfObject:o] count] == 4 && [[d objectLibrary] objectWithUID:[o uid]] what:@"objects: undo brings them all back"];
+
+		[syncA release];
+		[syncB release];
+		[other close];
+		[other release];
+		[d updateChangeCount:NSChangeCleared];
+		[d close];
+		[d release];
+		[o release];
+		[box release];
+		[first release];
+		[second release];
+		[inside release];
+	}];
+}
+
 #pragma mark The script
 
 - (void)then:(NSTimeInterval)delay do:(void (^)(void))block
@@ -1013,6 +1277,12 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 	if ([[[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_ONLY"] isEqualToString:@"cloud"])
 	{
 		[self testCloud];
+		[self runNext];
+		return;
+	}
+	if ([[[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_ONLY"] isEqualToString:@"objects"])
+	{
+		[self testObjects];
 		[self runNext];
 		return;
 	}
@@ -1937,6 +2207,9 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 
 	// Drawing together, host and guest in this one process over loopback
 	[self testSharingAfter:[self doc]];
+
+	// Objects: made, placed anywhere, used, edited, synced
+	[self testObjects];
 
 	// Cloud boards, when a test server is given
 	[self testCloud];

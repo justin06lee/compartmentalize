@@ -27,6 +27,7 @@
 @class SWDocument;
 @class SWImageDataSource;
 @class SWTileCache;
+@class SWObjectInstance;
 
 #define kSWMinScale 0.1
 #define kSWMaxScale 32.0
@@ -67,6 +68,15 @@
 
 	// The dream box under the pointer, when it would be clickable
 	SWPortal *hoveredPortal;
+
+	// Placed objects: the one picked (any tool picks one with a click), the
+	// one under the pointer, and dragging one around
+	SWObjectInstance *selectedInstance;
+	SWObjectInstance *hoveredInstance;
+	SWObjectInstance *panInstance;	// ⌘-pressed on this one: a ⌘-click shows where it's used
+	BOOL draggingInstance;
+	NSPoint dragStartWorld;
+	NSPoint dragStartOrigin;
 
 	// What's on screen, cut into tiles
 	SWTileCache *bufferTiles;	// each layer keeps its own tiles
@@ -117,6 +127,11 @@
 				  childState:(SWViewState)childState
 					entering:(BOOL)entering
 				  completion:(void (^)(void))completion;
+
+// Placed objects
+- (SWObjectInstance *)selectedInstance;
+- (void)selectInstance:(SWObjectInstance *)instance;	// nil: none
+- (NSRect)viewRectForWorldRect:(NSRect)r;
 
 - (void)showToast:(NSString *)text;
 - (void)redisplay;	// new viewpoint, same pixels

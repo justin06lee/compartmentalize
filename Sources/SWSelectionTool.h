@@ -67,6 +67,7 @@
 - (NSRect)liftedRect;
 - (BOOL)isOnSelection:(NSPoint)imagePoint;	// inside it, or on a corner handle
 - (NSBitmapImageRep *)selectedImage;
+- (NSBitmapImageRep *)inkImage;		// just the drawing, on clear, whatever the ink-only setting
 // A pasted or dropped image, already in the canvas's (flipped) layout, as a
 // selection covering rect
 - (void)placeImage:(NSBitmapImageRep *)image inRect:(NSRect)rect

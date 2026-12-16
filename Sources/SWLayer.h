@@ -21,6 +21,9 @@
 
 @class SWImageDataSource;
 @class SWPortal;
+@class SWObjectLibrary;
+@class SWObjectInstance;
+@class SWObject;
 
 // A view onto a canvas: the world point at the view's centre, and the zoom.
 typedef struct {
@@ -41,6 +44,8 @@ typedef struct {
 	SWViewState viewState;
 	BOOL hasViewState;
 	NSInteger nextPortalNumber;
+	NSMutableArray *instances;		// placed objects, bottom first
+	SWObjectLibrary *objectLibrary;	// the top canvas holds the document's objects
 }
 
 - (id)initWithDataSource:(SWImageDataSource *)ds;
@@ -63,6 +68,17 @@ typedef struct {
 - (void)addPortal:(SWPortal *)p;
 - (void)removePortal:(SWPortal *)p;
 - (NSString *)nextPortalName;
+
+// Objects placed on this canvas, and the document's objects (from the top canvas)
+@property (readonly) NSMutableArray *instances;
+- (SWLayer *)topCanvas;
+- (SWObjectLibrary *)objectLibrary;
+- (SWObjectInstance *)instanceAtWorldPoint:(NSPoint)point slop:(NSInteger)slop;	// the top one with ink there
+- (SWObjectInstance *)instanceWithUID:(NSString *)uid;
+- (void)insertInstance:(SWObjectInstance *)instance atIndex:(NSUInteger)index;
+- (void)removeInstance:(SWObjectInstance *)instance;
+- (NSRect)worldRectOfInstance:(SWObjectInstance *)instance;	// NSZeroRect if its object is gone
+- (void)drawObjectsInContext:(CGContextRef)ctx worldRect:(NSRect)worldRect;
 
 // Rendering: draw this canvas (its colour, its bitmap, then its boxes' tint)
 // into a context whose CTM maps world coordinates with y pointing down.
