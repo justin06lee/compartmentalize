@@ -1,69 +1,58 @@
-import Image from "next/image";
+import Link from "next/link";
 
 export default function Home() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <>
+      <section className="wrap pt-16 pb-24 text-center fade-in">
+        <img src="/mark.svg" alt="" width={168} height={168} className="mx-auto mb-10 rounded-[28px] shadow-[0_20px_60px_-20px_rgba(27,23,38,0.35)]" />
+        <h1 className="text-[56px] leading-[1.05] font-semibold tracking-[-0.035em] max-w-[760px] mx-auto">
+          Draw a box. Step inside it.
+        </h1>
+        <p className="mt-6 text-[21px] text-[var(--ink-soft)] max-w-[560px] mx-auto">
+          An endless canvas for your Mac, where any shape you close becomes a whole new canvas of its own.
+        </p>
+        <div className="mt-10 flex justify-center gap-3">
+          <a href="/download/Compartmentalize.zip" className="btn btn-ink">Download for Mac</a>
+          <Link href="#sync" className="btn btn-soft">Sync</Link>
+        </div>
+        <p className="mt-4 text-[13px] text-[var(--ink-faint)]">macOS 13 or later · free</p>
+      </section>
+
+      <section className="wrap grid gap-5 md:grid-cols-3 pb-28">
+        {[
+          ["Endless", "No edges. Pan and zoom as far as you like; the canvas grows to meet you."],
+          ["Boxes inside boxes", "Close a shape, click it with the Dream tool, and dive in. Every box holds a canvas, as deep as you go."],
+          ["Together", "Share a board and draw on it with friends at the same time, stroke for stroke."],
+        ].map(([title, body]) => (
+          <div key={title} className="rounded-[24px] bg-[var(--paper-deep)] p-7">
+            <h3 className="text-[19px] font-semibold tracking-tight">{title}</h3>
+            <p className="mt-2 text-[16px] text-[var(--ink-soft)]">{body}</p>
+          </div>
+        ))}
+      </section>
+
+      <section id="sync" className="wrap pb-32 scroll-mt-10">
+        <div className="rounded-[32px] bg-[var(--dream-wash)] px-8 py-16 md:px-16 text-center">
+          <h2 className="text-[40px] leading-tight font-semibold tracking-[-0.03em]">Sync</h2>
+          <p className="mt-4 text-[19px] text-[var(--ink-soft)] max-w-[540px] mx-auto">
+            Your boards on every Mac you sign in to, and shared boards friends can join from anywhere, even when you're offline.
           </p>
+          <div className="mt-10 flex flex-col sm:flex-row justify-center gap-4">
+            <div className="rounded-[22px] bg-[var(--paper)] px-10 py-8 min-w-[220px]">
+              <div className="text-[15px] text-[var(--ink-soft)]">Monthly</div>
+              <div className="mt-1 text-[36px] font-semibold tracking-tight">$2.99</div>
+              <div className="text-[14px] text-[var(--ink-faint)]">per month</div>
+            </div>
+            <div className="rounded-[22px] bg-[var(--paper)] px-10 py-8 min-w-[220px]">
+              <div className="text-[15px] text-[var(--ink-soft)]">Yearly</div>
+              <div className="mt-1 text-[36px] font-semibold tracking-tight">$24</div>
+              <div className="text-[14px] text-[var(--ink-faint)]">per year · 2 months free</div>
+            </div>
+          </div>
+          <Link href="/account" className="btn btn-ink mt-10">Get Sync</Link>
+          <p className="mt-4 text-[13px] text-[var(--ink-faint)]">The app, and sharing on your own network, stay free.</p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      </section>
+    </>
   );
 }
