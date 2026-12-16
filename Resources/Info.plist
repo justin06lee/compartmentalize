@@ -36,6 +36,8 @@
 	<string>Based on Paintbrush © 2007-2019 Michael Schreiber. GPLv3.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Compartmentalize connects to boards your friends share with you, and lets them join the boards you share.</string>
+	<key>SWSyncServer</key>
+	<string>__SYNC_SERVER__</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

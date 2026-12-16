@@ -67,12 +67,17 @@ extern NSString * const SWShareSessionDidChangeNotification;
 
 	// Guest
 	NSMutableArray *attempts;	// connections racing to reach the host
-	SWShareConnection *link;
+	id link;					// SWShareConnection, or SWCloudLink for a cloud board
 	NSString *myID;
 	NSInteger nextBatch;
 	NSMutableArray *pending;	// our batches the host hasn't confirmed: {n, ops}
 	void (^joined)(SWShareSession *session, NSData *board);
 	NSArray *people;			// as the host last told us
+
+	// Cloud (a board kept on the server: we're a guest, the server the host)
+	BOOL isCloud;
+	NSString *cloudInvite;
+	BOOL fetchingInvite;
 
 	// Both
 	NSMutableArray *inbox;		// messages waiting until the canvas isn't mid-stroke
@@ -92,6 +97,12 @@ extern NSString * const SWShareSessionDidChangeNotification;
 - (id)initJoiningInvite:(NSString *)invite whenJoined:(void (^)(SWShareSession *session, NSData *board))handler;
 - (void)attachDocument:(SWDocument *)doc;
 
+// Cloud boards (needs a signed-in account): opening one works like joining
+// (board is the dictionary /api/boards lists); saving puts this document up
+// as a new board and keeps it in step from then on
+- (id)initOpeningCloudBoard:(NSDictionary *)board whenJoined:(void (^)(SWShareSession *session, NSData *board))handler;
+- (id)initSavingDocumentToCloud:(SWDocument *)doc;
+
 - (void)start;
 - (void)stop;		// stop sharing / leave; the drawing stays
 
@@ -105,6 +116,12 @@ extern NSString * const SWShareSessionDidChangeNotification;
 - (NSString *)reachability;		// host only: who can join, in words
 - (BOOL)isMappingPort;
 - (NSArray *)people;				// dictionaries: name, you, host
+
+@property (readonly) BOOL isCloud;
+- (NSString *)cloudBoardID;
+- (BOOL)isOffline;					// cloud: can't reach the server right now
+- (BOOL)hasUnsentChanges;
+- (NSString *)cloudInviteLink;		// cloud: fetched the first time it's asked for
 
 // Invites: compartment://join/<code>, where the code holds the secret and the
 // addresses to try. Returns NO for anything that isn't one.

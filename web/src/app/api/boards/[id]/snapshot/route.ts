@@ -32,9 +32,10 @@ export const POST = handle(async (req: Request, ctx: Ctx) => {
     const seq = Number(q.get("seq"));
     if (!Number.isInteger(parts) || parts < 1 || parts > 512 || !Number.isInteger(seq) || seq < 0) throw new HttpError(400, "Bad commit");
     const done = await sql.begin(async (tx) => {
-      const b = await tx<{ snapshot_seq: string; head_seq: string }[]>`select snapshot_seq, head_seq from boards where id = ${board.id} for update`;
+      const b = await tx<{ snapshot_seq: string; snapshot_parts: number; head_seq: string }[]>`select snapshot_seq, snapshot_parts, head_seq from boards where id = ${board.id} for update`;
       if (seq > Number(b[0].head_seq)) throw new HttpError(400, "Snapshot is ahead of the board");
-      if (seq <= Number(b[0].snapshot_seq)) return false;	// someone sent a newer one
+      // Someone sent a newer one (a new board's first snapshot is at 0)
+      if (seq < Number(b[0].snapshot_seq) || (seq === Number(b[0].snapshot_seq) && b[0].snapshot_parts > 0)) return false;
       const staged = await tx<{ n: number; bytes: string }[]>`
         select count(*)::int as n, coalesce(sum(length(data)), 0)::bigint as bytes
         from snapshot_parts where board_id = ${board.id} and upload_id = ${upload}`;
@@ -42,8 +43,9 @@ export const POST = handle(async (req: Request, ctx: Ctx) => {
       await tx`delete from snapshot_parts where board_id = ${board.id} and upload_id = ${LIVE}`;
       await tx`update snapshot_parts set upload_id = ${LIVE} where board_id = ${board.id} and upload_id = ${upload}`;
       await tx`update boards set snapshot_seq = ${seq}, snapshot_parts = ${parts}, snapshot_bytes = ${staged[0].bytes}, updated_at = now() where id = ${board.id}`;
-      // Ops the snapshot already holds aren't needed once nobody can still be catching up on them
-      await tx`delete from ops where board_id = ${board.id} and seq <= ${seq} and created_at < now() - interval '1 hour'`;
+      // Ops the snapshot already holds aren't needed once nobody can still be
+      // catching up on them (a Mac asleep with the board open, for a week)
+      await tx`delete from ops where board_id = ${board.id} and seq <= ${seq} and created_at < now() - interval '7 days'`;
       return true;
     });
     return json({ ok: true, used: done });

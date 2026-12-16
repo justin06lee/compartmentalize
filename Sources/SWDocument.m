@@ -30,6 +30,7 @@
 #import "SWCanvasChrome.h"
 #import "SWAppearance.h"
 #import "SWShareSession.h"
+#import "SWAccount.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSString * const kSWCanvasDocumentType = @"dev.justin06lee.compartmentalize.canvas";
@@ -1259,6 +1260,58 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
+- (IBAction)saveToCloud:(id)sender
+{
+	if (shareSession && [shareSession state] != SWShareEnded)
+	{
+		[chrome showSharePanel];
+		return;
+	}
+	SWAccount *account = [SWAccount shared];
+	[self retain];
+	[account signInThen:^(BOOL ok) {
+		if (!ok || ![[self windowControllers] count])
+		{
+			[self release];
+			return;
+		}
+		[account sendJSON:@"GET" path:@"/api/me" body:nil completion:^(NSInteger status, id json, NSString *problem) {
+			[self autorelease];
+			if (![[self windowControllers] count] || (shareSession && [shareSession state] != SWShareEnded))
+				return;
+			if (status != 200 || ![json isKindOfClass:[NSDictionary class]])
+			{
+				[chrome showToast:problem ? problem : NSLocalizedString(@"Can't reach the server", nil)];
+				return;
+			}
+			if (![[json objectForKey:@"subscribed"] boolValue])
+			{
+				// Subscribing happens on the website
+				[account openWebPage:@"/account"];
+				[chrome showToast:NSLocalizedString(@"Saving to the cloud needs Sync", nil)];
+				return;
+			}
+			[shareSession release];
+			shareSession = [[SWShareSession alloc] initSavingDocumentToCloud:self];
+			[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(shareSessionChanged:)
+														 name:SWShareSessionDidChangeNotification object:shareSession];
+			[shareSession start];
+			[chrome shareChanged];
+			[chrome showSharePanel];
+		}];
+	}];
+}
+
+
+// A cloud board lives on the server: closing it doesn't ask about saving
+- (BOOL)isDocumentEdited
+{
+	if ([shareSession isCloud] && [shareSession state] == SWShareLive)
+		return NO;
+	return [super isDocumentEdited];
+}
+
+
 - (void)adoptShareSession:(SWShareSession *)session
 {
 	if (session == shareSession)
@@ -1280,13 +1333,14 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	{
 		// The drawing stays; the session goes (Share starts a new one)
 		NSString *why = [[[shareSession problem] copy] autorelease];
+		BOOL wasCloud = [shareSession isCloud];
 		[[NSNotificationCenter defaultCenter] removeObserver:self name:SWShareSessionDidChangeNotification object:shareSession];
 		[shareSession autorelease];
 		shareSession = nil;
 		if (why)
 			[chrome showToast:why];
 		else
-			[chrome showToast:NSLocalizedString(@"Stopped sharing", nil)];
+			[chrome showToast:wasCloud ? NSLocalizedString(@"Stopped syncing", nil) : NSLocalizedString(@"Stopped sharing", nil)];
 	}
 	[chrome shareChanged];
 }

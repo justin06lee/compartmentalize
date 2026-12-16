@@ -21,6 +21,8 @@
 #import "SWBoardSync.h"
 #import "SWPortMapper.h"
 #import "SWDocument.h"
+#import "SWCloudLink.h"
+#import "SWAccount.h"
 #import <arpa/inet.h>
 
 NSString * const SWShareSessionDidChangeNotification = @"SWShareSessionDidChange";
@@ -30,6 +32,7 @@ NSString * const SWShareSessionDidChangeNotification = @"SWShareSessionDidChange
 #define kSWSafetyCheck		1.5		// compare pixels this often even with no sign of a change
 #define kSWMaxGuests		32
 #define kSWMaxNameLength	40
+#define kSWSnapshotEvery	200		// cloud: put the whole board up again after this many changes
 
 static uint16_t sPreferredPort = kSWDefaultPort;
 static BOOL sSkipsPortMapping = NO;
@@ -58,6 +61,7 @@ static BOOL sSkipsPortMapping = NO;
 @synthesize boardName;
 @synthesize hostName;
 @synthesize document;
+@synthesize isCloud;
 
 + (void)setPreferredPort:(uint16_t)aPort		{ sPreferredPort = aPort; }
 + (void)setSkipsPortMapping:(BOOL)skip		{ sSkipsPortMapping = skip; }
@@ -251,6 +255,50 @@ static NSData *SWFromBase64URL(NSString *s)
 }
 
 
+- (id)initOpeningCloudBoard:(NSDictionary *)board whenJoined:(void (^)(SWShareSession *, NSData *))handler
+{
+	self = [super init];
+	if (self)
+	{
+		if (![[board objectForKey:@"id"] isKindOfClass:[NSString class]])
+		{
+			[self release];
+			return nil;
+		}
+		isHost = NO;
+		isCloud = YES;
+		state = SWShareStarting;
+		inbox = [[NSMutableArray alloc] init];
+		pending = [[NSMutableArray alloc] init];
+		attempts = [[NSMutableArray alloc] init];
+		joined = [handler copy];
+		boardName = [SWCleanName([board objectForKey:@"name"]) copy];
+		link = [[SWCloudLink alloc] initWithBoard:board];
+		[link setDelegate:self];
+	}
+	return self;
+}
+
+
+- (id)initSavingDocumentToCloud:(SWDocument *)doc
+{
+	self = [super init];
+	if (self)
+	{
+		isHost = NO;
+		isCloud = YES;
+		document = doc;
+		state = SWShareStarting;
+		inbox = [[NSMutableArray alloc] init];
+		pending = [[NSMutableArray alloc] init];
+		attempts = [[NSMutableArray alloc] init];
+		boardName = [[doc displayName] copy];
+		sync = [[SWBoardSync alloc] initWithDocument:doc];
+	}
+	return self;
+}
+
+
 - (void)dealloc
 {
 	[tick invalidate];
@@ -278,6 +326,7 @@ static NSData *SWFromBase64URL(NSString *s)
 	[joined release];
 	[people release];
 	[inbox release];
+	[cloudInvite release];
 	[super dealloc];
 }
 
@@ -290,7 +339,20 @@ static NSData *SWFromBase64URL(NSString *s)
 
 - (void)start
 {
-	if (isHost)
+	if (isCloud)
+	{
+		if (document && !link)
+		{
+			// What's here now is the board's first snapshot; changes from now
+			// on go out as ops once it's up
+			NSData *archive = [document sharedBoardArchive];
+			[sync takeBaseline];
+			link = [[SWCloudLink alloc] initCreatingBoardNamed:boardName archive:archive];
+			[link setDelegate:self];
+		}
+		[link start];
+	}
+	else if (isHost)
 	{
 		[sync takeBaseline];
 		[self startListeningOnPort:sPreferredPort];
@@ -339,7 +401,17 @@ static NSData *SWFromBase64URL(NSString *s)
 	if (state == SWShareEnded)
 		return;
 	[[self retain] autorelease];
-	if (isHost)
+	if (isCloud)
+	{
+		// The last changes go out (the link keeps sending after we've gone);
+		// if there's nothing left to send, the board as it is becomes the
+		// snapshot the next person starts from
+		[self drainInbox];
+		[self flushLocal];
+		if (state == SWShareLive && ![pending count] && ![inbox count] && document && ![document isBusyForSharing])
+			[link uploadSnapshot:[document sharedBoardArchive]];
+	}
+	else if (isHost)
 	{
 		[self flushLocal];
 		[self broadcast:[NSDictionary dictionaryWithObject:@"end" forKey:@"t"] except:nil];
@@ -534,6 +606,69 @@ static NSData *SWFromBase64URL(NSString *s)
 }
 
 
+#pragma mark Cloud
+
+- (NSString *)cloudBoardID
+{
+	return isCloud ? [link boardID] : nil;
+}
+
+
+- (BOOL)isOffline
+{
+	return isCloud && [link isOffline];
+}
+
+
+- (BOOL)hasUnsentChanges
+{
+	return [pending count] > 0;
+}
+
+
+- (void)cloudLinkDidChange:(SWCloudLink *)l
+{
+	if (l == link)
+		[self changed];
+}
+
+
+- (NSString *)cloudInviteLink
+{
+	if (!isCloud || state != SWShareLive || ![link boardID])
+		return nil;
+	if (!cloudInvite && !fetchingInvite)
+	{
+		fetchingInvite = YES;
+		[self retain];
+		[[SWAccount shared] sendJSON:@"POST" path:[NSString stringWithFormat:@"/api/boards/%@/invite", [link boardID]] body:nil
+						  completion:^(NSInteger status, id json, NSString *why) {
+			fetchingInvite = NO;
+			NSString *l = [json isKindOfClass:[NSDictionary class]] ? [json objectForKey:@"link"] : nil;
+			if (status == 200 && [l isKindOfClass:[NSString class]])
+			{
+				[cloudInvite release];
+				cloudInvite = [l copy];
+				[self changed];
+			}
+			[self release];
+		}];
+	}
+	return cloudInvite;
+}
+
+
+// Every so often, when nothing is on its way in or out, the board as it is
+// goes up whole, so whoever opens it next doesn't replay every change
+- (void)maybeUploadSnapshot
+{
+	SWCloudLink *l = link;
+	if ([l isUploading] || [l lastSeq] < [l snapshotSeq] + kSWSnapshotEvery || [pending count] || [inbox count])
+		return;
+	[l uploadSnapshot:[document sharedBoardArchive]];
+}
+
+
 - (void)sendPeople
 {
 	for (SWShareConnection *c in guests)
@@ -572,7 +707,11 @@ static NSData *SWFromBase64URL(NSString *s)
 		return;
 	[self drainInbox];
 	if (![document isBusyForSharing])
+	{
 		[self flushLocal];
+		if (isCloud)
+			[self maybeUploadSnapshot];
+	}
 }
 
 
@@ -596,9 +735,14 @@ static NSData *SWFromBase64URL(NSString *s)
 		[self broadcast:[NSDictionary dictionaryWithObjectsAndKeys:@"ops", @"t", ops, @"ops", @"host", @"from", nil] except:nil];
 	else
 	{
-		NSNumber *n = [NSNumber numberWithInteger:++nextBatch];
-		[pending addObject:[NSDictionary dictionaryWithObjectsAndKeys:n, @"n", ops, @"ops", nil]];
-		[link sendMessage:[NSDictionary dictionaryWithObjectsAndKeys:@"ops", @"t", n, @"n", ops, @"ops", nil]];
+		// The server takes a few MB at a time; a host takes anything
+		NSArray *batches = isCloud ? [SWCloudLink batchesForOps:ops] : [NSArray arrayWithObject:ops];
+		for (NSArray *batch in batches)
+		{
+			NSNumber *n = [NSNumber numberWithInteger:++nextBatch];
+			[pending addObject:[NSDictionary dictionaryWithObjectsAndKeys:n, @"n", batch, @"ops", nil]];
+			[link sendMessage:[NSDictionary dictionaryWithObjectsAndKeys:@"ops", @"t", n, @"n", batch, @"ops", nil]];
+		}
 	}
 }
 
@@ -669,6 +813,18 @@ static NSData *SWFromBase64URL(NSString *s)
 {
 	if (isHost)
 		return;	// a guest says hello next
+
+	if (isCloud)
+	{
+		// Our document is up as a new board
+		if (c == link && document && state == SWShareStarting)
+		{
+			state = SWShareLive;
+			[self beginTicking];
+			[self changed];
+		}
+		return;
+	}
 
 	if (link)
 	{
@@ -741,9 +897,12 @@ static NSData *SWFromBase64URL(NSString *s)
 			[self endWithProblem:NSLocalizedString(@"The board sent something broken", nil)];
 			return;
 		}
+		[myID release];
 		myID = [SWCleanName([message objectForKey:@"you"]) copy];
+		[boardName release];
 		boardName = [SWCleanName([message objectForKey:@"name"]) copy];
-		hostName = [SWCleanName([message objectForKey:@"host"]) copy];
+		[hostName release];
+		hostName = isCloud ? nil : [SWCleanName([message objectForKey:@"host"]) copy];
 		if ([[message objectForKey:@"people"] isKindOfClass:[NSArray class]])
 			people = [[message objectForKey:@"people"] retain];
 		state = SWShareLive;
@@ -803,6 +962,11 @@ static NSData *SWFromBase64URL(NSString *s)
 		return;
 	}
 
+	if (c == link && isCloud)
+	{
+		[self endWithProblem:reason];
+		return;
+	}
 	if (c == link)
 	{
 		[self endWithProblem:hostName

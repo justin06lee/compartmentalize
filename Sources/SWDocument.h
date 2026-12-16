@@ -142,6 +142,7 @@ extern NSString * const kSWCanvasDocumentType;
 - (IBAction)showJoinField:(id)sender;
 - (IBAction)startSharing:(id)sender;
 - (IBAction)stopSharing:(id)sender;
+- (IBAction)saveToCloud:(id)sender;		// a new cloud board, kept in step (needs Sync)
 - (void)adoptShareSession:(SWShareSession *)session;	// a board just joined
 - (void)shareSessionChanged:(NSNotification *)note;
 

@@ -65,6 +65,14 @@ Friends on the same network can always join. Friends elsewhere can join if your 
 
 Undo stays your own: it takes back your strokes, not someone else's that landed since.
 
+### Cloud boards (Sync)
+
+With a Compartmentalize account and a Sync subscription ($2.99 a month or $24 a year, on the [website](web/)), a board can live in the cloud instead of on one Mac. In the people popover, **Save to cloud** puts the board up (signing you in first: Sign in with Apple, or a code by email, in a browser sheet). From then on it's kept in step: open it on another Mac with File ▸ Open from Cloud, and whatever you draw on one shows up on the other a moment later. The popover shows the board's name and whether it's **Synced**, **Syncing…** or **Offline** (changes made offline go up when you're back).
+
+A cloud board also has an invite link (`https://…/join/…`). Friends who open it sign in with a free account and get the board in File ▸ Open from Cloud too; they don't need Sync themselves, as long as the board's owner has it. Unlike a peer-to-peer board, nobody has to keep a Mac on for the others to keep drawing.
+
+A cloud board doesn't ask to be saved when you close it; **Stop syncing** keeps the window as a local copy.
+
 ### Keys
 
 Each tool has a one-key shortcut while the canvas has focus: **B** brush, **E** eraser, **S** selection, **A** airbrush, **G** paint bucket, **K** bomb, **L** line, **C** curve, **R** rectangle, **O** ellipse, **U** rounded rectangle, **T** text, **I** eyedropper, **Z** zoom, **D** dream. **⌥↑** and **⌥↓** adjust the stroke width. **X** swaps the ink and background colours. **⌥⌘L** toggles the layers panel. **Delete** deletes the selection, or the box under the pointer.
@@ -83,6 +91,10 @@ Documents save as `.compartment` files, which hold the whole tree of canvases: e
 
 Inside, a `.compartment` file is a binary property list with `format`, `version`, and `root` (the top-level canvas). Each canvas holds `pixels` (PNG; the Background layer), `layers` (the layers above it, bottom first, each with `pixels`, `name` and `visible`), `backgroundName`, `backgroundVisible`, `activeLayer`, `nextLayerNumber`, `nextPortalNumber`, `frame` (where the bitmap sits in that canvas's coordinates), `canvasColor` (what the endless space around the bitmap is filled with; white for files from 0.1), `view`, and `portals`. Each portal holds its `bounds` on the parent, a zlib-compressed `mask` (with `maskCompressed`), the `home` rectangle it shows on its own canvas, a `name`, an `id`, and its `child` canvas. Layers above the Background have an `id` too (the Background is always `bg`); shared boards find layers and boxes by them.
 
+## The website
+
+`web/` is the website: the landing page, sign-in, the account page (subscribing and managing Sync through Stripe), invite links, and the API the app syncs cloud boards through. It's a Next.js app on Vercel with a Postgres database; see [web/README.md](web/README.md).
+
 ## Building
 
 You need the full Xcode installed (it doesn't have to be the selected developer directory; the Makefile finds it). Then:
@@ -96,8 +108,11 @@ That builds `build/Compartmentalize.app`, installs it to `/Applications`, puts a
 - `make build` builds the app without installing it.
 - `make install` installs the built app and the launcher.
 - `make update` quits the running app, removes the installed one, rebuilds from scratch, reinstalls and relaunches.
+- `SYNC_SERVER=https://…` (on any of these) builds the app for another copy of the website; the `SyncServer` default overrides it at run time (`defaults write dev.justin06lee.compartmentalize SyncServer http://localhost:3000`). Tokens only ever go to `https` servers or this Mac.
 
 There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, layers (drawing, hiding, undoing across layers, erasing to clear, merging, saving), a press-and-hold freehand selection, a right-drag eraser, deleting a box, checks the toolbox opens on a click (not a hover or a drag), clicks a tool inside it, double-clicks it like a title bar, folds it, pours the paint bucket into open canvas, shares the board with a second window in the same process over loopback (joining, a wrong invite turned away, strokes and layers going both ways, both painting the same pixels at once, undo that leaves the other's work alone, a deleted box coming back with its insides, leaving), prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned under a dedicated test bundle ID (`dev.justin06lee.compartmentalize.selftest`), so your own preferences aren't touched.
+
+`make cloudtest` tests cloud boards end to end without touching anything real: it starts a throwaway Postgres, builds and starts the website against it, makes a subscribed test account, and runs the self-test's cloud part (saving a board, opening it in a second window, strokes and layers both ways, both painting at once, a 9 MB change sent in pieces, undo, reopening from the snapshot), then stops and deletes it all. It needs `postgresql@17` from Homebrew and bun.
 
 ## How it works
 
@@ -112,6 +127,8 @@ A canvas's pixels are a stack of same-sized bitmaps (`SWPaintLayer` in `Sources/
 Only what's on screen is drawn. The paint view (`Sources/SWTileCache.m`) cuts each layer and the in-progress stroke buffer into 256-pixel tiles, draws only the tiles in view (skipping empty parts of the stroke buffer), and re-renders a tile only when a tool changes pixels inside it. Panning, zooming and hovering redraw from those tiles without touching the bitmap.
 
 Shared boards (`Sources/SWShareSession.m`) run over plain TCP between the app copies (Network.framework). The host listens, maps the port on the router (`Sources/SWPortMapper.m`: NAT-PMP, then UPnP IGD) and puts its addresses and a fresh 128-bit secret into the invite. Each link (`Sources/SWShareConnection.m`) starts with both sides sending a random nonce; session keys come from the secret and both nonces (HKDF-SHA256), and every frame is encrypted with AES-256-CTR and authenticated with HMAC-SHA256 over a running sequence number. Without the secret, the first frame fails its check and the link closes. `Sources/SWBoardSync.m` keeps a copy of what was last sent for every layer. A moment after you draw, it compares the board with that copy and sends what changed as "ops": the changed pixels, in 64-pixel tiles of world space (untouched canvas travels as 0, so each Mac shows its own paper colour), plus layer, box and canvas-colour changes, all addressed by id. The host applies everyone's ops in the order they arrive and passes them on; that order is the board's. A guest's own ops stay pending until the host confirms them, and are re-applied over anything from others that the host put first, so every copy ends up identical, even when two people paint the same pixels at once. Ops from others also go into your undo snapshots, so undo only ever takes back your own changes.
+
+Cloud boards reuse all of that. `Sources/SWCloudLink.m` stands in for the link to a host, and the session treats it as one, as a guest: the server keeps each board's changes in one numbered line, the way a host orders them. Each batch of ops goes up as its own request (one at a time, so they keep their order, and split by tile into pieces under the server's 4 MB limit), tagged with a random id for this window and a batch number. A long poll fetches everything after the last number seen: batches from anyone else come in as ops, your own as confirmations. Opening a board downloads its snapshot (the whole `.compartment` archive as of some number, in 3 MB parts) and then the changes after it. Every 200 changes, and when you stop syncing, a copy with nothing pending puts the board up as the new snapshot, so later arrivals don't replay everything. Sign-in (`Sources/SWAccount.m`) runs on the website in an `ASWebAuthenticationSession`: the site hands back a one-time code on `compartment://auth`, the app trades it for a long-lived token, and keeps that in the login keychain.
 
 The chrome is `Sources/SWCanvasChrome.m`, and the layers panel `Sources/SWLayersPanel.m`. The icons (`Sources/SWIcons.m`) are outline drawings from [Lucide](https://lucide.dev), plus a few drawn in the same style (the shape tools and shape styles), rendered by a small SVG path reader so they're crisp at any size and take the toolbar's colour. The notch is `Sources/SWNotchView.m`: a shape layer whose path is flat on top, curves in at the shoulders and rounds off at the bottom, filled with the opposite of the window's appearance; its contents use the opposite appearance too, and are clipped to the same path. Opening and closing is one ease-out curve, stepped on every screen refresh (macOS 14+; a 120 Hz timer before that), applied to the notch's width, depth, shoulders and corners together. Opening takes 0.3 s and closing 0.22 s; both glide to a stop exactly at their final size, with no overshoot. The tools ride the notch's bottom edge, so they come down with it, and fade in once there's room. Tool selection, stroke width and colours live in `SWToolboxController`, a lightweight state model with no hidden panel, which the toolbar mirrors.
 

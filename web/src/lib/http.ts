@@ -1,3 +1,5 @@
+import { unstable_rethrow } from "next/navigation";
+
 export class HttpError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -14,6 +16,8 @@ export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response
     try {
       return await fn(...args);
     } catch (e) {
+      // Next's own signals (a prerender bailing out on request data) pass through
+      unstable_rethrow(e);
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
       console.error(e);
       return json({ error: "Something went wrong" }, 500);
