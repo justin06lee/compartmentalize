@@ -135,6 +135,9 @@
 	NSMenuItem *edit = [menu addItemWithTitle:NSLocalizedString(@"Edit", nil) action:[pencil action] keyEquivalent:@""];
 	[edit setTarget:[pencil target]];
 	[edit setRepresentedObject:object];
+	NSMenuItem *rename = [menu addItemWithTitle:NSLocalizedString(@"Rename", nil) action:@selector(renameObject:) keyEquivalent:@""];
+	[rename setTarget:[self target]];
+	[rename setRepresentedObject:object];
 	NSMenuItem *del = [menu addItemWithTitle:NSLocalizedString(@"Delete", nil) action:@selector(deleteObject:) keyEquivalent:@""];
 	[del setTarget:[self target]];
 	[del setRepresentedObject:object];
@@ -176,6 +179,8 @@
 - (void)dealloc
 {
 	[self teardown];
+	[renameField setDelegate:nil];
+	[renameField release];
 	[popover release];
 	[root release];
 	[super dealloc];
@@ -192,6 +197,10 @@
 {
 	if (!root)
 		return;
+	[renameField setDelegate:nil];
+	[renameField release];
+	renameField = nil;
+	renaming = nil;
 	for (NSView *v in [[[root subviews] copy] autorelease])
 		[v removeFromSuperview];
 	CGFloat y = kSWPanelPad;
@@ -305,6 +314,76 @@
 	SWObject *o = [sender isKindOfClass:[NSMenuItem class]] ? [sender representedObject] : [(SWObjectTile *)[sender superview] object];
 	[self close];
 	[document editObject:o];
+}
+
+
+- (void)renameObject:(id)sender
+{
+	[self beginRenamingObject:[sender representedObject]];
+}
+
+
+- (void)beginRenamingObject:(id)object
+{
+	if (tornDown || !object || ![popover isShown])
+		return;
+	SWObjectTile *tile = nil;
+	for (NSView *v in [root subviews])
+		if ([v isKindOfClass:[SWObjectTile class]] && [(SWObjectTile *)v object] == object)
+			tile = (SWObjectTile *)v;
+	if (!tile)
+		return;
+	[renameField setDelegate:nil];
+	[renameField removeFromSuperview];
+	[renameField release];
+	NSRect f = [tile frame];
+	CGFloat side = NSWidth(f);
+	renameField = [[NSTextField alloc] initWithFrame:NSMakeRect(NSMinX(f) - 6, NSMinY(f) + side + 1, side + 12, kSWNameHeight + 2)];
+	[renameField setStringValue:[(SWObject *)object name] ? [(SWObject *)object name] : @""];
+	[renameField setFont:[NSFont systemFontOfSize:11]];
+	[renameField setAlignment:NSTextAlignmentCenter];
+	[renameField setFocusRingType:NSFocusRingTypeNone];
+	[renameField setBezelStyle:NSTextFieldRoundedBezel];
+	[[renameField cell] setScrollable:YES];
+	[renameField setDelegate:self];
+	[root addSubview:renameField];
+	renaming = object;
+	cancelledRename = NO;
+	[[root window] makeFirstResponder:renameField];
+	[[renameField currentEditor] selectAll:nil];
+}
+
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector
+{
+	if (commandSelector == @selector(cancelOperation:))
+	{
+		cancelledRename = YES;
+		[[root window] makeFirstResponder:nil];
+		return YES;
+	}
+	return NO;
+}
+
+
+- (void)controlTextDidEndEditing:(NSNotification *)note
+{
+	NSString *name = [[[renameField stringValue] copy] autorelease];
+	SWObject *object = renaming;
+	BOOL cancelled = cancelledRename;
+	renaming = nil;
+	cancelledRename = NO;
+	// Renaming rebuilds the panel, which removes this field: not while it's
+	// still inside its own notification
+	SWDocument *doc = document;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (tornDown || !doc)
+			return;
+		if (!cancelled && object && [[[doc objectLibrary] objects] containsObject:object])
+			[doc renameObject:object to:name];
+		else
+			[self rebuild];
+	});
 }
 
 

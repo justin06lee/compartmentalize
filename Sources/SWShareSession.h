@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 #import <Network/Network.h>
 #import "SWShareConnection.h"
 
@@ -46,6 +46,11 @@ extern NSString * const SWShareSessionDidChangeNotification;
 // passes them on; that order is the board's. A guest's own changes stay
 // "pending" until the host confirms them, and are re-applied over anything
 // that arrives first, so every copy ends up the same.
+#if TARGET_OS_IPHONE
+// Posted by the iOS canvas when a touch ends (the Mac watches mouse-ups instead)
+extern NSString * const SWCanvasGestureDidEndNotification;
+#endif
+
 @interface SWShareSession : NSObject <SWShareConnectionDelegate>
 {
 	SWDocument *document;		// weak

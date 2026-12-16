@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 // The app's icons: outline drawings on a 24-unit grid, most of them from
 // Lucide (lucide.dev, ISC licence: Resources/LICENSE-Lucide.txt), a few

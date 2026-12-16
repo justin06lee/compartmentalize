@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 @interface SWSelectionBuilder : NSObject {
 	NSBitmapImageRep	*mImageRep;

@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 typedef enum {
 	STROKE_ONLY,
@@ -47,7 +47,11 @@ typedef enum {
 - (void)switchToScissors:(id)sender;
 - (void)selectToolNamed:(NSString *)name;
 - (IBAction)flipColors:(id)sender;
+#if TARGET_OS_IPHONE
+- (void)setActiveDocument:(SWDocument *)doc;	// the board on screen
+#else
 - (void)handleKeyEvent:(NSEvent *)event;
+#endif
 
 @property (assign) NSInteger lineWidthDisplay;
 @property (assign, nonatomic) NSInteger lineWidth;

@@ -68,10 +68,17 @@ static BOOL sSkipsPortMapping = NO;
 
 + (NSString *)myName
 {
+#if TARGET_OS_IPHONE
+	// No user name on iOS: the device's
+	NSString *device = [[UIDevice currentDevice] name];
+	return [device length] ? device : NSLocalizedString(@"Someone", nil);
+#endif
 	NSString *full = NSFullUserName();
 	NSString *first = [[full componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] firstObject];
 	if ([first length] == 0)
+#if !TARGET_OS_IPHONE
 		first = [[NSHost currentHost] localizedName];
+#endif
 	if ([first length] == 0)
 		first = NSLocalizedString(@"Someone", nil);
 	return first;
@@ -302,8 +309,10 @@ static NSData *SWFromBase64URL(NSString *s)
 - (void)dealloc
 {
 	[tick invalidate];
+#if !TARGET_OS_IPHONE
 	if (eventMonitor)
 		[NSEvent removeMonitor:eventMonitor];
+#endif
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 	for (SWShareConnection *c in guests)
 		[c setDelegate:nil];
@@ -376,6 +385,11 @@ static NSData *SWFromBase64URL(NSString *s)
 
 	// Anything that may have changed pixels: the end of a gesture, a key, an
 	// undo step (menus and buttons included)
+	NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+#if TARGET_OS_IPHONE
+	// On iOS the canvas says when a touch ends
+	[nc addObserver:self selector:@selector(undoActivity:) name:SWCanvasGestureDidEndNotification object:nil];
+#else
 	__block SWShareSession *me = self;	// the monitor is removed before we go
 	eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:
 					NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp | NSEventMaskKeyDown
@@ -383,7 +397,7 @@ static NSData *SWFromBase64URL(NSString *s)
 		me->pixelsDirty = YES;
 		return event;
 	}];
-	NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+#endif
 	for (NSString *name in [NSArray arrayWithObjects:NSUndoManagerDidCloseUndoGroupNotification,
 							NSUndoManagerDidUndoChangeNotification, NSUndoManagerDidRedoChangeNotification, nil])
 		[nc addObserver:self selector:@selector(undoActivity:) name:name object:nil];
@@ -432,11 +446,13 @@ static NSData *SWFromBase64URL(NSString *s)
 	problem = [reason copy];
 	[tick invalidate];
 	tick = nil;
+#if !TARGET_OS_IPHONE
 	if (eventMonitor)
 	{
 		[NSEvent removeMonitor:eventMonitor];
 		eventMonitor = nil;
 	}
+#endif
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 	for (SWShareConnection *c in guests)
 	{

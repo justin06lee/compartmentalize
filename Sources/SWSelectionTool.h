@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 #import "SWTool.h"
 
 @interface SWSelectionTool : SWTool {
@@ -60,6 +60,10 @@
 
 // Freehand is the mode when this default is on; a right-drag is always freehand
 #define kSWSelectionLassoKey @"SelectionLasso"
+
+// Posted just before a selection is put down (and its undo made), so things
+// carried along with it can settle in the same undo step
+extern NSString * const SWSelectionWillSettleNotification;
 - (void)lassoNextSelection;
 
 - (BOOL)isSelected;
@@ -72,6 +76,9 @@
 // selection covering rect
 - (void)placeImage:(NSBitmapImageRep *)image inRect:(NSRect)rect
 	 withMainImage:(NSBitmapImageRep *)main bufferImage:(NSBitmapImageRep *)buffer;
+// Put it back exactly as it was lifted, leaving nothing to undo (a selection
+// that took in only placed objects, no drawing)
+- (void)cancelSelection;
 - (void)drawNewBorder:(NSTimer *)timer;
 - (void)updateBackgroundOmission;
 

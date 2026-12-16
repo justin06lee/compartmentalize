@@ -17,7 +17,13 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
+
+#if TARGET_OS_IPHONE
+// The iPhone and iPad app has its own (ios/Compartmentalize)
+#import "SWCanvasChromeIOS.h"
+#else
+
 
 @class SWDocument;
 @class SWNotchView;
@@ -35,7 +41,7 @@
 //  - the breadcrumbs of nested canvases, bottom left
 //  - the zoom and the layers, bottom right
 //  - messages and hover hints, bottom centre
-@interface SWCanvasChrome : NSObject
+@interface SWCanvasChrome : NSObject <NSTextFieldDelegate>
 {
 	NSWindow *window;		// weak
 	SWDocument *document;	// weak
@@ -80,6 +86,8 @@
 	NSButton *objectsButton;	// the document's objects
 	SWObjectsPanel *objectsPanel;
 	SWObject *editingObject;	// the crumbs say so while one is being edited
+	NSTextField *crumbField;	// renaming the box you're in, in place of its crumb
+	BOOL cancelledCrumbRename;
 	SWNotchView *toast;
 	NSTextField *toastLabel;
 	NSString *toastText;
@@ -101,6 +109,8 @@
 - (void)shareChanged;
 - (IBAction)toggleObjectsPanel:(id)sender;
 - (void)showObjectsPanel;
+- (void)renameObject:(SWObject *)object;		// the objects popover, its name ready to type over
+- (void)beginRenamingBox;						// the box you're in: its crumb becomes a text field
 - (void)setEditingObject:(SWObject *)object;	// nil when done		// the board started or stopped being shared, or people came and went
 - (void)showToast:(NSString *)text;
 - (void)setHint:(NSString *)text;
@@ -117,3 +127,5 @@
 @property (readonly) SWNotchView *toolbar;
 
 @end
+
+#endif

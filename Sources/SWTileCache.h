@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 // Draws a (possibly huge) bitmap by only ever touching the part on screen.
 //

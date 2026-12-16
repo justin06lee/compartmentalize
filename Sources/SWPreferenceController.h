@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 @interface SWPreferenceController : NSWindowController {
 	IBOutlet NSStepper *undoStepper;

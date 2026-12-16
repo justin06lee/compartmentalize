@@ -17,20 +17,24 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 @class SWDocument;
 
 // The document's objects, in a popover under the objects button (bottom
 // right): Make object (from the selection) at the top, then every object as
 // a small square. Click one to place a copy in the middle of the view; its
-// pencil opens its drawing on a canvas of its own; right-click to delete it.
-@interface SWObjectsPanel : NSObject <NSPopoverDelegate>
+// pencil opens its drawing on a canvas of its own; right-click to rename or
+// delete it.
+@interface SWObjectsPanel : NSObject <NSPopoverDelegate, NSTextFieldDelegate>
 {
 	SWDocument *document;	// weak
 	NSPopover *popover;
 	NSView *root;
 	BOOL tornDown;
+	NSTextField *renameField;
+	id renaming;			// the object being renamed (weak)
+	BOOL cancelledRename;
 }
 
 - (id)initWithDocument:(SWDocument *)doc;
@@ -39,5 +43,6 @@
 - (void)close;
 - (BOOL)isShown;
 - (void)reload;
+- (void)beginRenamingObject:(id)object;	// its name becomes a text field, in place
 
 @end

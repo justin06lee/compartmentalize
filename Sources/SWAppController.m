@@ -179,8 +179,15 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 	[[viewMenu itemWithTitle:@"Zoom In"] setKeyEquivalent:@"="];
 	[[viewMenu itemWithTitle:@"Zoom Out"] setKeyEquivalent:@"-"];
 
-	// File ▸ Export
+	// File ▸ Rename… (the board's file), after Save As…
 	NSMenu *fileMenu = [[mainMenu itemWithTitle:@"File"] submenu];
+	NSInteger saveAsIndex = [fileMenu indexOfItemWithTitle:@"Save As…"];
+	if (saveAsIndex >= 0 && [fileMenu indexOfItemWithTitle:NSLocalizedString(@"Rename…", nil)] < 0)
+		[fileMenu insertItem:[[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Rename…", nil)
+														 action:@selector(renameDocument:) keyEquivalent:@""] autorelease]
+					 atIndex:saveAsIndex + 1];
+
+	// File ▸ Export
 	NSInteger revertIndex = [fileMenu indexOfItemWithTitle:@"Revert"];
 	NSMenuItem *export = [[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Export Canvas as PNG…", nil)
 													 action:@selector(exportLayerAsImage:)
@@ -222,6 +229,10 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 		[makeObject setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
 		[editMenu addItemWithTitle:NSLocalizedString(@"Show Where It's Used", nil)
 							action:@selector(showUsesOfSelectedObject:) keyEquivalent:@""];
+		[editMenu addItemWithTitle:NSLocalizedString(@"Object at Its Own Size", nil)
+							action:@selector(resetObjectSize:) keyEquivalent:@""];
+		[editMenu addItemWithTitle:NSLocalizedString(@"Rename…", nil)
+							action:@selector(renameSelection:) keyEquivalent:@""];
 	}
 
 	// Canvas: getting around the tree of dream boxes

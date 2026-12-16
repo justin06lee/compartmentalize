@@ -266,12 +266,21 @@ static NSString *SWQueryValue(NSURL *url, NSString *name)
 
 - (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session
 {
+#if TARGET_OS_IPHONE
+	for (UIScene *scene in [[UIApplication sharedApplication] connectedScenes])
+		if ([scene isKindOfClass:[UIWindowScene class]])
+			for (UIWindow *w in [(UIWindowScene *)scene windows])
+				if ([w isKeyWindow])
+					return w;
+	return [[[[[UIApplication sharedApplication] connectedScenes] anyObject] windows] firstObject];
+#else
 	NSWindow *w = [NSApp keyWindow];
 	if (!w)
 		w = [NSApp mainWindow];
 	if (!w)
 		w = [[NSApp orderedWindows] firstObject];
 	return w;
+#endif
 }
 
 

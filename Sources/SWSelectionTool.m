@@ -26,6 +26,8 @@
 #import <stdlib.h>
 #import <string.h>
 
+NSString * const SWSelectionWillSettleNotification = @"SWSelectionWillSettle";
+
 @implementation SWSelectionTool
 
 @synthesize oldOrigin;
@@ -898,8 +900,24 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 }
 
 
+- (void)cancelSelection
+{
+	if (isSelected && originalImageCopy && _mainImage)
+	{
+		[SWImageTools drawToImage:_mainImage fromImage:originalImageCopy withComposition:NO];
+		[super addRectToRedrawRect:NSMakeRect(0, 0, [_mainImage pixelsWide], [_mainImage pixelsHigh])];
+	}
+	isSelected = NO;
+	[originalImageCopy release];
+	originalImageCopy = nil;
+	[self deleteKey];
+	[self tieUpLooseEnds];
+}
+
 - (void)tieUpLooseEnds
 {
+	if (isSelected)
+		[[NSNotificationCenter defaultCenter] postNotificationName:SWSelectionWillSettleNotification object:self];
 	movingSelection = NO;
 	lassoing = NO;
 	if (resizeCorner)

@@ -18,7 +18,13 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
+
+#if TARGET_OS_IPHONE
+// The iPhone and iPad app has its own (ios/Compartmentalize)
+#import "SWPaintViewIOS.h"
+#else
+
 #import "SWLayer.h"
 
 @class SWToolboxController;
@@ -28,6 +34,7 @@
 @class SWImageDataSource;
 @class SWTileCache;
 @class SWObjectInstance;
+@class SWObjectSelection;
 
 #define kSWMinScale 0.1
 #define kSWMaxScale 32.0
@@ -69,14 +76,15 @@
 	// The dream box under the pointer, when it would be clickable
 	SWPortal *hoveredPortal;
 
-	// Placed objects: the one picked (any tool picks one with a click), the
-	// one under the pointer, and dragging one around
-	SWObjectInstance *selectedInstance;
+	// Placed objects: the ones picked (any tool picks one with a click, ⇧ adds
+	// more, a drawn selection takes in the ones inside it), the one under the
+	// pointer, and dragging or resizing them
+	SWObjectSelection *objectSelection;
 	SWObjectInstance *hoveredInstance;
 	SWObjectInstance *panInstance;	// ⌘-pressed on this one: a ⌘-click shows where it's used
-	BOOL draggingInstance;
-	NSPoint dragStartWorld;
-	NSPoint dragStartOrigin;
+	BOOL draggingInstance;			// moving the picked ones, or resizing one by a corner
+	BOOL hoveringHandle;
+	BOOL startedNewSelection;		// this press draws a new selection (which may take in objects)
 
 	// What's on screen, cut into tiles
 	SWTileCache *bufferTiles;	// each layer keeps its own tiles
@@ -129,8 +137,12 @@
 				  completion:(void (^)(void))completion;
 
 // Placed objects
-- (SWObjectInstance *)selectedInstance;
+- (SWObjectInstance *)selectedInstance;		// the picked one, when just one is
+- (NSArray *)selectedInstances;
 - (void)selectInstance:(SWObjectInstance *)instance;	// nil: none
+- (void)selectInstances:(NSArray *)list;
+- (void)deselectInstance:(SWObjectInstance *)instance;
+- (void)followPixelSelection:(BOOL)starting;	// the picked ones ride along with the drawn selection
 - (NSRect)viewRectForWorldRect:(NSRect)r;
 
 - (void)showToast:(NSString *)text;
@@ -151,3 +163,5 @@
 - (NSColor *)gridColor;
 
 @end
+
+#endif

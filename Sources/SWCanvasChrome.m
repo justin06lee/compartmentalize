@@ -31,6 +31,7 @@
 #import "SWToolbox.h"
 #import "SWToolList.h"
 #import "SWToolboxController.h"
+#import "SWPaintView.h"
 #import <QuartzCore/QuartzCore.h>
 
 // The notch, folded and open
@@ -372,6 +373,26 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 #pragma mark - The chrome
 
+// The last crumb, when it's a box: a double-click renames it
+@interface SWCrumbButton : NSButton
+{
+	SWCanvasChrome *chrome;	// weak
+}
+@property (assign) SWCanvasChrome *chrome;
+@end
+
+@implementation SWCrumbButton
+@synthesize chrome;
+- (void)mouseDown:(NSEvent *)event
+{
+	if ([event clickCount] == 2 && chrome)
+		[chrome beginRenamingBox];
+	else
+		[super mouseDown:event];
+}
+@end
+
+
 @interface SWCanvasChrome (Private)
 - (void)buildToolbar;
 - (NSImage *)symbol:(NSString *)name;
@@ -618,6 +639,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[self relinquishColorPanel];
 	[layersPanel teardown];
 	[sharePanel teardown];
+	[self endCrumbField];
 	[objectsPanel teardown];
 	[morphTimer invalidate]; morphTimer = nil;
 	[collapseTimer invalidate]; collapseTimer = nil;
@@ -1272,7 +1294,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 - (NSButton *)crumbTitled:(NSString *)title current:(BOOL)isCurrent index:(NSUInteger)i
 {
 	title = title ? title : @"";
-	NSButton *b = [NSButton buttonWithTitle:title target:isCurrent ? nil : self action:isCurrent ? NULL : @selector(crumbClicked:)];
+	NSButton *b = [SWCrumbButton buttonWithTitle:title target:isCurrent ? nil : self action:isCurrent ? NULL : @selector(crumbClicked:)];
 	[b setBordered:NO];
 	[b setTag:i];
 	[b setRefusesFirstResponder:YES];
@@ -1299,6 +1321,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 
 - (void)setPath:(NSArray *)layersFromRoot
 {
+	[self endCrumbField];
 	[layersFromRoot retain];
 	[layers release];
 	layers = layersFromRoot;
@@ -1340,7 +1363,13 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		}
 		NSString *title = (i == 0) ? [[document displayName] stringByDeletingPathExtension] : [l displayName];
 		title = title ? title : @"";
-		[crumbs addArrangedSubview:[self crumbTitled:title current:(i == n - 1) index:i]];
+		NSButton *crumb = [self crumbTitled:title current:(i == n - 1) index:i];
+		if (i == n - 1 && [l portal])
+		{
+			[(SWCrumbButton *)crumb setChrome:self];
+			[crumb setToolTip:NSLocalizedString(@"Double-click to rename", nil)];
+		}
+		[crumbs addArrangedSubview:crumb];
 		i++;
 	}
 	[self layoutCrumbs];
@@ -1466,6 +1495,82 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 - (void)showJoinField
 {
 	[sharePanel showRelativeToView:shareButton focusingJoin:YES];
+}
+
+
+- (void)renameObject:(SWObject *)object
+{
+	[objectsPanel showRelativeToView:objectsButton];
+	[objectsPanel beginRenamingObject:object];
+}
+
+
+- (void)endCrumbField
+{
+	if (!crumbField)
+		return;
+	[crumbField setDelegate:nil];
+	[crumbField removeFromSuperview];
+	[crumbField release];
+	crumbField = nil;
+}
+
+
+- (void)beginRenamingBox
+{
+	SWLayer *here = [layers lastObject];
+	SWPortal *portal = [here portal];
+	NSView *crumb = [[crumbs arrangedSubviews] lastObject];
+	if (!portal || editingObject || crumbField || !crumb || !window)
+		return;
+	crumbField = [[NSTextField alloc] initWithFrame:NSInsetRect([crumb frame], -4, -2)];
+	[crumbField setStringValue:[portal name] ? [portal name] : @""];
+	[crumbField setFont:[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]];
+	[crumbField setFocusRingType:NSFocusRingTypeNone];
+	[crumbField setBezelStyle:NSTextFieldRoundedBezel];
+	[[crumbField cell] setScrollable:YES];
+	[crumbField setDelegate:self];
+	[[crumbField widthAnchor] constraintGreaterThanOrEqualToConstant:MAX(120, NSWidth([crumb frame]) + 24)].active = YES;
+	[crumb setHidden:YES];
+	[crumbs addArrangedSubview:crumbField];
+	cancelledCrumbRename = NO;
+	[self layoutCrumbs];
+	[window makeFirstResponder:crumbField];
+	[[crumbField currentEditor] selectAll:nil];
+}
+
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector
+{
+	if (control == crumbField && commandSelector == @selector(cancelOperation:))
+	{
+		cancelledCrumbRename = YES;
+		[window makeFirstResponder:[document paintView]];
+		return YES;
+	}
+	return NO;
+}
+
+
+- (void)controlTextDidEndEditing:(NSNotification *)note
+{
+	if ([note object] != crumbField)
+		return;
+	NSString *name = [[[crumbField stringValue] copy] autorelease];
+	BOOL cancelled = cancelledCrumbRename;
+	SWPortal *portal = [[layers lastObject] portal];
+	SWDocument *doc = document;
+	// Renaming redoes the crumbs, which removes this field: not from inside its own notification
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (!doc || ![self isKindOfClass:[SWCanvasChrome class]])
+			return;
+		if (!cancelled && portal)
+			[doc renamePortal:portal to:name];
+		else
+			[self setPath:layers];
+		if ([window firstResponder] == window || [window firstResponder] == nil)
+			[window makeFirstResponder:[doc paintView]];
+	});
 }
 
 

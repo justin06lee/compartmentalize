@@ -35,6 +35,22 @@ SWAppearanceMode SWCurrentAppearanceMode(void)
 }
 
 
+#if TARGET_OS_IPHONE
+void SWApplyAppearance(void)
+{
+	UIUserInterfaceStyle style = UIUserInterfaceStyleUnspecified;
+	switch (SWCurrentAppearanceMode())
+	{
+		case SWAppearanceLight:	style = UIUserInterfaceStyleLight; break;
+		case SWAppearanceDark:	style = UIUserInterfaceStyleDark; break;
+		default:				break;
+	}
+	for (UIScene *scene in [[UIApplication sharedApplication] connectedScenes])
+		if ([scene isKindOfClass:[UIWindowScene class]])
+			for (UIWindow *w in [(UIWindowScene *)scene windows])
+				[w setOverrideUserInterfaceStyle:style];
+}
+#else
 void SWApplyAppearance(void)
 {
 	switch (SWCurrentAppearanceMode())
@@ -50,6 +66,7 @@ void SWApplyAppearance(void)
 			break;
 	}
 }
+#endif
 
 
 void SWSetAppearanceMode(SWAppearanceMode mode)
@@ -61,12 +78,21 @@ void SWSetAppearanceMode(SWAppearanceMode mode)
 
 BOOL SWAppearanceIsDark(void)
 {
+#if TARGET_OS_IPHONE
+	switch (SWCurrentAppearanceMode())
+	{
+		case SWAppearanceLight:	return NO;
+		case SWAppearanceDark:	return YES;
+		default:				return [[UITraitCollection currentTraitCollection] userInterfaceStyle] == UIUserInterfaceStyleDark;
+	}
+#else
 	NSAppearance *appearance = [NSApp effectiveAppearance];
 	if (!appearance)
 		return SWCurrentAppearanceMode() != SWAppearanceLight;
 	return [[appearance bestMatchFromAppearancesWithNames:
 			 [NSArray arrayWithObjects:NSAppearanceNameAqua, NSAppearanceNameDarkAqua, nil]]
 			isEqualToString:NSAppearanceNameDarkAqua];
+#endif
 }
 
 

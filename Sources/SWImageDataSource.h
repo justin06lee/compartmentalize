@@ -18,7 +18,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 #define kSWMaxCanvasDimension	16384
 #define kSWMaxCanvasPixels		(64ULL * 1024ULL * 1024ULL)

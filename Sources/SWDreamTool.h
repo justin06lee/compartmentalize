@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 #import "SWTool.h"
 
 // "Dream layering": click inside a closed shape to turn it into a box that

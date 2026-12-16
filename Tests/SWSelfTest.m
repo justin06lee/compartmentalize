@@ -1211,6 +1211,309 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 	}];
 }
 
+
+- (NSPoint)viewPointOfWorld:(NSPoint)w
+{
+	NSRect r = [[self view] viewRectForWorldRect:NSMakeRect(w.x, w.y, 0, 0)];
+	return r.origin;
+}
+
+- (NSArray *)dragFromWorld:(NSPoint)a to:(NSPoint)b
+{
+	return [NSArray arrayWithObjects:[NSValue valueWithPoint:[self viewPointOfWorld:a]],
+			[NSValue valueWithPoint:[self viewPointOfWorld:b]], nil];
+}
+
+// Picking several objects (⇧-click, a drawn selection), dragging them
+// together, resizing one by a corner, a selection that carries objects and
+// drawing together, copying and pasting groups, renaming objects and boxes,
+// and all of it saved and sent to another copy of the board
+- (void)testObjectEditing
+{
+	__block SWSelfTest *t = self;
+	__block SWDocument *d = nil;
+	__block SWObject *o = nil;
+	__block SWObjectInstance *first = nil, *second = nil;
+	__block SWLayer *top = nil;
+	__block SWPortal *box = nil;
+	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
+
+	[self then:0.3 do:^{
+		[[NSDocumentController sharedDocumentController] openUntitledDocumentAndDisplay:YES error:NULL];
+		d = [[t doc] retain];
+		[[t window] setAlphaValue:0.0];
+		top = [d rootLayer];
+		[tc selectToolNamed:@"Brush"];
+		[t paintRect:NSMakeRect(100, 100, 60, 40) color:[NSColor systemRedColor] inDocument:d];
+	}];
+	[self then:0.2 do:^{
+		[t finishEventCycle];
+		[(id)d selectAll:nil];
+	}];
+	[self then:0.2 do:^{
+		[d makeObject:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		o = [[[[d objectLibrary] objects] firstObject] retain];
+		first = [[[top instances] firstObject] retain];
+		[d placeObject:o atWorldPoint:NSMakePoint(430, 320)];
+		second = [[[top instances] lastObject] retain];
+		[t finishEventCycle];
+	}];
+
+	// ⇧-click picks a second one; a drag moves both, as one undo
+	[self then:0.2 do:^{
+		[t click:[t viewPointOfWorld:NSMakePoint(130, 120)] flags:NSEventModifierFlagShift];
+	}];
+	[self then:0.2 do:^{
+		NSArray *picked = [[t view] selectedInstances];
+		[t check:[picked count] == 2 && [picked containsObject:first] && [picked containsObject:second]
+			 what:@"objects: ⇧-click picks another object too"];
+		[t drag:[t dragFromWorld:NSMakePoint(130, 120) to:NSMakePoint(180, 150)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[t check:NSEqualPoints([first origin], NSMakePoint(150, 130)) && NSEqualPoints([second origin], NSMakePoint(450, 330))
+			 what:[NSString stringWithFormat:@"objects: dragging one of the picked moves them all (%.0f,%.0f and %.0f,%.0f)",
+				   [first origin].x, [first origin].y, [second origin].x, [second origin].y]];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:NSEqualPoints([first origin], NSMakePoint(100, 100)) && NSEqualPoints([second origin], NSMakePoint(400, 300))
+			 what:@"objects: one undo puts them both back"];
+
+		// A corner handle resizes the one picked, keeping its shape
+		[[t view] selectInstance:second];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"objects-handles"];
+		[[t window] setAlphaValue:0.0];
+		[t drag:[t dragFromWorld:NSMakePoint(460, 340) to:NSMakePoint(520, 380)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		NSRect r = [top worldRectOfInstance:second];
+		[t check:fabs([second scale] - 2.0) < 0.01 && NSEqualPoints([second origin], NSMakePoint(400, 300)) && NSWidth(r) == 120 && NSHeight(r) == 80
+			 what:[NSString stringWithFormat:@"objects: dragging the corner resizes it, from the opposite corner (×%.2f, %.0f×%.0f)",
+				   [second scale], NSWidth(r), NSHeight(r)]];
+		[t check:[top instanceAtWorldPoint:NSMakePoint(510, 370) slop:0] == second && SWInkPixels([top dataSource], NSMakeRect(400, 300, 120, 80)) == 0
+			 what:@"objects: the bigger copy is picked up anywhere on it, and nothing was drawn"];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"objects-resized"];
+		[[t window] setAlphaValue:0.0];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:[second scale] == 1.0 && NSEqualPoints([second origin], NSMakePoint(400, 300)) what:@"objects: undo puts its size back"];
+
+		// A selection drawn round only objects picks them, and leaves nothing selected on the canvas
+		[[t view] selectInstance:nil];
+		[tc selectToolNamed:@"Selection"];
+		[t drag:[t dragFromWorld:NSMakePoint(60, 60) to:NSMakePoint(520, 400)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		SWTool *tool = [[d toolbox] currentTool];
+		[t check:[[[t view] selectedInstances] count] == 2 && !([tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected])
+			 what:@"objects: a selection round objects alone picks them (no drawing selected)"];
+
+		// With drawing inside too: both are selected, and move together
+		[t paintRect:NSMakeRect(200, 200, 30, 30) color:[NSColor systemBlueColor] inDocument:d];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[t view] selectInstance:nil];
+		[t drag:[t dragFromWorld:NSMakePoint(60, 60) to:NSMakePoint(520, 400)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		SWTool *tool = [[d toolbox] currentTool];
+		[t check:[[[t view] selectedInstances] count] == 2 && [(SWSelectionTool *)tool isSelected]
+			 what:@"objects: a selection round drawing and objects selects both"];
+		[t drag:[t dragFromWorld:NSMakePoint(215, 215) to:NSMakePoint(315, 265)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[t check:NSEqualPoints([first origin], NSMakePoint(200, 150)) && NSEqualPoints([second origin], NSMakePoint(500, 350))
+			 what:[NSString stringWithFormat:@"objects: moving the selection carries its objects (%.0f,%.0f)", [first origin].x, [first origin].y]];
+		[[d toolbox] tieUpLooseEndsForCurrentTool];
+		[[t view] activeLayerDidChange];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:SWInkPixels([top dataSource], NSMakeRect(300, 250, 30, 30)) == 900 && NSEqualPoints([second origin], NSMakePoint(500, 350))
+			 what:@"objects: putting the selection down leaves drawing and objects where they went"];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:SWInkPixels([top dataSource], NSMakeRect(200, 200, 30, 30)) == 900 && NSEqualPoints([first origin], NSMakePoint(100, 100))
+			 && NSEqualPoints([second origin], NSMakePoint(400, 300))
+			 what:[NSString stringWithFormat:@"objects: one undo takes back the drawing's move and the objects' (%.0f,%.0f)", [first origin].x, [first origin].y]];
+
+		// Copy and paste two: two more copies, the same distance apart
+		[tc selectToolNamed:@"Brush"];
+		[[t view] selectInstances:[NSArray arrayWithObjects:first, second, nil]];
+		[d copy:nil];
+		[d paste:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		NSArray *all = [top instances];
+		NSArray *pasted = [[t view] selectedInstances];
+		SWObjectInstance *a = [pasted count] == 2 ? [pasted objectAtIndex:0] : nil, *b = [pasted count] == 2 ? [pasted objectAtIndex:1] : nil;
+		[t check:[all count] == 4 && a && b && ![pasted containsObject:first] && [[[d objectLibrary] objects] count] == 1
+			 && [b origin].x - [a origin].x == 300 && [b origin].y - [a origin].y == 200
+			 what:@"objects: copying two and pasting gives two more, as far apart, picked"];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:[[top instances] count] == 2 what:@"objects: undo takes the pasted pair away"];
+
+		// Copying a selection with drawing and objects: pasting brings both back, together
+		[tc selectToolNamed:@"Selection"];
+		[[t view] selectInstance:nil];
+		[t drag:[t dragFromWorld:NSMakePoint(60, 60) to:NSMakePoint(520, 400)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[d copy:nil];
+		[[d toolbox] tieUpLooseEndsForCurrentTool];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[d paste:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWTool *tool = [[d toolbox] currentTool];
+		NSArray *pasted = [[t view] selectedInstances];
+		BOOL ok = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected] && [pasted count] == 2;
+		if (ok)
+		{
+			NSRect clip = [(SWSelectionTool *)tool clippingRect];
+			NSPoint so = [[d dataSource] origin];
+			// Copied from (60,60): the first copy sat 40,40 in from the corner
+			SWObjectInstance *a = [pasted objectAtIndex:0];
+			ok = [a origin].x - (NSMinX(clip) + so.x) == 40 && [a origin].y - (NSMinY(clip) + so.y) == 40;
+		}
+		[t check:ok && [[top instances] count] == 4 what:@"objects: pasting drawing and objects together keeps them in place round each other"];
+		[[d toolbox] tieUpLooseEndsForCurrentTool];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[tc selectToolNamed:@"Brush"];
+		[t finishEventCycle];
+	}];
+
+	// Names
+	[self then:0.2 do:^{
+		[t check:[[top instances] count] == 2 what:@"objects: (undo takes the paste away)"];
+		[d renameObject:o to:@"  Cat\n"];
+		[t check:[[o name] isEqualToString:@"Cat"] what:@"objects: an object can be renamed (trimmed to one line)"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[t check:[[o name] isEqualToString:@"Object 1"] what:@"objects: undo gives it its old name"];
+		[[t view] selectInstance:first];
+		[d renameSelection:nil];
+	}];
+	[self then:0.6 do:^{
+		id panel = [[d valueForKey:@"chrome"] valueForKey:@"objectsPanel"];
+		NSTextField *field = [panel valueForKey:@"renameField"];
+		[t check:field != nil && [[field stringValue] isEqualToString:@"Object 1"] what:@"objects: Edit ▸ Rename… opens the list with its name ready to type over"];
+		[field setStringValue:@"Lamp"];
+		[[field window] makeFirstResponder:nil];
+	}];
+	[self then:0.3 do:^{
+		[t check:[[o name] isEqualToString:@"Lamp"] what:@"objects: typing a new name renames it"];
+		[[[d valueForKey:@"chrome"] valueForKey:@"objectsPanel"] close];
+
+		// A box to rename
+		[t paintRect:NSMakeRect(600, 100, 200, 4) color:[NSColor blackColor] inDocument:d];
+		[t paintRect:NSMakeRect(600, 296, 200, 4) color:[NSColor blackColor] inDocument:d];
+		[t paintRect:NSMakeRect(600, 100, 4, 200) color:[NSColor blackColor] inDocument:d];
+		[t paintRect:NSMakeRect(796, 100, 4, 200) color:[NSColor blackColor] inDocument:d];
+		NSPoint io = [[d dataSource] origin];
+		[d dreamClickAtImagePoint:NSMakePoint(700 - io.x, 200 - io.y) removing:NO];
+		box = [[[top portals] lastObject] retain];
+		[[t view] selectInstance:nil];
+		[d enterPortal:box];
+	}];
+	[self waitUntil:^BOOL{ return [d currentLayer] != top && ![[d paintView] isTransitioning]; } timeout:5];
+	[self then:0.3 do:^{
+		[d renameSelection:nil];
+		NSTextField *field = [[d valueForKey:@"chrome"] valueForKey:@"crumbField"];
+		[t check:field != nil && [[field stringValue] isEqualToString:[box name]] what:@"boxes: inside one, Rename… turns its name at the bottom into a text field"];
+		[field setStringValue:@"Kitchen"];
+		[[field window] makeFirstResponder:nil];
+	}];
+	[self then:0.3 do:^{
+		[t check:[[box name] isEqualToString:@"Kitchen"] && [[d valueForKey:@"chrome"] valueForKey:@"crumbField"] == nil
+			 what:@"boxes: typing a new name renames the box"];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"boxes-renamed"];
+		[[t window] setAlphaValue:0.0];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[t check:![[box name] isEqualToString:@"Kitchen"] what:@"boxes: undo gives it its old name"];
+		[[d undoManager] redo];
+		[d jumpToLayer:top];
+	}];
+	[self waitUntil:^BOOL{ return [d currentLayer] == top && ![[d paintView] isTransitioning]; } timeout:5];
+
+	// Saved, and sent to another copy of the board
+	__block SWDocument *other = nil;
+	__block SWBoardSync *syncA = nil, *syncB = nil;
+	[self then:0.2 do:^{
+		NSData *before = [d sharedBoardArchive];
+		other = [[[NSDocumentController sharedDocumentController] makeUntitledDocumentOfType:kSWCanvasDocumentType error:NULL] retain];
+		[other readFromData:before ofType:kSWCanvasDocumentType error:NULL];
+		syncA = [[SWBoardSync alloc] initWithDocument:d];
+		syncB = [[SWBoardSync alloc] initWithDocument:other];
+		[syncA takeBaseline];
+		[syncB takeBaseline];
+		[d setInstanceStates:[NSArray arrayWithObject:[NSArray arrayWithObjects:second, [NSValue valueWithPoint:NSMakePoint(390, 290)],
+														[NSNumber numberWithDouble:1.5], nil]] onCanvas:top];
+		[d renamePortal:box to:@"Attic"];
+		[d renameObject:o to:@"Chair"];
+		NSArray *ops = [syncA collectLocalChangesComparingPixels:YES];
+		[syncB applyOps:ops];
+		SWObjectInstance *b2 = [[other rootLayer] instanceWithUID:[second uid]];
+		SWPortal *box2 = [[other rootLayer] portalWithUID:[box uid]];
+		SWObject *o2 = [[[other rootLayer] objectLibrary] objectWithUID:[o uid]];
+		[t check:b2 && [b2 scale] == 1.5 && NSEqualPoints([b2 origin], NSMakePoint(390, 290)) && [[box2 name] isEqualToString:@"Attic"]
+			 && [[o2 name] isEqualToString:@"Chair"]
+			 what:[NSString stringWithFormat:@"objects: a shared board gets the new size, the box's and the object's names (%lu ops)", (unsigned long)[ops count]]];
+		[t check:[[syncA collectLocalChangesComparingPixels:YES] count] == 0 && [[syncB collectLocalChangesComparingPixels:YES] count] == 0
+			 what:@"objects: ... and nothing echoes back"];
+
+		NSData *data = [d sharedBoardArchive];
+		NSDictionary *file = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+		SWLayer *again = [SWLayer layerWithArchive:[file objectForKey:@"root"]];
+		SWObjectInstance *b3 = [again instanceWithUID:[second uid]];
+		[t check:b3 && [b3 scale] == 1.5 && [[[again portalWithUID:[box uid]] name] isEqualToString:@"Attic"]
+			 what:@"objects: saving and opening keeps sizes and names"];
+
+		[syncA release];
+		[syncB release];
+		[other close];
+		[other release];
+		[d updateChangeCount:NSChangeCleared];
+		[d close];
+		[d release];
+		[o release];
+		[box release];
+		[first release];
+		[second release];
+	}];
+}
+
 #pragma mark The script
 
 - (void)then:(NSTimeInterval)delay do:(void (^)(void))block
@@ -1283,6 +1586,7 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 	if ([[[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_ONLY"] isEqualToString:@"objects"])
 	{
 		[self testObjects];
+		[self testObjectEditing];
 		[self runNext];
 		return;
 	}
@@ -2210,6 +2514,7 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 
 	// Objects: made, placed anywhere, used, edited, synced
 	[self testObjects];
+	[self testObjectEditing];
 
 	// Cloud boards, when a test server is given
 	[self testCloud];
