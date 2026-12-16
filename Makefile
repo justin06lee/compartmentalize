@@ -47,7 +47,7 @@ LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
               -framework Network -framework Security -framework SystemConfiguration \
               -framework AuthenticationServices -lz
 
-.PHONY: all build app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web
+.PHONY: all build app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios
 
 all:
 	@$(MAKE) --no-print-directory build
@@ -171,6 +171,10 @@ deploy-web: web-download
 # Cloud boards end to end against a throwaway local server and database
 cloudtest:
 	@web/scripts/cloudtest.sh
+
+# The iPhone and iPad app, to TestFlight (see ios/Makefile)
+ios:
+	@$(MAKE) --no-print-directory -C ios
 
 clean:
 	@rm -rf $(BUILD)

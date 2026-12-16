@@ -85,6 +85,10 @@ A cloud board also has an invite link (`https://…/join/…`). Friends who open
 
 A cloud board doesn't ask to be saved when you close it; **Stop syncing** keeps the window as a local copy.
 
+### iPhone and iPad
+
+The same boards on a phone or tablet, from TestFlight. One finger or the Pencil draws; two fingers pan and pinch to zoom; a two-finger tap undoes, three redoes. Tap a box to dive in; the back button (top left) comes back out, and its menu jumps up any number of levels or renames the box you're in. Hold still while drawing for a freehand selection; it takes in the objects inside it. Tap an object to pick it: drag it, drag a corner to resize it, or use the bar above the tools (Uses, Copy, Delete, and ⋯ for Rename, Edit Drawing and Actual Size). Boards live in the app's folder in Files (`.compartment`, the same files as the Mac's), and cloud boards open on both. A phone can't host a peer-to-peer board, but joins one, and syncs cloud boards like the Mac.
+
 ### Keys
 
 Each tool has a one-key shortcut while the canvas has focus: **B** brush, **E** eraser, **S** selection, **A** airbrush, **G** paint bucket, **K** bomb, **L** line, **C** curve, **R** rectangle, **O** ellipse, **U** rounded rectangle, **T** text, **I** eyedropper, **Z** zoom, **D** dream. **⌥↑** and **⌥↓** adjust the stroke width. **X** swaps the ink and background colours. **⌥⌘L** toggles the layers panel. **Delete** deletes the selection, the picked object, or the box under the pointer. **⇧⌘O** makes an object from the selection; **⌘-click** an object to see everywhere it's used.
@@ -125,6 +129,8 @@ That builds `build/Compartmentalize.app`, installs it to `/Applications`, puts a
 There's also an end-to-end self test: `make selftest` drives a hidden window through drawing, dreaming, diving, panning, undo and saving, layers (drawing, hiding, undoing across layers, erasing to clear, merging, saving), a press-and-hold freehand selection, a right-drag eraser, deleting a box, objects (making one, placing copies inside a box, the uses grid, editing, dragging, deleting, copy and paste, saving, syncing; ⇧-click and selections picking several, dragging them together, resizing by a corner, a selection carrying drawing and copies as one undo, pasting groups, renaming objects and boxes), checks the toolbox opens on a click (not a hover or a drag), clicks a tool inside it, double-clicks it like a title bar, folds it, pours the paint bucket into open canvas, shares the board with a second window in the same process over loopback (joining, a wrong invite turned away, strokes and layers going both ways, both painting the same pixels at once, undo that leaves the other's work alone, a deleted box coming back with its insides, leaving), prints a line per check, and leaves screenshots in `build/selftest/out`. It runs in light mode with the toolbox unpinned under a dedicated test bundle ID (`dev.justin06lee.compartmentalize.selftest`), so your own preferences aren't touched.
 
 `make cloudtest` tests cloud boards end to end without touching anything real: it starts a throwaway Postgres, builds and starts the website against it, makes a subscribed test account, and runs the self-test's cloud part (saving a board, opening it in a second window, strokes and layers both ways, both painting at once, a 9 MB change sent in pieces, undo, reopening from the snapshot), then stops and deletes it all. It needs `postgresql@17` from Homebrew and bun.
+
+The iPhone and iPad app is in `ios/`: `make` there (or `make ios` here) archives it, signs it for the App Store, uploads it and gives it to the internal TestFlight group; `make check` there runs its UI test on a simulator. It needs XcodeGen and the App Store Connect API key in `~/.appstoreconnect/private_keys`.
 
 ## How it works
 
