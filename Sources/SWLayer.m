@@ -330,6 +330,15 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 }
 
 
+- (SWPortal *)portalWithUID:(NSString *)anID
+{
+	for (SWPortal *p in portals)
+		if ([[p uid] isEqualToString:anID])
+			return p;
+	return nil;
+}
+
+
 - (void)addPortal:(SWPortal *)p
 {
 	if (!p)
@@ -450,6 +459,8 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 			if (lpng)
 				[ld setObject:lpng forKey:@"pixels"];
 			[ld setObject:([sheet name] ? [sheet name] : @"") forKey:@"name"];
+			if ([sheet uid])
+				[ld setObject:[sheet uid] forKey:@"id"];
 			[ld setObject:[NSNumber numberWithBool:[sheet visible]] forKey:@"visible"];
 			[above addObject:ld];
 		}
@@ -577,6 +588,9 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 			NSNumber *vis = SWCheckedNumber([ld objectForKey:@"visible"]);
 			if (vis)
 				[sheet setVisible:[vis boolValue]];
+			NSString *layerID = SWCheckedString([ld objectForKey:@"id"]);
+			if ([layerID length] > 0 && [layerID length] <= 64 && ![ds layerWithUID:layerID])
+				[sheet setUid:layerID];
 			[ds insertLayer:sheet atIndex:[ds layerCount]];
 		}
 	}
@@ -644,6 +658,15 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 @synthesize homeRect;
 @synthesize child;
 @synthesize name;
+@synthesize uid;
+
+- (id)init
+{
+	self = [super init];
+	if (self)
+		uid = [[[NSUUID UUID] UUIDString] copy];
+	return self;
+}
 
 - (void)dealloc
 {
@@ -652,6 +675,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	[child release];
 	[mask release];
 	[name release];
+	[uid release];
 	if (maskImage) CGImageRelease(maskImage);
 	[super dealloc];
 }
@@ -1042,7 +1066,8 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 
 - (NSDictionary *)archiveWithDepth:(NSUInteger)depth
 {
-	if (depth > kSWMaxPortalDepth)
+	// NSUIntegerMax: the box alone, without the canvas inside it
+	if (depth > kSWMaxPortalDepth && depth != NSUIntegerMax)
 		return nil;
 
 	NSMutableDictionary *dict = [NSMutableDictionary dictionary];
@@ -1064,13 +1089,21 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 	}
 	if (name)
 		[dict setObject:name forKey:@"name"];
-	if (child)
+	if (uid)
+		[dict setObject:uid forKey:@"id"];
+	if (child && depth != NSUIntegerMax)
 	{
 		NSDictionary *childArchive = [child archiveWithDepth:depth];
 		if (childArchive)
 			[dict setObject:childArchive forKey:@"child"];
 	}
 	return dict;
+}
+
+
+- (NSDictionary *)archiveWithoutChild
+{
+	return [self archiveWithDepth:NSUIntegerMax];
 }
 
 
@@ -1135,6 +1168,9 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 	p->mask = [raw retain];
 	NSString *portalName = SWCheckedString([dict objectForKey:@"name"]);
 	[p setName:(portalName ? portalName : NSLocalizedString(@"Box", nil))];
+	NSString *portalID = SWCheckedString([dict objectForKey:@"id"]);
+	if ([portalID length] > 0 && [portalID length] <= 64)
+		[p setUid:portalID];
 
 	id childObj = [dict objectForKey:@"child"];
 	if ([childObj isKindOfClass:[NSDictionary class]])

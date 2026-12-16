@@ -59,6 +59,7 @@ typedef struct {
 
 // Portals
 - (SWPortal *)portalAtWorldPoint:(NSPoint)point;
+- (SWPortal *)portalWithUID:(NSString *)uid;
 - (void)addPortal:(SWPortal *)p;
 - (void)removePortal:(SWPortal *)p;
 - (NSString *)nextPortalName;
@@ -86,6 +87,7 @@ typedef struct {
 	NSRect homeRect;		// world rect on the child that the box "shows"
 	SWLayer *child;
 	NSString *name;
+	NSString *uid;			// stable across saves and shared boards
 	CGImageRef maskImage;
 }
 
@@ -100,6 +102,7 @@ typedef struct {
 @property (readonly) NSRect homeRect;
 @property (retain) SWLayer *child;
 @property (copy) NSString *name;
+@property (copy) NSString *uid;
 
 - (BOOL)containsWorldPoint:(NSPoint)point;
 - (CGImageRef)maskImage;
@@ -109,6 +112,7 @@ typedef struct {
 - (CGAffineTransform)childToParentTransform;
 
 - (NSDictionary *)archive;
+- (NSDictionary *)archiveWithoutChild;	// just the box itself
 + (SWPortal *)portalWithArchive:(NSDictionary *)dict;
 
 @end

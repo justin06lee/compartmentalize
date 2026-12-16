@@ -104,6 +104,7 @@
 - (void)setScaleFactor:(CGFloat)scale;
 - (NSPoint)worldPointFromImagePoint:(NSPoint)p;
 - (BOOL)isTransitioning;
+- (BOOL)isTracking;		// a stroke or a right-drag is under way
 
 // The infinite canvas: grow the bitmap so it covers the screen around a point
 - (void)prepareCanvasAroundWorldPoint:(NSPoint)p;

@@ -29,6 +29,7 @@
 #import "SWLayer.h"
 #import "SWCanvasChrome.h"
 #import "SWAppearance.h"
+#import "SWShareSession.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSString * const kSWCanvasDocumentType = @"dev.justin06lee.compartmentalize.canvas";
@@ -55,6 +56,9 @@ static const NSInteger kSWFileFormatVersion = 1;
 @synthesize paintView;
 @synthesize currentLayer;
 @synthesize dataSource;
+@synthesize replacesBlankWindow;
+@synthesize shareSession;
+@synthesize rootLayer;
 
 // TODO: Nasty hack
 static BOOL kSWDocumentWillShowSheet = YES;
@@ -86,6 +90,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 {
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 	[self setUndoManager:nil];
+	[shareSession release];
 	[textController release];
 	[chrome release];
 	[toolbox release];
@@ -99,6 +104,13 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // Undo invocations retain the document; let them go so it can be freed
 - (void)close
 {
+	if (shareSession)
+	{
+		[[NSNotificationCenter defaultCenter] removeObserver:self name:SWShareSessionDidChangeNotification object:shareSession];
+		[shareSession stop];
+		[shareSession release];
+		shareSession = nil;
+	}
 	[toolbox tieUpLooseEndsForCurrentTool];
 	[chrome teardown];
 	[self forEachLayer:^(SWLayer *l) { [[l undoManager] removeAllActions]; }];
@@ -176,9 +188,9 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		[ds release];
 	}
 
-	// Opened from a file while an empty untitled window is up: take its
-	// place, rather than leaving it behind
-	if ([self fileURL])
+	// Opened from a file (or a shared board joined) while an empty untitled
+	// window is up: take its place, rather than leaving it behind
+	if ([self fileURL] || replacesBlankWindow)
 	{
 		for (NSDocument *other in [[NSDocumentController sharedDocumentController] documents])
 		{
@@ -404,19 +416,9 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[parent setViewState:[paintView viewState]];
 	[parent setHasViewState:YES];
 
-	// First visit: the box becomes a whole new infinite canvas
-	if (![portal child])
-	{
-		SWImageDataSource *ds = [[SWImageDataSource alloc] initWithWorldRect:NSInsetRect([portal homeRect], -256, -256)];
-		SWLayer *child = [[SWLayer alloc] initWithDataSource:ds];
-		[portal setChild:child];
-		[child setParent:parent];
-		[child setPortal:portal];
-		[child release];
-		[ds release];
-	}
-
-	SWLayer *child = [portal child];
+	SWLayer *child = [self canvasInsidePortal:portal of:parent];
+	if (!child)
+		return;
 	SWViewState childState = [paintView viewStateFittingWorldRect:[portal homeRect]];
 	SWViewState parentState = [parent viewState];
 
@@ -429,6 +431,25 @@ static BOOL kSWDocumentWillShowSheet = YES;
 						 completion:^{
 							 [self showLayer:child state:childState];
 						 }];
+}
+
+
+// First visit: the box becomes a whole new infinite canvas
+- (SWLayer *)canvasInsidePortal:(SWPortal *)portal of:(SWLayer *)parent
+{
+	if (![portal child])
+	{
+		SWImageDataSource *ds = [[SWImageDataSource alloc] initWithWorldRect:NSInsetRect([portal homeRect], -256, -256)];
+		if (!ds)
+			return nil;
+		SWLayer *child = [[SWLayer alloc] initWithDataSource:ds];
+		[portal setChild:child];
+		[child setParent:parent];
+		[child setPortal:portal];
+		[child release];
+		[ds release];
+	}
+	return [portal child];
 }
 
 
@@ -518,14 +539,18 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		[currentLayer setHasViewState:YES];
 	}
 
+	NSData *data = [self archiveOfBoard:outError];
+	if (!data && outError && !*outError)
+		*outError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
+	return data;
+}
+
+
+- (NSData *)archiveOfBoard:(NSError **)outError
+{
 	NSDictionary *rootArchive = [rootLayer archive];
 	if (!rootArchive)
-	{
-		if (outError)
-			*outError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
 		return nil;
-	}
-
 	NSDictionary *file = [NSDictionary dictionaryWithObjectsAndKeys:
 						  kSWFileFormatName, @"format",
 						  [NSNumber numberWithInteger:kSWFileFormatVersion], @"version",
@@ -534,6 +559,19 @@ static BOOL kSWDocumentWillShowSheet = YES;
 													  format:NSPropertyListBinaryFormat_v1_0
 													 options:0
 													   error:outError];
+}
+
+
+// The board as it is right now, floating selection and all (no tidying up:
+// someone joining shouldn't drop what you're in the middle of)
+- (NSData *)sharedBoardArchive
+{
+	if (paintView)
+	{
+		[currentLayer setViewState:[paintView viewState]];
+		[currentLayer setHasViewState:YES];
+	}
+	return [self archiveOfBoard:NULL];
 }
 
 
@@ -649,12 +687,13 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // remembers its layer: undo restores that one, whichever is active by then.
 - (void)registerUndoForLayer:(SWPaintLayer *)sheet
 {
-	NSData *current = [[dataSource copyImageDataOfLayer:sheet] autorelease];
-	[[[self undoManager] prepareWithInvocationTarget:self] restoreLayer:sheet data:current frame:[dataSource worldFrame]];
+	SWLayerSnapshot *snapshot = [SWLayerSnapshot snapshotOfLayer:sheet frame:[dataSource worldFrame]];
+	if (snapshot)
+		[[[self undoManager] prepareWithInvocationTarget:self] restoreLayer:sheet snapshot:snapshot];
 }
 
 
-- (void)restoreLayer:(SWPaintLayer *)sheet data:(NSData *)data frame:(NSRect)frame
+- (void)restoreLayer:(SWPaintLayer *)sheet snapshot:(SWLayerSnapshot *)snapshot
 {
 	NSUndoManager *undo = [self undoManager];
 	[undo disableUndoRegistration];
@@ -662,7 +701,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[undo enableUndoRegistration];
 
 	[self registerUndoForLayer:sheet];
-	[dataSource restoreLayer:sheet fromData:data worldFrame:frame];
+	[dataSource restoreLayer:sheet fromData:[snapshot data] worldFrame:[snapshot frame]];
 	[SWImageTools clearImage:[dataSource bufferImage]];
 	[paintView setNeedsDisplay:YES];
 }
@@ -698,10 +737,20 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	NSUInteger inserted = [[dataSource paintLayers] indexOfObjectIdenticalTo:sheet];
 	if (inserted != NSNotFound)
 	{
-		[[[self undoManager] prepareWithInvocationTarget:self] removeLayerAtIndex:inserted];
+		// By the layer, not its place: on a shared board others may have
+		// added or moved layers by the time this is undone
+		[[[self undoManager] prepareWithInvocationTarget:self] removeLayer:sheet];
 		[dataSource setActiveLayerIndex:inserted];
 	}
 	[self layersDidChange];
+}
+
+
+- (void)removeLayer:(SWPaintLayer *)sheet
+{
+	NSUInteger index = [[dataSource paintLayers] indexOfObjectIdenticalTo:sheet];
+	if (index != NSNotFound)
+		[self removeLayerAtIndex:index];
 }
 
 
@@ -716,14 +765,25 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
-- (void)moveLayerFrom:(NSUInteger)from to:(NSUInteger)to
+- (void)moveLayer:(SWPaintLayer *)sheet toIndex:(NSUInteger)to
 {
+	NSUInteger from = [[dataSource paintLayers] indexOfObjectIdenticalTo:sheet];
 	NSUInteger count = [dataSource layerCount];
-	if (from < 1 || to < 1 || from >= count || to >= count || from == to)
+	if (from == NSNotFound || from < 1 || count < 2)
 		return;
-	[[[self undoManager] prepareWithInvocationTarget:self] moveLayerFrom:to to:from];
+	to = MAX(1, MIN(count - 1, to));
+	if (from == to)
+		return;
+	[[[self undoManager] prepareWithInvocationTarget:self] moveLayer:sheet toIndex:from];
 	[dataSource moveLayerAtIndex:from toIndex:to];
 	[self layersDidChange];
+}
+
+
+- (void)moveLayerFrom:(NSUInteger)from to:(NSUInteger)to
+{
+	if (from < [dataSource layerCount])
+		[self moveLayer:[[dataSource paintLayers] objectAtIndex:from] toIndex:to];
 }
 
 
@@ -1107,7 +1167,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 - (BOOL)isBlank
 {
-	if ([self fileURL] || !rootLayer || [[rootLayer portals] count] > 0)
+	if (shareSession || replacesBlankWindow || [self fileURL] || !rootLayer || [[rootLayer portals] count] > 0)
 		return NO;
 	if ([[rootLayer dataSource] layerCount] > 1)
 		return NO;
@@ -1160,6 +1220,138 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[super setFileURL:url];
 	if (currentLayer)
 		[chrome setPath:[currentLayer pathFromRoot]];
+}
+
+
+#pragma mark Drawing together
+
+- (IBAction)showSharing:(id)sender
+{
+	[chrome showSharePanel];
+}
+
+
+- (IBAction)showJoinField:(id)sender
+{
+	[chrome showJoinField];
+}
+
+
+- (IBAction)startSharing:(id)sender
+{
+	if (shareSession && [shareSession state] != SWShareEnded)
+	{
+		[chrome showSharePanel];
+		return;
+	}
+	[shareSession release];
+	shareSession = [[SWShareSession alloc] initHostingDocument:self];
+	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(shareSessionChanged:)
+												 name:SWShareSessionDidChangeNotification object:shareSession];
+	[shareSession start];
+	[chrome showSharePanel];
+}
+
+
+- (IBAction)stopSharing:(id)sender
+{
+	[shareSession stop];
+}
+
+
+- (void)adoptShareSession:(SWShareSession *)session
+{
+	if (session == shareSession)
+		return;
+	[shareSession release];
+	shareSession = [session retain];
+	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(shareSessionChanged:)
+												 name:SWShareSessionDidChangeNotification object:shareSession];
+	[shareSession attachDocument:self];
+	[chrome shareChanged];
+}
+
+
+- (void)shareSessionChanged:(NSNotification *)note
+{
+	if ([note object] != shareSession)
+		return;
+	if ([shareSession state] == SWShareEnded)
+	{
+		// The drawing stays; the session goes (Share starts a new one)
+		NSString *why = [[[shareSession problem] copy] autorelease];
+		[[NSNotificationCenter defaultCenter] removeObserver:self name:SWShareSessionDidChangeNotification object:shareSession];
+		[shareSession autorelease];
+		shareSession = nil;
+		if (why)
+			[chrome showToast:why];
+		else
+			[chrome showToast:NSLocalizedString(@"Stopped sharing", nil)];
+	}
+	[chrome shareChanged];
+}
+
+
+- (BOOL)isBusyForSharing
+{
+	return [paintView isTracking] || [paintView isTransitioning];
+}
+
+
+- (BOOL)canvasIsOnBoard:(SWLayer *)canvas
+{
+	for (SWLayer *l = canvas; l; l = [l parent])
+	{
+		if (l == rootLayer)
+			return YES;
+		if (![l portal] || ![l parent] || ![[[l parent] portals] containsObject:[l portal]])
+			return NO;
+	}
+	return NO;
+}
+
+
+- (void)sharedBoardChangedCurrentCanvasStructure:(BOOL)structural
+{
+	if (![self canvasIsOnBoard:currentLayer])
+	{
+		[self showLayer:rootLayer state:[self initialViewStateForLayer:rootLayer]];
+		return;
+	}
+	if (structural)
+	{
+		[paintView setNeedsDisplay:YES];
+		[paintView cursorUpdate:nil];
+		[chrome layersChanged];
+	}
+	else
+		[paintView redisplay];
+}
+
+
+// Someone deleted a box: if we're inside it, step out to where it was
+- (void)sharedBoardWillRemovePortal:(SWPortal *)portal fromCanvas:(SWLayer *)canvas
+{
+	for (SWLayer *l = currentLayer; l; l = [l parent])
+	{
+		if ([l portal] == portal)
+		{
+			[currentLayer setViewState:[paintView viewState]];
+			[currentLayer setHasViewState:YES];
+			[self showLayer:canvas state:[self initialViewStateForLayer:canvas]];
+			[chrome showToast:[NSString stringWithFormat:NSLocalizedString(@"%@ was deleted by someone else", nil), [portal name]]];
+			return;
+		}
+	}
+}
+
+
+// Someone drew past the edge of what this canvas has room for: floating
+// selections are in image coordinates, which are about to move
+- (void)sharedBoardWillGrowCanvas:(SWLayer *)canvas
+{
+	if (canvas == currentLayer)
+		[toolbox tieUpLooseEndsForCurrentTool];
 }
 
 

@@ -388,6 +388,12 @@ static CGFloat SWEaseInOut(CGFloat t)
 }
 
 
+- (BOOL)isTracking
+{
+	return isPayingAttention || rightDragging;
+}
+
+
 - (BOOL)isTransitioning
 {
 	return transitionTimer != nil;

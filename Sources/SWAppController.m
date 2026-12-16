@@ -22,6 +22,8 @@
 #import "SWToolboxController.h"
 #import "SWDocument.h"
 #import "SWAppearance.h"
+#import "SWSharePanel.h"
+#import "SWCanvasChrome.h"
 
 NSString * const kSWUndoKey = @"UndoLevels";
 
@@ -72,6 +74,58 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 - (BOOL)applicationShouldOpenUntitledFile:(NSApplication *)sender
 {
 	return YES;
+}
+
+
+// compartment://join/… links: friends' invites, clicked in Messages, Mail…
+- (void)applicationWillFinishLaunching:(NSNotification *)note
+{
+	[[NSAppleEventManager sharedAppleEventManager] setEventHandler:self
+													   andSelector:@selector(handleURLEvent:withReplyEvent:)
+													 forEventClass:kInternetEventClass
+														andEventID:kAEGetURL];
+}
+
+
+- (void)handleURLEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply
+{
+	NSString *url = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
+	if (![url isKindOfClass:[NSString class]] || ![[url lowercaseString] hasPrefix:@"compartment:"])
+		return;
+	[self joinInvite:url];
+}
+
+
+- (void)joinInvite:(NSString *)invite
+{
+	[SWSharePanel joinInvite:invite completion:^(NSString *problem) {
+		if (!problem)
+			return;
+		SWDocument *doc = [[NSDocumentController sharedDocumentController] currentDocument];
+		if ([doc isKindOfClass:[SWDocument class]] && [[doc windowForSheet] isVisible])
+			[doc showToast:[NSString stringWithFormat:NSLocalizedString(@"Couldn't join: %@", nil), problem]];
+		else
+		{
+			NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+			[alert setMessageText:NSLocalizedString(@"Couldn't join the board", nil)];
+			[alert setInformativeText:problem];
+			[alert runModal];
+		}
+	}];
+}
+
+
+// Join: the field in the front window's people popover (a window if there's none)
+- (IBAction)joinSharedBoard:(id)sender
+{
+	SWDocument *doc = [[NSDocumentController sharedDocumentController] currentDocument];
+	if (![doc isKindOfClass:[SWDocument class]])
+	{
+		doc = [[NSDocumentController sharedDocumentController] openUntitledDocumentAndDisplay:YES error:NULL];
+		if (![doc isKindOfClass:[SWDocument class]])
+			return;
+	}
+	[doc showJoinField:sender];
 }
 
 
@@ -126,6 +180,18 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 											  keyEquivalent:@"e"] autorelease];
 	[export setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
 	[fileMenu insertItem:export atIndex:(revertIndex >= 0 ? revertIndex + 1 : [fileMenu numberOfItems])];
+
+	// File ▸ Share Board…, Join Shared Board…
+	NSInteger exportIndex = [fileMenu indexOfItem:export];
+	NSMenuItem *shareItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Share Board…", nil)
+														action:@selector(showSharing:) keyEquivalent:@""] autorelease];
+	NSMenuItem *joinItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Join Shared Board…", nil)
+													   action:@selector(joinSharedBoard:) keyEquivalent:@"j"] autorelease];
+	[joinItem setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
+	[joinItem setTarget:self];
+	[fileMenu insertItem:[NSMenuItem separatorItem] atIndex:exportIndex + 1];
+	[fileMenu insertItem:shareItem atIndex:exportIndex + 2];
+	[fileMenu insertItem:joinItem atIndex:exportIndex + 3];
 
 	// Canvas: getting around the tree of dream boxes
 	NSMenu *canvasMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Canvas", nil)] autorelease];

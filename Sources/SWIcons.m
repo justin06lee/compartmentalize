@@ -36,6 +36,7 @@ static NSDictionary *SWIconTable(void)
 			@"arrow-up": @[@"path:m5 12 7-7 7 7", @"path:M12 19V5"],
 			@"bomb": @[@"circle:11 13 9", @"path:M14.35 4.65 16.3 2.7a2.41 2.41 0 0 1 3.4 0l1.6 1.6a2.4 2.4 0 0 1 0 3.4l-1.95 1.95", @"path:m22 2-1.5 1.5"],
 			@"box": @[@"path:M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z", @"path:m3.3 7 8.7 5 8.7-5", @"path:M12 22V12"],
+			@"check": @[@"path:M20 6 9 17l-5-5"],
 			@"copy": @[@"rect:8 8 14 14 2", @"path:M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"],
 			@"ellipse": @[@"ellipse:12 12 10 7"],
 			@"eraser": @[@"path:M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21", @"path:m5.082 11.09 8.828 8.828"],
@@ -61,6 +62,7 @@ static NSDictionary *SWIconTable(void)
 			@"transparent": @[@"rect:3 3 18 18 2.5", @"fillrect:3 3 6 6 0", @"fillrect:15 3 6 6 0", @"fillrect:9 9 6 6 0", @"fillrect:3 15 6 6 0", @"fillrect:15 15 6 6 0"],
 			@"trash": @[@"path:M10 11v6", @"path:M14 11v6", @"path:M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", @"path:M3 6h18", @"path:M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
 			@"type": @[@"path:M12 4v16", @"path:M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2", @"path:M9 20h6"],
+			@"users": @[@"path:M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", @"path:M16 3.128a4 4 0 0 1 0 7.744", @"path:M22 21v-2a4 4 0 0 0-3-3.87", @"circle:9 7 4"],
 			@"zoom-in": @[@"circle:11 11 8", @"line:21 21 16.65 16.65", @"line:11 8 11 14", @"line:8 11 14 11"],
 		} retain];
 	return table;

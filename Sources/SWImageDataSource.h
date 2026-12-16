@@ -36,14 +36,33 @@
 	BOOL visible;
 	NSPoint bitmapOrigin;	// world point of the bitmap's top-left pixel
 	SWTileCache *tiles;		// what's on screen of it, kept by the paint view
+	NSString *uid;			// stable within its canvas: "bg" for the Background
 }
 
 @property (retain) NSBitmapImageRep *bitmap;
+@property (copy) NSString *uid;
 @property (copy) NSString *name;
 @property (assign) BOOL visible;
 @property (assign) NSPoint bitmapOrigin;
 @property (retain) SWTileCache *tiles;
 
+@end
+
+
+// A layer's pixels kept for undo, with the world frame they cover. While a
+// board is shared, other people's strokes are written into the snapshots of
+// the layer they land on too, so undoing your own stroke doesn't wipe theirs.
+@interface SWLayerSnapshot : NSObject
+{
+	SWPaintLayer *layer;	// weak: only ever compared
+	NSMutableData *data;	// rows stored like the bitmap: image row y at (height - 1 - y)
+	NSRect frame;
+}
++ (SWLayerSnapshot *)snapshotOfLayer:(SWPaintLayer *)l frame:(NSRect)worldFrame;	// autoreleased; nil on failure
++ (void)enumerateSnapshotsOfLayer:(SWPaintLayer *)l usingBlock:(void (^)(SWLayerSnapshot *snapshot))block;
+@property (readonly) NSMutableData *data;
+@property (readonly) NSRect frame;
+@property (readonly) SWPaintLayer *layer;
 @end
 
 
@@ -99,10 +118,16 @@
 - (void)insertLayer:(SWPaintLayer *)l atIndex:(NSUInteger)index;
 - (void)removeLayerAtIndex:(NSUInteger)index;
 - (void)moveLayerAtIndex:(NSUInteger)from toIndex:(NSUInteger)to;
+// Put these layers (some of this canvas's, not the Background) in this order,
+// bottom first, in the places they hold between them now; the active layer stays active
+- (void)arrangeLayers:(NSArray *)someLayersBottomFirst;
 @property (assign) NSInteger nextLayerNumber;
 
-// Undo support: a raw snapshot of a layer's pixels plus the frame they cover
-- (NSData *)copyImageDataOfLayer:(SWPaintLayer *)l;
+- (SWPaintLayer *)layerWithUID:(NSString *)uid;
+
+// Undo support: put back a raw snapshot of a layer's pixels (SWLayerSnapshot)
+// that covered a world frame. Restoring never shrinks the canvas: pixels
+// outside the snapshot's frame stay as they are.
 - (void)restoreLayer:(SWPaintLayer *)l fromData:(NSData *)rawData worldFrame:(NSRect)frame;
 
 // What you see: the canvas colour with the visible layers over it. Just the
