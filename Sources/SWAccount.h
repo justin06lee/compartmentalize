@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 // Posted whenever signing in or out, the plan, or the list of boards changes
 extern NSString * const SWAccountDidChangeNotification;

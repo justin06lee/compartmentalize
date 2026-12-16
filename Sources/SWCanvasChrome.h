@@ -17,7 +17,13 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
+
+#if TARGET_OS_IPHONE
+// The iPhone and iPad app has its own (ios/Compartmentalize)
+#import "SWCanvasChromeIOS.h"
+#else
+
 
 @class SWDocument;
 @class SWNotchView;
@@ -117,3 +123,5 @@
 @property (readonly) SWNotchView *toolbar;
 
 @end
+
+#endif

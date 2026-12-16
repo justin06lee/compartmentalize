@@ -18,7 +18,13 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
+
+#if TARGET_OS_IPHONE
+// The iPhone and iPad app has its own (ios/Compartmentalize)
+#import "SWPaintViewIOS.h"
+#else
+
 #import "SWLayer.h"
 
 @class SWToolboxController;
@@ -151,3 +157,5 @@
 - (NSColor *)gridColor;
 
 @end
+
+#endif

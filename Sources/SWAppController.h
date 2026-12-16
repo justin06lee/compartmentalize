@@ -17,12 +17,13 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 @class SWPreferenceController;
 
 extern NSString * const kSWUndoKey;
 
+#if !TARGET_OS_IPHONE
 @interface SWAppController : NSObject <NSApplicationDelegate, NSMenuDelegate>
 {
 	SWPreferenceController *preferenceController;
@@ -35,3 +36,4 @@ extern NSString * const kSWUndoKey;
 - (IBAction)newFromClipboard:(id)sender;
 
 @end
+#endif

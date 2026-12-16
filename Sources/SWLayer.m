@@ -1006,7 +1006,11 @@ BOOL SWImageRegionIsEnclosed(NSBitmapImageRep *image, NSPoint imagePoint)
 	unsigned char *region = SWFloodEnclosedRegion(image, (NSInteger)floor(point.x), (NSInteger)floor(point.y), 48, bbox);
 	if (!region)
 	{
+#if TARGET_OS_IPHONE
+		if (reason) *reason = NSLocalizedString(@"That shape isn't closed. Close the outline, then tap inside it.", nil);
+#else
 		if (reason) *reason = NSLocalizedString(@"That shape isn't closed. Close the outline, then click inside it.", nil);
+#endif
 		return nil;
 	}
 	NSInteger minX = bbox[0], minY = bbox[1], maxX = bbox[2], maxY = bbox[3];

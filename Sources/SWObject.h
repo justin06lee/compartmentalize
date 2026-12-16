@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 #define kSWMaxObjects			512
 #define kSWMaxInstancesPerCanvas	4096

@@ -45,6 +45,19 @@
 }
 
 
+#if TARGET_OS_IPHONE
+// The board on screen says when it's in front (SWBoardViewController)
+- (SWDocument *)activeDocument
+{
+	return activeDocument;
+}
+
+- (void)setActiveDocument:(SWDocument *)doc
+{
+	activeDocument = doc;
+}
+
+#else
 - (void)windowDidBecomeKey:(NSNotification *)notification
 {
 	NSWindow *window = [notification object];
@@ -77,6 +90,7 @@
 		return current;
 	return nil;
 }
+#endif
 
 
 + (id)sharedToolboxPanelController
@@ -93,6 +107,7 @@
 {
 	self = [super init];
 	if (self) {
+#if !TARGET_OS_IPHONE
 		NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
 		[nc addObserver:self
 			   selector:@selector(windowDidBecomeKey:)
@@ -102,6 +117,7 @@
 			   selector:@selector(windowWillClose:)
 				   name:NSWindowWillCloseNotification
 				 object:nil];
+#endif
 
 		[NSBezierPath setDefaultLineCapStyle:NSLineCapStyleRound];
 		[NSBezierPath setDefaultLineJoinStyle:NSLineJoinStyleRound];
@@ -159,6 +175,7 @@
 }
 
 
+#if !TARGET_OS_IPHONE
 - (void)handleKeyEvent:(NSEvent *)event
 {
 	NSUInteger modifiers = [event modifierFlags];
@@ -177,6 +194,7 @@
 	if ([string length] == 0)
 		return;
 }
+#endif
 
 
 // Replaces the front color with the back, and vice-versa

@@ -22,7 +22,9 @@
 #import "SWPaintView.h"
 #import "SWToolbox.h"
 #import "SWToolboxController.h"
+#if !TARGET_OS_IPHONE
 #import "SWTextToolWindowController.h"
+#endif
 #import "SWToolList.h"
 #import "SWAppController.h"
 #import "SWImageDataSource.h"
@@ -65,26 +67,40 @@ static const NSInteger kSWFileFormatVersion = 1;
 // TODO: Nasty hack
 static BOOL kSWDocumentWillShowSheet = YES;
 
+- (void)setUpDocument
+{
+	// Observers for the toolbox
+	nc = [NSNotificationCenter defaultCenter];
+	[nc addObserver:self
+		   selector:@selector(showTextSheet:)
+			   name:@"SWText"
+			 object:self];
+	[nc addObserver:self
+		   selector:@selector(undoLevelChanged:)
+			   name:kSWUndoKey
+			 object:nil];
+
+	// Create my window's particular tools
+	toolbox = [[SWToolbox alloc] initWithDocument:self];
+}
+
+
+#if TARGET_OS_IPHONE
+// A board on iOS is a file from the start (SWBoardStore)
+- (id)initWithFileURL:(NSURL *)url
+{
+	if ((self = [super initWithFileURL:url]))
+		[self setUpDocument];
+	return self;
+}
+#else
 - (id)init
 {
-    if ((self = [super init]))
-	{
-		// Observers for the toolbox
-		nc = [NSNotificationCenter defaultCenter];
-		[nc addObserver:self
-			   selector:@selector(showTextSheet:)
-				   name:@"SWText"
-				 object:self];
-		[nc addObserver:self
-			   selector:@selector(undoLevelChanged:)
-				   name:kSWUndoKey
-				 object:nil];
-
-		// Create my window's particular tools
-		toolbox = [[SWToolbox alloc] initWithDocument:self];
-	}
-    return self;
+	if ((self = [super init]))
+		[self setUpDocument];
+	return self;
 }
+#endif
 
 
 // Housekeeping
@@ -140,6 +156,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
+#if !TARGET_OS_IPHONE
 - (NSString *)windowNibName
 {
     return @"MyDocument";
@@ -217,6 +234,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	if (![chrome pinned])
 		[chrome showToast:NSLocalizedString(@"Click the notch for tools  ·  space-drag to pan", nil)];
 }
+#endif
 
 
 - (SWViewState)initialViewStateForLayer:(SWLayer *)layer
@@ -279,6 +297,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
+#if !TARGET_OS_IPHONE
 - (void)showTextSheet:(NSNotification *)n
 {
 	NSWindow *hostWindow = [self windowForSheet];
@@ -316,6 +335,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	if (color)
 		[[NSColorPanel sharedColorPanel] setColor:color];
 }
+#endif
 
 
 #pragma mark Dream layering
@@ -362,8 +382,12 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 	[p setName:[currentLayer nextPortalName]];
 	[self addPortalToCurrentLayer:p];
-	[paintView showToast:[NSString stringWithFormat:
-						  NSLocalizedString(@"%@ is dreaming. Click it again to dive in.", nil), [p name]]];
+#if TARGET_OS_IPHONE
+	NSString *dreaming = NSLocalizedString(@"%@ is dreaming. Tap it to dive in.", nil);
+#else
+	NSString *dreaming = NSLocalizedString(@"%@ is dreaming. Click it again to dive in.", nil);
+#endif
+	[paintView showToast:[NSString stringWithFormat:dreaming, [p name]]];
 }
 
 
@@ -525,6 +549,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 #pragma mark Saving and opening
 
+#if !TARGET_OS_IPHONE
 + (BOOL)autosavesInPlace
 {
 	return NO;
@@ -543,6 +568,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[toolbox tieUpLooseEndsForCurrentTool];
 	[super saveDocument:sender];
 }
+#endif
 
 
 - (NSData *)dataOfType:(NSString *)typeName error:(NSError **)outError
@@ -643,6 +669,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
+#if !TARGET_OS_IPHONE
 // Writes the current canvas's drawing as you see it (its visible layers, not
 // the boxes' tint) as a PNG, cropped
 // to whatever has been drawn
@@ -694,6 +721,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 		}
 	}];
 }
+#endif
 
 
 #pragma mark Handling undo
@@ -1145,11 +1173,14 @@ static BOOL kSWDocumentWillShowSheet = YES;
 - (IBAction)showGrid:(id)sender
 {
 	[paintView setShowsGrid:![paintView showsGrid]];
+#if !TARGET_OS_IPHONE
 	if ([sender isKindOfClass:[NSMenuItem class]])
 		[(NSMenuItem *)sender setState:[paintView showsGrid] ? NSControlStateValueOn : NSControlStateValueOff];
+#endif
 }
 
 
+#if !TARGET_OS_IPHONE
 // Decides which menu items to enable, and which to disable (and when)
 - (BOOL)validateUserInterfaceItem:(id < NSValidatedUserInterfaceItem >)anItem
 {
@@ -1206,6 +1237,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	}
 	return [super validateUserInterfaceItem:anItem];
 }
+#endif
 
 
 - (BOOL)isBlank
@@ -1259,6 +1291,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 }
 
 
+#if !TARGET_OS_IPHONE
 // The breadcrumbs name the top canvas after the document
 - (void)setFileURL:(NSURL *)url
 {
@@ -1266,9 +1299,21 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	if (currentLayer)
 		[chrome setPath:[currentLayer pathFromRoot]];
 }
+#endif
 
 
 #pragma mark Drawing together
+
+// Still open in a window (or on screen, on iOS)
+- (BOOL)isOnScreen
+{
+#if TARGET_OS_IPHONE
+	return [paintView window] != nil;
+#else
+	return [[self windowControllers] count] > 0;
+#endif
+}
+
 
 - (IBAction)showSharing:(id)sender
 {
@@ -1314,14 +1359,14 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	SWAccount *account = [SWAccount shared];
 	[self retain];
 	[account signInThen:^(BOOL ok) {
-		if (!ok || ![[self windowControllers] count])
+		if (!ok || ![self isOnScreen])
 		{
 			[self release];
 			return;
 		}
 		[account sendJSON:@"GET" path:@"/api/me" body:nil completion:^(NSInteger status, id json, NSString *problem) {
 			[self autorelease];
-			if (![[self windowControllers] count] || (shareSession && [shareSession state] != SWShareEnded))
+			if (![self isOnScreen] || (shareSession && [shareSession state] != SWShareEnded))
 				return;
 			if (status != 200 || ![json isKindOfClass:[NSDictionary class]])
 			{

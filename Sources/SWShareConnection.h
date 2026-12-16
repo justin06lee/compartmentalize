@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 #import <Network/Network.h>
 
 @class SWShareConnection;

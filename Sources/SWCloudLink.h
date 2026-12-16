@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 #import "SWShareConnection.h"
 
 // A board kept on the Compartmentalize server (for people with Sync),

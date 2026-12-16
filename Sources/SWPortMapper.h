@@ -17,7 +17,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 
 // Opening a door in the home router so friends on other networks can reach
 // a board hosted on this Mac, with no outside service: NAT-PMP (Apple and

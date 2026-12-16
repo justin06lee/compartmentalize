@@ -18,7 +18,7 @@
  */
 
 
-#import <Cocoa/Cocoa.h>
+#import "SWPlatform.h"
 #import "SWLayer.h"	// SWViewState
 
 @class SWPaintView;
