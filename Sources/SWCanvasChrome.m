@@ -19,6 +19,8 @@
 
 #import "SWCanvasChrome.h"
 #import "SWLayersPanel.h"
+#import "SWSharePanel.h"
+#import "SWShareSession.h"
 #import "SWIcons.h"
 #import "SWImageDataSource.h"
 #import "SWNotchView.h"
@@ -477,6 +479,21 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 		[content addSubview:layersButton];
 		layersPanel = [[SWLayersPanel alloc] initWithDocument:doc];
 
+		// Drawing together: just left of the layers
+		shareButton = [[NSButton alloc] initWithFrame:NSMakeRect(NSMinX([layersButton frame]) - 36, kSWEdgeInset - 4, 28, 24)];
+		[shareButton setBordered:NO];
+		[shareButton setImagePosition:NSImageOnly];
+		[shareButton setImageHugsTitle:YES];
+		[shareButton setImage:SWIcon(@"users", 15)];
+		[shareButton setContentTintColor:[NSColor secondaryLabelColor]];
+		[shareButton setToolTip:NSLocalizedString(@"Draw together", nil)];
+		[shareButton setTarget:self];
+		[shareButton setAction:@selector(toggleSharePanel:)];
+		[shareButton setRefusesFirstResponder:YES];
+		[shareButton setAutoresizingMask:NSViewMinXMargin | NSViewMaxYMargin];
+		[content addSubview:shareButton];
+		sharePanel = [[SWSharePanel alloc] initWithDocument:doc];
+
 		// Messages: a small capsule, bottom centre
 		toast = [[SWNotchView alloc] initWithFrame:NSMakeRect(0, kSWEdgeInset, 200, kSWToastHeight) capsule:YES];
 		[toast setAutoresizingMask:NSViewMinXMargin | NSViewMaxXMargin | NSViewMaxYMargin];
@@ -585,6 +602,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 	[self relinquishColorPanel];
 	[layersPanel teardown];
+	[sharePanel teardown];
 	[morphTimer invalidate]; morphTimer = nil;
 	[collapseTimer invalidate]; collapseTimer = nil;
 	[toastTimer invalidate]; toastTimer = nil;
@@ -605,6 +623,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[pinButton setTarget:nil];
 	[zoomButton setTarget:nil];
 	[layersButton setTarget:nil];
+	[shareButton setTarget:nil];
 	for (NSView *v in [crumbs arrangedSubviews])
 		if ([v isKindOfClass:[NSControl class]])
 			[(NSControl *)v setTarget:nil];
@@ -613,6 +632,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[crumbs removeFromSuperview];
 	[zoomButton removeFromSuperview];
 	[layersButton removeFromSuperview];
+	[shareButton removeFromSuperview];
 	[toast removeFromSuperview];
 	window = nil;
 	document = nil;
@@ -637,6 +657,8 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	[zoomButton release];
 	[layersButton release];
 	[layersPanel release];
+	[shareButton release];
+	[sharePanel release];
 	[toast release];
 	[toastLabel release];
 	[toastText release];
@@ -1318,6 +1340,7 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 	w = MAX(28, w);
 	[layersButton setFrame:NSMakeRect(NSMinX([zoomButton frame]) - 8 - w, NSMinY([zoomButton frame]), w, NSHeight([zoomButton frame]))];
 	[layersPanel reload];
+	[self layoutShareButton];
 }
 
 
@@ -1333,6 +1356,52 @@ static CGFloat SWEaseOut(CGFloat t, CGFloat duration)
 - (BOOL)layersPanelShown
 {
 	return [layersPanel isShown];
+}
+
+
+// While shared, the button says how many are on the board
+- (void)layoutShareButton
+{
+	SWShareSession *session = [document shareSession];
+	NSUInteger count = [session state] == SWShareLive ? [[session people] count] : 0;
+	NSString *title = count > 1 ? [NSString stringWithFormat:@"%lu", (unsigned long)count] : @"";
+	NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+						   [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium], NSFontAttributeName,
+						   session ? [NSColor labelColor] : [NSColor secondaryLabelColor], NSForegroundColorAttributeName, nil];
+	[shareButton setAttributedTitle:[[[NSAttributedString alloc] initWithString:title attributes:attrs] autorelease]];
+	[shareButton setImagePosition:[title length] ? NSImageLeading : NSImageOnly];
+	[shareButton setContentTintColor:session ? [NSColor labelColor] : [NSColor secondaryLabelColor]];
+	CGFloat w = MAX(28, ceil([shareButton fittingSize].width) + 4);
+	[shareButton setFrame:NSMakeRect(NSMinX([layersButton frame]) - 6 - w, NSMinY([layersButton frame]), w, NSHeight([layersButton frame]))];
+}
+
+
+- (void)shareChanged
+{
+	[self layoutShareButton];
+	[sharePanel reload];
+}
+
+
+- (IBAction)toggleSharePanel:(id)sender
+{
+	if ([sharePanel isShown])
+		[sharePanel close];
+	else
+		[sharePanel showRelativeToView:shareButton focusingJoin:NO];
+}
+
+
+- (void)showSharePanel
+{
+	[self layoutShareButton];
+	[sharePanel showRelativeToView:shareButton focusingJoin:NO];
+}
+
+
+- (void)showJoinField
+{
+	[sharePanel showRelativeToView:shareButton focusingJoin:YES];
 }
 
 

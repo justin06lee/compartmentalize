@@ -30,6 +30,7 @@
 @class SWPortal;
 @class SWCanvasChrome;
 @class SWPaintLayer;
+@class SWShareSession;
 
 // The native document type: a tree of infinite canvases
 extern NSString * const kSWCanvasDocumentType;
@@ -54,6 +55,10 @@ extern NSString * const kSWCanvasDocumentType;
 
 	// Misc other member variables
 	NSNotificationCenter *nc;
+
+	// Drawing on this board together with others
+	SWShareSession *shareSession;
+	BOOL replacesBlankWindow;
 }
 
 // Properties
@@ -128,5 +133,24 @@ extern NSString * const kSWCanvasDocumentType;
 // An untitled document with nothing on it (even if things were drawn and
 // erased again): opening a file takes its place instead of adding a window
 - (BOOL)isBlank;
+@property (assign) BOOL replacesBlankWindow;	// as an opened file does
+
+// Shared boards (SWShareSession): hosting this one, or a board joined
+@property (readonly) SWLayer *rootLayer;
+@property (readonly) SWShareSession *shareSession;
+- (IBAction)showSharing:(id)sender;		// the people popover
+- (IBAction)showJoinField:(id)sender;
+- (IBAction)startSharing:(id)sender;
+- (IBAction)stopSharing:(id)sender;
+- (void)adoptShareSession:(SWShareSession *)session;	// a board just joined
+- (void)shareSessionChanged:(NSNotification *)note;
+
+// What the sync needs from the document
+- (SWLayer *)canvasInsidePortal:(SWPortal *)portal of:(SWLayer *)parent;	// made on first use
+- (NSData *)sharedBoardArchive;		// the whole board, for someone joining
+- (BOOL)isBusyForSharing;			// mid-stroke or mid-dive: changes from others wait
+- (void)sharedBoardChangedCurrentCanvasStructure:(BOOL)structural;
+- (void)sharedBoardWillRemovePortal:(SWPortal *)portal fromCanvas:(SWLayer *)canvas;
+- (void)sharedBoardWillGrowCanvas:(SWLayer *)canvas;
 
 @end

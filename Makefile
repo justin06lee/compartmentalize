@@ -7,7 +7,7 @@
 
 APP        := Compartmentalize
 BUNDLE_ID  := dev.justin06lee.compartmentalize
-VERSION    := 0.7.1
+VERSION    := 0.8.0
 MIN_MACOS  := 13.0
 ARCHS      := -arch arm64 -arch x86_64
 
@@ -41,7 +41,8 @@ CFLAGS     := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) -fno-objc-arc -O2 \
               -DAPPSTORE -include Sources/Paintbrush_Prefix.pch -ISources \
               -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations
 LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
-              -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers -lz
+              -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
+              -framework Network -framework Security -framework SystemConfiguration -lz
 
 .PHONY: all build app-unsigned resources install _install update launch quit clean selftest
 

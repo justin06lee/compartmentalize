@@ -45,12 +45,16 @@ static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
 @synthesize visible;
 @synthesize bitmapOrigin;
 @synthesize tiles;
+@synthesize uid;
 
 - (id)init
 {
 	self = [super init];
 	if (self)
+	{
 		visible = YES;
+		uid = [[[NSUUID UUID] UUIDString] copy];
+	}
 	return self;
 }
 
@@ -75,6 +79,66 @@ static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
 	[bitmap release];
 	[name release];
 	[tiles release];
+	[uid release];
+	[super dealloc];
+}
+
+@end
+
+
+@implementation SWLayerSnapshot
+
+@synthesize data;
+@synthesize frame;
+@synthesize layer;
+
+static CFMutableSetRef SWLiveSnapshots(void)
+{
+	static CFMutableSetRef set = NULL;
+	if (!set)
+		set = CFSetCreateMutable(kCFAllocatorDefault, 0, NULL);	// unretained
+	return set;
+}
+
+
++ (SWLayerSnapshot *)snapshotOfLayer:(SWPaintLayer *)l frame:(NSRect)worldFrame
+{
+	NSBitmapImageRep *rep = [l bitmap];
+	if (!rep || ![rep bitmapData] || [rep bytesPerRow] <= 0 || [rep pixelsHigh] <= 0)
+		return nil;
+	SWLayerSnapshot *s = [[[SWLayerSnapshot alloc] init] autorelease];
+	s->layer = l;
+	s->frame = worldFrame;
+	s->data = [[NSMutableData alloc] initWithBytes:[rep bitmapData]
+											length:(NSUInteger)[rep bytesPerRow] * (NSUInteger)[rep pixelsHigh]];
+	CFSetAddValue(SWLiveSnapshots(), s);
+	return s;
+}
+
+
++ (void)enumerateSnapshotsOfLayer:(SWPaintLayer *)l usingBlock:(void (^)(SWLayerSnapshot *))block
+{
+	CFIndex n = CFSetGetCount(SWLiveSnapshots());
+	if (n == 0)
+		return;
+	const void **values = malloc(sizeof(void *) * (size_t)n);
+	if (!values)
+		return;
+	CFSetGetValues(SWLiveSnapshots(), values);
+	for (CFIndex i = 0; i < n; i++)
+	{
+		SWLayerSnapshot *s = (SWLayerSnapshot *)values[i];
+		if (s->layer == l)
+			block(s);
+	}
+	free(values);
+}
+
+
+- (void)dealloc
+{
+	CFSetRemoveValue(SWLiveSnapshots(), self);
+	[data release];
 	[super dealloc];
 }
 
@@ -163,6 +227,7 @@ static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
 
 		SWPaintLayer *background = [[SWPaintLayer alloc] init];
 		[background setName:NSLocalizedString(@"Background", @"The bottom layer of a canvas")];
+		[background setUid:@"bg"];
 		[background setBitmap:paper];
 		[background setBitmapOrigin:origin];
 		[paper release];
@@ -257,6 +322,15 @@ static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
 - (NSBitmapImageRep *)baseImage		{ return [[paintLayers objectAtIndex:0] bitmap]; }
 
 
+- (SWPaintLayer *)layerWithUID:(NSString *)anID
+{
+	for (SWPaintLayer *l in paintLayers)
+		if ([[l uid] isEqualToString:anID])
+			return l;
+	return nil;
+}
+
+
 - (void)setActiveLayerIndex:(NSInteger)index
 {
 	activeIndex = MAX(0, MIN((NSInteger)[paintLayers count] - 1, index));
@@ -336,6 +410,22 @@ static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
 	[paintLayers insertObject:l atIndex:to];
 	[l release];
 	activeIndex = [paintLayers indexOfObjectIdenticalTo:active];
+}
+
+
+- (void)arrangeLayers:(NSArray *)wanted
+{
+	SWPaintLayer *active = [self activeLayer];
+	NSMutableArray *order = [NSMutableArray array];
+	for (SWPaintLayer *l in wanted)
+		if ([paintLayers indexOfObjectIdenticalTo:l] > 0 && [paintLayers indexOfObjectIdenticalTo:l] != NSNotFound &&
+			[order indexOfObjectIdenticalTo:l] == NSNotFound)
+			[order addObject:l];
+	NSUInteger next = 0;
+	for (NSUInteger i = 1; i < [paintLayers count] && next < [order count]; i++)
+		if ([order indexOfObjectIdenticalTo:[paintLayers objectAtIndex:i]] != NSNotFound)
+			[paintLayers replaceObjectAtIndex:i withObject:[order objectAtIndex:next++]];
+	activeIndex = (NSInteger)[paintLayers indexOfObjectIdenticalTo:active];
 }
 
 
@@ -457,54 +547,59 @@ static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
 //  Data
 // -----------------------------------------------------------------------------
 
-// A raw copy of the pixels: much faster than TIFF for the per-stroke undo
-- (NSData *)copyImageDataOfLayer:(SWPaintLayer *)l
-{
-	NSBitmapImageRep *rep = [l bitmap];
-	if (!rep || ![rep bitmapData] || [rep bytesPerRow] <= 0 || [rep pixelsHigh] <= 0)
-		return nil;
-	NSUInteger length = (NSUInteger)[rep bytesPerRow] * (NSUInteger)[rep pixelsHigh];
-	return [[NSData alloc] initWithBytes:[rep bitmapData] length:length];
-}
-
-
 - (void)restoreLayer:(SWPaintLayer *)l fromData:(NSData *)rawData worldFrame:(NSRect)frame
 {
-	if (!rawData || !l)
+	if (!rawData || !l || !isfinite(frame.origin.x) || !isfinite(frame.origin.y))
 		return;
-
-	if (!NSEqualRects(frame, [self worldFrame]))
-	{
-		if (![self reframeTo:frame])
-			return;
-	}
+	NSInteger fw = (NSInteger)frame.size.width, fh = (NSInteger)frame.size.height;
+	if (fw <= 0 || fh <= 0 || [rawData length] % (NSUInteger)fh != 0)
+		return;
+	NSUInteger snapRowBytes = [rawData length] / (NSUInteger)fh;
+	if (snapRowBytes < (NSUInteger)fw * 4)
+		return;
 
 	// A layer that isn't on the canvas right now (it will be by the time
-	// anything shows it) still gets the snapshot, at the snapshot's size
-	if ([paintLayers indexOfObjectIdenticalTo:l] == NSNotFound &&
-		([[l bitmap] pixelsWide] != frame.size.width || [[l bitmap] pixelsHigh] != frame.size.height))
+	// anything shows it) gets the snapshot as it was, at the snapshot's frame
+	if ([paintLayers indexOfObjectIdenticalTo:l] == NSNotFound)
 	{
-		NSBitmapImageRep *rep = nil;
-		[SWImageTools initImageRep:&rep withSize:frame.size];
-		if (!rep)
-			return;
-		[l setBitmap:rep];
-		[rep release];
+		NSBitmapImageRep *rep = [l bitmap];
+		if (!rep || [rep pixelsWide] != fw || [rep pixelsHigh] != fh)
+		{
+			rep = nil;
+			[SWImageTools initImageRep:&rep withSize:frame.size];
+			if (!rep)
+				return;
+			[l setBitmap:rep];
+			[rep release];
+			rep = [l bitmap];
+		}
+		[l setBitmapOrigin:frame.origin];
+		if ((NSUInteger)[rep bytesPerRow] * (NSUInteger)fh == [rawData length])
+			memcpy([rep bitmapData], [rawData bytes], [rawData length]);
+		[[l tiles] invalidateAll];
+		return;
 	}
-	[l setBitmapOrigin:frame.origin];
+
+	// Never shrink the canvas back (others may have drawn out there since):
+	// grow it to take the snapshot if need be, and put the snapshot's pixels
+	// back where they were in the world
+	if (!NSContainsRect([self worldFrame], frame) && ![self ensureCoversWorldRect:frame])
+		return;
 
 	NSBitmapImageRep *rep = [l bitmap];
-	if (!rep || ![rep bitmapData] || [rep bytesPerRow] <= 0 || [rep pixelsHigh] <= 0)
+	unsigned char *dst = [rep bitmapData];
+	NSInteger w = [rep pixelsWide], h = [rep pixelsHigh], bpr = [rep bytesPerRow];
+	NSInteger dx = (NSInteger)(frame.origin.x - origin.x), dy = (NSInteger)(frame.origin.y - origin.y);
+	if (!dst || dx < 0 || dy < 0 || dx + fw > w || dy + fh > h)
 		return;
-	NSUInteger length = (NSUInteger)[rep bytesPerRow] * (NSUInteger)[rep pixelsHigh];
-	if ([rawData length] == length)
+	const unsigned char *src = [rawData bytes];
+	for (NSInteger y = 0; y < fh; y++)
 	{
-		memcpy([rep bitmapData], [rawData bytes], length);
-		[[l tiles] invalidateAll];
+		const unsigned char *from = src + (NSUInteger)(fh - 1 - y) * snapRowBytes;
+		unsigned char *to = dst + (h - 1 - (dy + y)) * bpr + dx * 4;
+		memcpy(to, from, (size_t)fw * 4);
 	}
-	else
-		NSLog(@"Undo snapshot has an unexpected size (%lu vs %lu)",
-			  (unsigned long)[rawData length], (unsigned long)length);
+	[[l tiles] invalidateAll];
 }
 
 

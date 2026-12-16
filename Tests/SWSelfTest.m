@@ -33,6 +33,9 @@
 #import <objc/runtime.h>
 #import "SWToolList.h"
 #import "SWToolbox.h"
+#import "SWShareSession.h"
+#import "SWSharePanel.h"
+#import "SWBoardSync.h"
 
 @interface SWSwatchGrid : NSView
 - (id)initWithColors:(NSArray *)c current:(NSColor *)cur target:(id)t action:(SEL)a;
@@ -500,6 +503,293 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	[[rep representationUsingType:NSPNGFileType properties:[NSDictionary dictionary]] writeToFile:path atomically:YES];
 	printf("  shot %s\n", [path UTF8String]);
 	fflush(stdout);
+}
+
+#pragma mark Shared boards
+
+// A pixel as the board means it: untouched Background is 0 (each Mac shows its own paper)
+static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger wx, NSInteger wy)
+{
+	NSRect f = [ds worldFrame];
+	NSInteger x = wx - (NSInteger)f.origin.x, y = wy - (NSInteger)f.origin.y;
+	NSBitmapImageRep *rep = [l bitmap];
+	if (x < 0 || y < 0 || x >= [rep pixelsWide] || y >= [rep pixelsHigh])
+		return 0;
+	uint32_t v = *(uint32_t *)([rep bitmapData] + ([rep pixelsHigh] - 1 - y) * [rep bytesPerRow] + x * 4);
+	if ([[ds paintLayers] indexOfObjectIdenticalTo:l] == 0 && v == [ds canvasPixel])
+		return 0;
+	return v;
+}
+
+// nil if two copies of a canvas (and the canvases in its boxes) are the same board
+- (NSString *)differenceBetween:(SWLayer *)a and:(SWLayer *)b
+{
+	SWImageDataSource *da = [a dataSource], *db = [b dataSource];
+	if ([da canvasPixel] != [db canvasPixel])
+		return @"canvas colour";
+	if ([da layerCount] != [db layerCount])
+		return [NSString stringWithFormat:@"layer count %lu vs %lu", (unsigned long)[da layerCount], (unsigned long)[db layerCount]];
+	NSRect u = NSUnionRect([da worldFrame], [db worldFrame]);
+	for (NSUInteger i = 0; i < [da layerCount]; i++)
+	{
+		SWPaintLayer *la = [[da paintLayers] objectAtIndex:i], *lb = [[db paintLayers] objectAtIndex:i];
+		if (![[la uid] isEqualToString:[lb uid]])
+			return [NSString stringWithFormat:@"layer %lu is %@ vs %@", (unsigned long)i, [la uid], [lb uid]];
+		if ([la visible] != [lb visible] || ![[la name] isEqualToString:[lb name]])
+			return [NSString stringWithFormat:@"layer %@'s name or visibility", [la name]];
+		NSUInteger diffs = 0;
+		for (NSInteger y = (NSInteger)NSMinY(u); y < (NSInteger)NSMaxY(u); y++)
+			for (NSInteger x = (NSInteger)NSMinX(u); x < (NSInteger)NSMaxX(u); x++)
+				if (SWBoardPixel(da, la, x, y) != SWBoardPixel(db, lb, x, y))
+					diffs++;
+		if (diffs)
+			return [NSString stringWithFormat:@"%lu pixels differ on %@", (unsigned long)diffs, [la name]];
+	}
+	if ([[a portals] count] != [[b portals] count])
+		return [NSString stringWithFormat:@"%lu boxes vs %lu", (unsigned long)[[a portals] count], (unsigned long)[[b portals] count]];
+	for (SWPortal *p in [a portals])
+	{
+		SWPortal *q = [b portalWithUID:[p uid]];
+		if (!q)
+			return [NSString stringWithFormat:@"box %@ missing", [p name]];
+		if (!NSEqualRects([p bounds], [q bounds]))
+			return [NSString stringWithFormat:@"box %@ moved", [p name]];
+		if ([p child] && [q child])
+		{
+			NSString *inside = [self differenceBetween:[p child] and:[q child]];
+			if (inside)
+				return [NSString stringWithFormat:@"inside %@: %@", [p name], inside];
+		}
+	}
+	return nil;
+}
+
+// Paint a rectangle straight into a document's active layer (undoably, as a tool does)
+- (void)paintRect:(NSRect)world color:(NSColor *)color inDocument:(SWDocument *)d
+{
+	SWImageDataSource *ds = [d dataSource];
+	[ds ensureCoversWorldRect:world];
+	[d handleUndoWithImageData:nil frame:NSZeroRect];
+	NSBitmapImageRep *rep = [ds mainImage];
+	NSRect f = [ds worldFrame];
+	SWLockFocus(rep);
+	[color setFill];
+	// Stored pre-flipped, so drawing coordinates are image coordinates
+	NSRect r = NSMakeRect(NSMinX(world) - NSMinX(f), NSMinY(world) - NSMinY(f), NSWidth(world), NSHeight(world));
+	NSRectFillUsingOperation(r, NSCompositingOperationCopy);
+	SWUnlockFocus(rep);
+	[[d paintView] setNeedsDisplay:YES];
+}
+
+- (void)snapPopover:(NSString *)name of:(SWDocument *)d
+{
+	NSPopover *pop = [[[d valueForKey:@"chrome"] valueForKey:@"sharePanel"] valueForKey:@"popover"];
+	NSView *v = [[pop contentViewController] view];
+	[self check:[pop isShown] what:[NSString stringWithFormat:@"the people popover opens (%@)", name]];
+	NSView *frame = [[[v window] contentView] superview] ? [[[v window] contentView] superview] : v;
+	[self snapView:frame name:name];
+}
+
+- (void)testSharingAfter:(SWDocument *)hostDoc
+{
+	__block SWSelfTest *t = self;
+	__block SWDocument *guestDoc = nil;
+	__block NSString *joinProblem = nil;
+	__block BOOL joinDone = NO;
+	__block NSString *badProblem = nil;
+	__block BOOL badDone = NO;
+	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
+
+	[self then:0.1 do:^{
+		// Invites survive a round trip, and junk isn't one
+		NSData *secret = [[SWShareConnection newSecret] autorelease];
+		NSArray *ends = [NSArray arrayWithObjects:@[@"192.168.1.20", @47817], @[@"73.12.4.200", @50123], @[@"2001:db8::7", @47817], nil];
+		NSString *invite = [SWShareSession inviteForSecret:secret endpoints:ends];
+		NSData *s2 = nil;
+		NSArray *e2 = nil;
+		BOOL parsed = [SWShareSession parseInvite:[NSString stringWithFormat:@"join me: %@.", invite] secret:&s2 endpoints:&e2];
+		[t check:parsed && [s2 isEqualToData:secret] && [e2 isEqualToArray:ends] what:@"an invite link carries the secret and every address"];
+		[t check:![SWShareSession parseInvite:@"compartment://join/hello" secret:NULL endpoints:NULL] &&
+					![SWShareSession parseInvite:@"https://example.com" secret:NULL endpoints:NULL]
+			 what:@"text that isn't an invite is refused"];
+
+		[SWShareSession setSkipsPortMapping:YES];
+		[SWShareSession setPreferredPort:0];	// never the real app's port
+		[[hostDoc valueForKey:@"chrome"] showSharePanel];
+	}];
+	[self then:0.6 do:^{
+		[t snapPopover:@"share-panel-idle" of:hostDoc];
+		[hostDoc startSharing:nil];
+	}];
+	[self waitUntil:^BOOL{ return [[hostDoc shareSession] state] == SWShareLive && [[hostDoc shareSession] inviteLink]; } timeout:5];
+	[self then:0.3 do:^{
+		SWShareSession *host = [hostDoc shareSession];
+		[t check:[host isHost] && [host state] == SWShareLive what:@"sharing a board opens it to others"];
+		[t snap:@"share-hosting" of:[[hostDoc paintView] window]];
+		NSData *secret = nil;
+		NSArray *ends = nil;
+		[t check:[SWShareSession parseInvite:[host inviteLink] secret:&secret endpoints:&ends] what:@"the host's invite link parses"];
+		NSNumber *port = [[ends objectAtIndex:0] objectAtIndex:1];
+
+		// The wrong secret gets nowhere
+		NSMutableData *wrong = [[secret mutableCopy] autorelease];
+		((unsigned char *)[wrong mutableBytes])[0] ^= 0xFF;
+		[SWSharePanel joinInvite:[SWShareSession inviteForSecret:wrong endpoints:@[@[@"127.0.0.1", port]]] completion:^(NSString *problem) {
+			badProblem = [problem copy];
+			badDone = YES;
+		}];
+		// The right one, over loopback (no Local Network prompt in a test)
+		[SWSharePanel joinInvite:[SWShareSession inviteForSecret:secret endpoints:@[@[@"127.0.0.1", port]]] completion:^(NSString *problem) {
+			joinProblem = [problem copy];
+			joinDone = YES;
+		}];
+	}];
+	[self waitUntil:^BOOL{ return joinDone && badDone; } timeout:15];
+	[self then:0.5 do:^{
+		[t check:badDone && badProblem != nil what:[NSString stringWithFormat:@"a wrong invite secret is turned away (%@)", badProblem]];
+		[t check:joinDone && joinProblem == nil what:[NSString stringWithFormat:@"joining over the network works%@",
+													   joinProblem ? [@": " stringByAppendingString:joinProblem] : @""]];
+		for (SWDocument *d in [[NSDocumentController sharedDocumentController] documents])
+			if (d != hostDoc && [d shareSession] && ![[d shareSession] isHost])
+				guestDoc = d;
+		[t check:guestDoc != nil && [t doc] == guestDoc what:@"the board opens in a window of its own"];
+		NSString *diff = [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"the guest gets the whole board, boxes and all%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		[t check:[[[hostDoc shareSession] people] count] == 2 what:@"the host sees two people on the board"];
+		[t snap:@"share-guest-joined"];
+		[[hostDoc valueForKey:@"chrome"] showSharePanel];
+	}];
+	[self then:0.6 do:^{
+		[t snapPopover:@"share-panel-hosting" of:hostDoc];
+		[[[hostDoc valueForKey:@"chrome"] valueForKey:@"sharePanel"] close];
+		[[guestDoc valueForKey:@"chrome"] showSharePanel];
+	}];
+	[self then:0.6 do:^{
+		[t snapPopover:@"share-panel-guest" of:guestDoc];
+		[[[guestDoc valueForKey:@"chrome"] valueForKey:@"sharePanel"] close];
+	}];
+
+	// The guest draws with the brush: it shows up for the host
+	[self then:0.2 do:^{
+		[[guestDoc paintView] setViewState:[[hostDoc paintView] viewState]];
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:6];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(700, 120)],
+				 [NSValue valueWithPoint:NSMakePoint(820, 160)], [NSValue valueWithPoint:NSMakePoint(900, 120)], nil] flags:0];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]] == nil; } timeout:5];
+	[self then:0.2 do:^{
+		NSString *diff = [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"a guest's brush stroke reaches the host%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+	}];
+
+	// The host adds a layer and paints on it
+	[self then:0.1 do:^{
+		[hostDoc newLayer:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.1 do:^{
+		[t paintRect:NSMakeRect(40, 40, 60, 30) color:[NSColor systemRedColor] inDocument:hostDoc];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]] == nil; } timeout:5];
+	[self then:0.2 do:^{
+		NSString *diff = [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]];
+		[t check:diff == nil && [[[guestDoc rootLayer] dataSource] layerCount] == [[[hostDoc rootLayer] dataSource] layerCount]
+			 what:[NSString stringWithFormat:@"a new layer and what's on it reach the guest%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+	}];
+
+	// Both paint the same spot at once: every copy ends up the same
+	[self then:0.1 do:^{
+		[[[guestDoc rootLayer] dataSource] setActiveLayerIndex:0];
+		[[[hostDoc rootLayer] dataSource] setActiveLayerIndex:0];
+		[t paintRect:NSMakeRect(300, 60, 50, 50) color:[NSColor systemBlueColor] inDocument:hostDoc];
+		[t paintRect:NSMakeRect(320, 80, 50, 50) color:[NSColor systemGreenColor] inDocument:guestDoc];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]] == nil; } timeout:6];
+	[self then:0.4 do:^{
+		NSString *diff = [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"painting the same pixels at once still converges%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+	}];
+
+	// Undo only takes back your own stroke, not one that came in after it
+	__block uint32_t hostMark = 0;
+	[self then:0.1 do:^{
+		[t paintRect:NSMakeRect(500, 60, 40, 40) color:[NSColor systemPurpleColor] inDocument:guestDoc];
+		[t finishEventCycle];
+	}];
+	[self then:0.4 do:^{
+		[t paintRect:NSMakeRect(600, 60, 40, 40) color:[NSColor systemOrangeColor] inDocument:hostDoc];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]] == nil; } timeout:5];
+	[self then:0.2 do:^{
+		SWImageDataSource *gds = [[guestDoc rootLayer] dataSource];
+		hostMark = SWBoardPixel(gds, [[gds paintLayers] objectAtIndex:0], 620, 80);
+		[t check:hostMark != 0 what:@"(the host's square reached the guest)"];
+		[[guestDoc undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]] == nil; } timeout:5];
+	[self then:0.3 do:^{
+		SWImageDataSource *gds = [[guestDoc rootLayer] dataSource], *hds = [[hostDoc rootLayer] dataSource];
+		SWPaintLayer *gbg = [[gds paintLayers] objectAtIndex:0], *hbg = [[hds paintLayers] objectAtIndex:0];
+		[t check:SWBoardPixel(gds, gbg, 520, 80) == 0 && SWBoardPixel(hds, hbg, 520, 80) == 0
+			 what:@"a guest's undo takes their square away for everyone"];
+		[t check:SWBoardPixel(gds, gbg, 620, 80) == hostMark && SWBoardPixel(hds, hbg, 620, 80) == hostMark
+			 what:@"... and leaves the host's later square alone"];
+	}];
+
+	// Boxes: deleting one takes it (and what's inside) away; undo brings it all back
+	__block NSString *boxID = nil;
+	[self then:0.1 do:^{
+		if ([hostDoc currentLayer] != [hostDoc rootLayer])
+			[hostDoc jumpToLayer:[hostDoc rootLayer]];
+	}];
+	[self waitUntil:^BOOL{ return [hostDoc currentLayer] == [hostDoc rootLayer] && ![[hostDoc paintView] isTransitioning]; } timeout:4];
+	[self then:0.1 do:^{
+		SWPortal *withChild = nil;
+		for (SWPortal *p in [[hostDoc rootLayer] portals])
+			if ([p child])
+				withChild = p;
+		boxID = [[withChild uid] copy];
+		[t check:withChild != nil && [[guestDoc rootLayer] portalWithUID:boxID] != nil what:@"(a box with drawings inside is on both)"];
+		[hostDoc deletePortal:withChild];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [[guestDoc rootLayer] portalWithUID:boxID] == nil; } timeout:5];
+	[self then:0.2 do:^{
+		[t check:[[guestDoc rootLayer] portalWithUID:boxID] == nil what:@"a box the host deletes goes for the guest"];
+		[[hostDoc undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]] == nil &&
+		[[[guestDoc rootLayer] portalWithUID:boxID] child] != nil; } timeout:6];
+	[self then:0.2 do:^{
+		NSString *diff = [t differenceBetween:[hostDoc rootLayer] and:[guestDoc rootLayer]];
+		[t check:diff == nil && [[[guestDoc rootLayer] portalWithUID:boxID] child] != nil
+			 what:[NSString stringWithFormat:@"undoing it brings the box back, drawings inside and all%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		[t snap:@"share-guest-synced"];
+		[t snap:@"share-host-synced" of:[[hostDoc paintView] window]];
+	}];
+
+	// The guest leaves: the host is alone again; the guest keeps a copy
+	[self then:0.1 do:^{
+		[guestDoc stopSharing:nil];
+	}];
+	[self waitUntil:^BOOL{ return [[[hostDoc shareSession] people] count] == 1; } timeout:5];
+	[self then:0.2 do:^{
+		[t check:[[[hostDoc shareSession] people] count] == 1 what:@"when the guest leaves, the host sees them go"];
+		[t check:[guestDoc shareSession] == nil && [[[guestDoc rootLayer] dataSource] layerCount] > 1
+			 what:@"the guest keeps their copy of the board"];
+		[hostDoc stopSharing:nil];
+		[t check:[hostDoc shareSession] == nil what:@"the host can stop sharing"];
+		[guestDoc updateChangeCount:NSChangeCleared];
+		[guestDoc close];
+		[SWShareSession setPreferredPort:47817];
+	}];
 }
 
 #pragma mark The script
@@ -1483,7 +1773,10 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 	}];
 
 	[self then:0.2 do:^{ [t snap:@"final"]; }];
-	
+
+	// Drawing together, host and guest in this one process over loopback
+	[self testSharingAfter:[self doc]];
+
 	[self runNext];
 }
 
