@@ -24,6 +24,9 @@
 #import "SWAppearance.h"
 #import "SWSharePanel.h"
 #import "SWCanvasChrome.h"
+#import "SWAccount.h"
+#import "SWShareSession.h"
+#import "SWCloudLink.h"
 
 NSString * const kSWUndoKey = @"UndoLevels";
 
@@ -91,6 +94,10 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 {
 	NSString *url = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
 	if (![url isKindOfClass:[NSString class]] || ![[url lowercaseString] hasPrefix:@"compartment:"])
+		return;
+	// compartment://auth?… : the website handing a sign-in back
+	NSURL *u = [NSURL URLWithString:url];
+	if (u && [[SWAccount shared] handleCallbackURL:u])
 		return;
 	[self joinInvite:url];
 }
@@ -192,6 +199,18 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 	[fileMenu insertItem:[NSMenuItem separatorItem] atIndex:exportIndex + 1];
 	[fileMenu insertItem:shareItem atIndex:exportIndex + 2];
 	[fileMenu insertItem:joinItem atIndex:exportIndex + 3];
+
+	// File ▸ Save to Cloud, Open from Cloud ▸ (the boards, filled as it opens)
+	NSMenuItem *cloudSave = [[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Save to Cloud", nil)
+														action:@selector(saveToCloud:) keyEquivalent:@""] autorelease];
+	NSMenuItem *cloudOpen = [[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Open from Cloud", nil)
+														action:NULL keyEquivalent:@""] autorelease];
+	NSMenu *cloudMenu = [[[NSMenu alloc] initWithTitle:[cloudOpen title]] autorelease];
+	[cloudMenu setDelegate:self];
+	[cloudOpen setSubmenu:cloudMenu];
+	[fileMenu insertItem:[NSMenuItem separatorItem] atIndex:exportIndex + 4];
+	[fileMenu insertItem:cloudSave atIndex:exportIndex + 5];
+	[fileMenu insertItem:cloudOpen atIndex:exportIndex + 6];
 
 	// Canvas: getting around the tree of dream boxes
 	NSMenu *canvasMenu = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Canvas", nil)] autorelease];
@@ -323,6 +342,137 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 		[NSApp removeObserver:self forKeyPath:@"effectiveAppearance" context:kSWEffectiveAppearanceContext];
 		observingAppearance = NO;
 	}
+}
+
+
+#pragma mark Cloud
+
+// Open from Cloud ▸ lists the boards as last fetched, and fetches again
+- (void)menuNeedsUpdate:(NSMenu *)menu
+{
+	SWAccount *account = [SWAccount shared];
+	[menu removeAllItems];
+	if (![account isSignedIn])
+	{
+		NSMenuItem *signIn = [menu addItemWithTitle:NSLocalizedString(@"Sign In…", nil) action:@selector(signInToCloud:) keyEquivalent:@""];
+		[signIn setTarget:self];
+		return;
+	}
+	if (!cloudMenuObserved)
+	{
+		cloudMenuObserved = YES;
+		[[NSNotificationCenter defaultCenter] addObserverForName:SWAccountDidChangeNotification object:account queue:nil
+			usingBlock:^(NSNotification *note) {
+				// Refresh an open menu in place
+				[self menuNeedsUpdate:menu];
+			}];
+	}
+	NSArray *boards = [account boards];
+	for (NSDictionary *board in boards)
+	{
+		NSMenuItem *item = [menu addItemWithTitle:[board objectForKey:@"name"] action:@selector(openCloudBoard:) keyEquivalent:@""];
+		[item setTarget:self];
+		[item setRepresentedObject:board];
+		if ([[board objectForKey:@"owner"] isKindOfClass:[NSNumber class]] && ![[board objectForKey:@"owner"] boolValue])
+			[item setImage:[NSImage imageWithSystemSymbolName:@"person.2" accessibilityDescription:nil]];
+	}
+	if (![boards count])
+	{
+		NSMenuItem *none = [menu addItemWithTitle:NSLocalizedString(@"No Boards Yet", nil) action:NULL keyEquivalent:@""];
+		[none setEnabled:NO];
+	}
+	[menu addItem:[NSMenuItem separatorItem]];
+	NSString *who = [account email];
+	NSMenuItem *manage = [menu addItemWithTitle:who ? [NSString stringWithFormat:NSLocalizedString(@"Account (%@)…", nil), who]
+														  : NSLocalizedString(@"Account…", nil)
+									 action:@selector(showCloudAccount:) keyEquivalent:@""];
+	[manage setTarget:self];
+	NSMenuItem *signOut = [menu addItemWithTitle:NSLocalizedString(@"Sign Out", nil) action:@selector(signOutOfCloud:) keyEquivalent:@""];
+	[signOut setTarget:self];
+}
+
+
+- (void)menuWillOpen:(NSMenu *)menu
+{
+	[[SWAccount shared] refresh];
+}
+
+
+- (void)reportCloudProblem:(NSString *)problem
+{
+	if (!problem)
+		return;
+	SWDocument *doc = [[NSDocumentController sharedDocumentController] currentDocument];
+	if ([doc isKindOfClass:[SWDocument class]] && [[doc windowForSheet] isVisible])
+		[doc showToast:problem];
+	else
+	{
+		NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+		[alert setMessageText:NSLocalizedString(@"Couldn't open the board", nil)];
+		[alert setInformativeText:problem];
+		[alert runModal];
+	}
+}
+
+
+- (IBAction)openCloudBoard:(id)sender
+{
+	NSDictionary *board = [sender representedObject];
+	if (![board isKindOfClass:[NSDictionary class]])
+		return;
+	[SWSharePanel openCloudBoard:board completion:^(NSString *problem) {
+		[self reportCloudProblem:problem];
+	}];
+}
+
+
+- (IBAction)signInToCloud:(id)sender
+{
+	[[SWAccount shared] signInThen:nil];
+}
+
+
+- (IBAction)signOutOfCloud:(id)sender
+{
+	[[SWAccount shared] signOut];
+}
+
+
+- (IBAction)showCloudAccount:(id)sender
+{
+	[[SWAccount shared] openWebPage:@"/account"];
+}
+
+
+// Back from the browser (where Sync is bought): the plan may have changed
+- (void)applicationDidBecomeActive:(NSNotification *)note
+{
+	if ([[SWAccount shared] isSignedIn])
+		[[SWAccount shared] refresh];
+}
+
+
+// Cloud boards send their last changes before the app goes (a few seconds at most)
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender
+{
+	for (NSDocument *doc in [[NSDocumentController sharedDocumentController] documents])
+		if ([doc isKindOfClass:[SWDocument class]] && [[(SWDocument *)doc shareSession] isCloud])
+			[[(SWDocument *)doc shareSession] stop];
+	if (![SWCloudLink isFinishing])
+		return NSTerminateNow;
+	CFAbsoluteTime giveUp = CFAbsoluteTimeGetCurrent() + 6;
+	__block void (^check)(void) = nil;
+	check = [^{
+		if ([SWCloudLink isFinishing] && CFAbsoluteTimeGetCurrent() < giveUp)
+		{
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), check);
+			return;
+		}
+		[NSApp replyToApplicationShouldTerminate:YES];
+		[check autorelease];
+	} copy];
+	check();
+	return NSTerminateLater;
 }
 
 

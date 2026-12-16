@@ -21,6 +21,7 @@
 #import "SWDocument.h"
 #import "SWShareSession.h"
 #import "SWIcons.h"
+#import "SWAccount.h"
 
 #define kSWShareWidth	288.0
 #define kSWSharePad		16.0
@@ -117,6 +118,8 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 		document = doc;
 		[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sessionChanged:)
 													 name:SWShareSessionDidChangeNotification object:nil];
+		[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(accountChanged:)
+													 name:SWAccountDidChangeNotification object:nil];
 	}
 	return self;
 }
@@ -152,6 +155,12 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 {
 	if ([note object] == [document shareSession] || ![document shareSession])
 		[self reload];
+}
+
+
+- (void)accountChanged:(NSNotification *)note
+{
+	[self reload];
 }
 
 
@@ -230,6 +239,41 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 }
 
 
+// The invite link in a recessed well, with a copy button at its end
+- (CGFloat)placeLinkWell:(NSString *)link waiting:(NSString *)waiting atY:(CGFloat)y
+{
+	SWShareWell *well = [[[SWShareWell alloc] initWithFrame:NSMakeRect(kSWSharePad, y, kSWShareWidth - 2 * kSWSharePad, 30)] autorelease];
+	[root addSubview:well];
+	NSTextField *linkField = [NSTextField labelWithString:link ? link : waiting];
+	[linkField setFont:[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular]];
+	[linkField setTextColor:link ? [NSColor labelColor] : [NSColor secondaryLabelColor]];
+	[linkField setSelectable:YES];
+	[linkField setLineBreakMode:NSLineBreakByTruncatingMiddle];
+	[linkField setFrame:NSMakeRect(10, 7, NSWidth([well bounds]) - 44, 16)];
+	[well addSubview:linkField];
+	NSButton *copy = [[[SWShareButton alloc] initWithFrame:NSMakeRect(NSWidth([well bounds]) - 32, 3, 28, 24)] autorelease];
+	[copy setBordered:NO];
+	[copy setImagePosition:NSImageOnly];
+	[copy setImage:SWIcon(copied ? @"check" : @"copy", 15)];
+	[copy setContentTintColor:copied ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor]];
+	[copy setToolTip:NSLocalizedString(@"Copy invite link", nil)];
+	[copy setTarget:self];
+	[copy setAction:@selector(copyLink:)];
+	[copy setEnabled:link != nil];
+	[well addSubview:copy];
+	return y + 30;
+}
+
+
+- (NSButton *)fullWidthButton:(NSString *)title action:(SEL)action atY:(CGFloat)y
+{
+	NSButton *b = [self wideButton:title action:action prominent:NO];
+	[b setFrame:NSMakeRect(kSWSharePad, y, kSWShareWidth - 2 * kSWSharePad, 32)];
+	[root addSubview:b];
+	return b;
+}
+
+
 - (void)rebuild
 {
 	if (!root)
@@ -240,13 +284,15 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 		[v removeFromSuperview];
 
 	SWShareSession *session = [document shareSession];
+	SWAccount *account = [SWAccount shared];
 	CGFloat y = kSWSharePad;
 
 	if (!session)
 	{
-		NSButton *share = [self wideButton:NSLocalizedString(@"Share this board", nil) action:@selector(startSharing:) prominent:NO];
-		[share setFrame:NSMakeRect(kSWSharePad, y, kSWShareWidth - 2 * kSWSharePad, 32)];
-		[root addSubview:share];
+		[self fullWidthButton:NSLocalizedString(@"Share this board", nil) action:@selector(startSharing:) atY:y];
+		y += 32 + 8;
+		NSButton *cloud = [self fullWidthButton:NSLocalizedString(@"Save to cloud", nil) action:@selector(saveToCloud:) atY:y];
+		[cloud setEnabled:![account isSigningIn]];
 		y += 32 + 14;
 
 		// The input at the bottom, with its action beside it
@@ -289,6 +335,52 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 			y += 8;
 			y = [self place:[self label:joinProblem size:12 weight:NSFontWeightRegular color:[NSColor systemRedColor]] atY:y];
 		}
+
+		// Who's signed in, for the cloud
+		if ([account isSignedIn])
+		{
+			y += 14;
+			NSString *who = [account email] ? [account email] : NSLocalizedString(@"Signed in", nil);
+			NSTextField *l = [NSTextField labelWithString:who];
+			[l setFont:[NSFont systemFontOfSize:11]];
+			[l setTextColor:[NSColor secondaryLabelColor]];
+			[l setLineBreakMode:NSLineBreakByTruncatingTail];
+			[l setFrame:NSMakeRect(kSWSharePad, y + 2, kSWShareWidth - 2 * kSWSharePad - 70, 15)];
+			[root addSubview:l];
+			NSButton *out = [[[SWShareButton alloc] initWithFrame:NSZeroRect] autorelease];
+			[out setBordered:NO];
+			[out setTitle:NSLocalizedString(@"Sign out", nil)];
+			[out setFont:[NSFont systemFontOfSize:11]];
+			[out setContentTintColor:[NSColor secondaryLabelColor]];
+			[out setTarget:self];
+			[out setAction:@selector(signOut:)];
+			[out sizeToFit];
+			[out setFrame:NSMakeRect(kSWShareWidth - kSWSharePad - NSWidth([out frame]), y, NSWidth([out frame]), 19)];
+			[root addSubview:out];
+			y += 19;
+		}
+	}
+	else if ([session isCloud])
+	{
+		// The board's name, and whether it's in step with the cloud
+		NSString *name = [session boardName] ? [session boardName] : [document displayName];
+		NSString *status = [session state] == SWShareStarting ? NSLocalizedString(@"Saving to the cloud…", nil)
+			: [session isOffline] ? NSLocalizedString(@"Offline", nil)
+			: [session hasUnsentChanges] ? NSLocalizedString(@"Syncing…", nil)
+			: NSLocalizedString(@"Synced", nil);
+		NSTextField *title = [self label:name size:13 weight:NSFontWeightMedium color:[NSColor labelColor]];
+		[title setMaximumNumberOfLines:1];
+		[title setLineBreakMode:NSLineBreakByTruncatingTail];
+		y = [self place:title atY:y];
+		y = [self place:[self label:status size:11 weight:NSFontWeightRegular color:[NSColor secondaryLabelColor]] atY:y + 2];
+		if ([session state] == SWShareLive)
+		{
+			y += 12;
+			y = [self placeLinkWell:[session cloudInviteLink] waiting:NSLocalizedString(@"Making an invite link…", nil) atY:y];
+		}
+		y += 14;
+		[self fullWidthButton:NSLocalizedString(@"Stop syncing", nil) action:@selector(stopSharing:) atY:y];
+		y += 32;
 	}
 	else
 	{
@@ -297,38 +389,16 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 		if ([session isHost])
 		{
 			y += 10;
-			NSString *link = [session inviteLink];
-			SWShareWell *well = [[[SWShareWell alloc] initWithFrame:NSMakeRect(kSWSharePad, y, kSWShareWidth - 2 * kSWSharePad, 30)] autorelease];
-			[root addSubview:well];
-			NSTextField *linkField = [NSTextField labelWithString:link ? link : NSLocalizedString(@"Opening the board…", nil)];
-			[linkField setFont:[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular]];
-			[linkField setTextColor:link ? [NSColor labelColor] : [NSColor secondaryLabelColor]];
-			[linkField setSelectable:YES];
-			[linkField setLineBreakMode:NSLineBreakByTruncatingMiddle];
-			[linkField setFrame:NSMakeRect(10, 7, NSWidth([well bounds]) - 44, 16)];
-			[well addSubview:linkField];
-			NSButton *copy = [[[SWShareButton alloc] initWithFrame:NSMakeRect(NSWidth([well bounds]) - 32, 3, 28, 24)] autorelease];
-			[copy setBordered:NO];
-			[copy setImagePosition:NSImageOnly];
-			[copy setImage:SWIcon(copied ? @"check" : @"copy", 15)];
-			[copy setContentTintColor:copied ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor]];
-			[copy setToolTip:NSLocalizedString(@"Copy invite link", nil)];
-			[copy setTarget:self];
-			[copy setAction:@selector(copyLink:)];
-			[copy setEnabled:link != nil];
-			[well addSubview:copy];
-			y += 30 + 8;
-
+			y = [self placeLinkWell:[session inviteLink] waiting:NSLocalizedString(@"Opening the board…", nil) atY:y];
+			y += 8;
 			NSString *reach = [session reachability];
 			if (reach)
 				y = [self place:[self label:reach size:11 weight:NSFontWeightRegular color:[NSColor secondaryLabelColor]] atY:y];
 		}
 
 		y += 14;
-		NSButton *stop = [self wideButton:[session isHost] ? NSLocalizedString(@"Stop sharing", nil) : NSLocalizedString(@"Leave", nil)
-								   action:@selector(stopSharing:) prominent:NO];
-		[stop setFrame:NSMakeRect(kSWSharePad, y, kSWShareWidth - 2 * kSWSharePad, 32)];
-		[root addSubview:stop];
+		[self fullWidthButton:[session isHost] ? NSLocalizedString(@"Stop sharing", nil) : NSLocalizedString(@"Leave", nil)
+					   action:@selector(stopSharing:) atY:y];
 		y += 32;
 	}
 
@@ -403,9 +473,22 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 }
 
 
+- (void)saveToCloud:(id)sender
+{
+	[document saveToCloud:sender];
+}
+
+
+- (void)signOut:(id)sender
+{
+	[[SWAccount shared] signOut];
+}
+
+
 - (void)copyLink:(id)sender
 {
-	NSString *link = [[document shareSession] inviteLink];
+	SWShareSession *session = [document shareSession];
+	NSString *link = [session isCloud] ? [session cloudInviteLink] : [session inviteLink];
 	if (!link)
 		return;
 	NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -462,31 +545,10 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 }
 
 
-+ (void)joinInvite:(NSString *)invite completion:(void (^)(NSString *))done
+// Waits for a session on its way in to arrive (or not), then says how it went
++ (void)follow:(SWShareSession *)session completion:(void (^)(NSString *))done
 {
 	done = [[done copy] autorelease];
-	SWShareSession *session = [[SWShareSession alloc] initJoiningInvite:invite whenJoined:^(SWShareSession *s, NSData *board) {
-		NSDocumentController *dc = [NSDocumentController sharedDocumentController];
-		NSError *error = nil;
-		SWDocument *doc = [dc makeUntitledDocumentOfType:kSWCanvasDocumentType error:&error];
-		if (![doc isKindOfClass:[SWDocument class]] || ![doc readFromData:board ofType:kSWCanvasDocumentType error:&error])
-		{
-			[s stop];
-			return;
-		}
-		[doc setDisplayName:[NSString stringWithFormat:NSLocalizedString(@"%@'s board", nil), [s hostName]]];
-		[doc setReplacesBlankWindow:YES];
-		[dc addDocument:doc];
-		[doc makeWindowControllers];
-		[doc showWindows];
-		[doc adoptShareSession:s];
-	}];
-	if (!session)
-	{
-		done(NSLocalizedString(@"That isn't an invite link", nil));
-		return;
-	}
-
 	if (!sJoining)
 		sJoining = [[NSMutableSet alloc] init];
 	[sJoining addObject:session];
@@ -505,7 +567,138 @@ static NSMutableSet *sJoining = nil;	// sessions on their way in
 				done([s problem] ? [s problem] : NSLocalizedString(@"Couldn't reach the board", nil));
 		}];
 	[session start];
+}
+
+
+// A new window for a board that has just arrived
++ (SWDocument *)documentForBoard:(NSData *)board named:(NSString *)name session:(SWShareSession *)s
+{
+	NSDocumentController *dc = [NSDocumentController sharedDocumentController];
+	NSError *error = nil;
+	SWDocument *doc = [dc makeUntitledDocumentOfType:kSWCanvasDocumentType error:&error];
+	// A cloud board that never had a snapshot starts blank
+	if (![doc isKindOfClass:[SWDocument class]] || ([board length] && ![doc readFromData:board ofType:kSWCanvasDocumentType error:&error]))
+	{
+		[s stop];
+		return nil;
+	}
+	[doc setDisplayName:name];
+	[doc setReplacesBlankWindow:YES];
+	[dc addDocument:doc];
+	[doc makeWindowControllers];
+	[doc showWindows];
+	[doc adoptShareSession:s];
+	return doc;
+}
+
+
++ (void)joinInvite:(NSString *)invite completion:(void (^)(NSString *))done
+{
+	NSString *token = [SWSharePanel cloudInviteToken:invite];
+	if (token)
+	{
+		[SWSharePanel joinCloudInvite:token completion:done];
+		return;
+	}
+	SWShareSession *session = [[SWShareSession alloc] initJoiningInvite:invite whenJoined:^(SWShareSession *s, NSData *board) {
+		[SWSharePanel documentForBoard:board named:[NSString stringWithFormat:NSLocalizedString(@"%@'s board", nil), [s hostName]] session:s];
+	}];
+	if (!session)
+	{
+		done(NSLocalizedString(@"That isn't an invite link", nil));
+		return;
+	}
+	[SWSharePanel follow:session completion:done];
 	[session release];
+}
+
+
+#pragma mark Cloud boards
+
++ (NSString *)cloudInviteToken:(NSString *)text
+{
+	NSString *t = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	NSString *lower = [t lowercaseString];
+	NSRange r = NSMakeRange(NSNotFound, 0);
+	if ([lower hasPrefix:@"compartment://board/"])
+		r = [t rangeOfString:@"board/"];
+	else if ([lower hasPrefix:@"https://"] || [lower hasPrefix:@"http://"])
+		r = [t rangeOfString:@"/join/"];
+	if (r.location == NSNotFound)
+		return nil;
+	t = [t substringFromIndex:NSMaxRange(r)];
+	NSCharacterSet *tokenChars = [NSCharacterSet characterSetWithCharactersInString:
+								  @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"];
+	NSUInteger end = 0;
+	while (end < [t length] && [tokenChars characterIsMember:[t characterAtIndex:end]])
+		end++;
+	t = [t substringToIndex:end];
+	return [t length] >= 16 && [t length] <= 100 ? t : nil;
+}
+
+
++ (SWDocument *)openDocumentForCloudBoard:(NSString *)boardID
+{
+	for (NSDocument *doc in [[NSDocumentController sharedDocumentController] documents])
+		if ([doc isKindOfClass:[SWDocument class]] && [[[(SWDocument *)doc shareSession] cloudBoardID] isEqualToString:boardID])
+			return (SWDocument *)doc;
+	return nil;
+}
+
+
++ (void)openCloudBoard:(NSDictionary *)board completion:(void (^)(NSString *))done
+{
+	done = [[done copy] autorelease];
+	NSString *boardID = [board objectForKey:@"id"];
+	SWDocument *open = [boardID isKindOfClass:[NSString class]] ? [SWSharePanel openDocumentForCloudBoard:boardID] : nil;
+	if (open)
+	{
+		[open showWindows];
+		if (done)
+			done(nil);
+		return;
+	}
+	for (SWShareSession *s in sJoining)
+		if ([[s cloudBoardID] isEqualToString:boardID])
+			return;	// already on its way
+	SWShareSession *session = [[SWShareSession alloc] initOpeningCloudBoard:board whenJoined:^(SWShareSession *s, NSData *data) {
+		[SWSharePanel documentForBoard:data named:[s boardName] session:s];
+	}];
+	if (!session)
+	{
+		if (done)
+			done(NSLocalizedString(@"Couldn't open the board", nil));
+		return;
+	}
+	[SWSharePanel follow:session completion:^(NSString *problem) {
+		if (done)
+			done(problem);
+	}];
+	[session release];
+}
+
+
++ (void)joinCloudInvite:(NSString *)token completion:(void (^)(NSString *))done
+{
+	done = [[done copy] autorelease];
+	SWAccount *account = [SWAccount shared];
+	[account signInThen:^(BOOL ok) {
+		if (!ok)
+		{
+			done(NSLocalizedString(@"Sign in to join this board", nil));
+			return;
+		}
+		[account sendJSON:@"POST" path:@"/api/boards/join" body:[NSDictionary dictionaryWithObject:token forKey:@"token"]
+			   completion:^(NSInteger status, id json, NSString *problem) {
+				   if (status != 200 || ![json isKindOfClass:[NSDictionary class]])
+				   {
+					   done(problem ? problem : NSLocalizedString(@"That invite doesn't work any more", nil));
+					   return;
+				   }
+				   [account refresh];
+				   [SWSharePanel openCloudBoard:json completion:done];
+			   }];
+	}];
 }
 
 @end

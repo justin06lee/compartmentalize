@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+/* Paper and ink, like the app's light mode; a lavender wash, like a dream box */
+:root {
+  --paper: #fbf9f4;
+  --paper-deep: #f2efe7;
+  --ink: #1b1726;
+  --ink-soft: #5d586b;
+  --ink-faint: #8f8a9c;
+  --dream: #8b7bf0;
+  --dream-wash: rgba(139, 123, 240, 0.12);
+  --line: rgba(27, 23, 38, 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #000000;
+    --paper-deep: #111014;
+    --ink: #f4f2fa;
+    --ink-soft: #a9a4b8;
+    --ink-faint: #6f6a7e;
+    --dream-wash: rgba(139, 123, 240, 0.18);
+    --line: rgba(255, 255, 255, 0.1);
+  }
+}
+
+html, body { background: var(--paper); color: var(--ink); }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  font-size: 17px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.wrap { width: min(1040px, 100% - 48px); margin: 0 auto; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 44px; padding: 0 22px; border-radius: 999px;
+  font-size: 16px; font-weight: 600; letter-spacing: -0.01em;
+  transition: transform 160ms ease, opacity 160ms ease, background 160ms ease;
+  cursor: pointer; border: 0; text-decoration: none; white-space: nowrap;
+}
+.btn:active { transform: scale(0.98); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn-ink { background: var(--ink); color: var(--paper); }
+.btn-ink:hover:not(:disabled) { opacity: 0.88; }
+.btn-soft { background: var(--paper-deep); color: var(--ink); }
+.btn-soft:hover:not(:disabled) { background: var(--line); }
+
+.field {
+  height: 48px; width: 100%; padding: 0 16px; border-radius: 14px;
+  background: var(--paper-deep); color: var(--ink); font-size: 17px;
+  border: 1px solid transparent; outline: none; transition: border-color 160ms ease;
+}
+.field:focus { border-color: var(--dream); }
+.field::placeholder { color: var(--ink-faint); }
+
+.fade-in { animation: fade-in 280ms ease both; }
+@keyframes fade-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

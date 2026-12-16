@@ -9,6 +9,8 @@ APP        := Compartmentalize
 BUNDLE_ID  := dev.justin06lee.compartmentalize
 VERSION    := 0.8.0
 MIN_MACOS  := 13.0
+# The website the app signs in to and keeps cloud boards on
+SYNC_SERVER ?= https://compartmentalize.vercel.app
 ARCHS      := -arch arm64 -arch x86_64
 
 # Command Line Tools can't run ibtool; use the full Xcode when it's installed
@@ -42,9 +44,10 @@ CFLAGS     := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) -fno-objc-arc -O2 \
               -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations
 LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
               -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
-              -framework Network -framework Security -framework SystemConfiguration -lz
+              -framework Network -framework Security -framework SystemConfiguration \
+              -framework AuthenticationServices -lz
 
-.PHONY: all build app-unsigned resources install _install update launch quit clean selftest
+.PHONY: all build app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web
 
 all:
 	@$(MAKE) --no-print-directory build
@@ -101,7 +104,7 @@ resources:
 	@rm -f $(RES)/*.png $(RES)/*.icns $(RES)/English.lproj/*.strings
 	@cp Resources/*.png Resources/*.icns Resources/LICENSE-Lucide.txt COPYING.txt $(RES)/
 	@cp Resources/English.lproj/*.strings $(RES)/English.lproj/
-	@sed -e 's/__VERSION__/$(VERSION)/g' -e 's/__MIN_MACOS__/$(MIN_MACOS)/g' \
+	@sed -e 's/__VERSION__/$(VERSION)/g' -e 's/__MIN_MACOS__/$(MIN_MACOS)/g' -e 's|__SYNC_SERVER__|$(SYNC_SERVER)|g' \
 		Resources/Info.plist > $(CONTENTS)/Info.plist
 	@printf 'APPL????' > $(CONTENTS)/PkgInfo
 
@@ -151,6 +154,23 @@ selftest: app-unsigned
 	@codesign --force --sign - $(SELFTEST_APP)
 	@SELFTEST_OUT="$(abspath $(BUILD)/selftest/out)" $(SELFTEST_APP)/Contents/MacOS/$(APP) \
 		-Appearance 1 -KeepToolsVisible NO -SelectionLasso NO -UndoLevels 10 -ApplePersistenceIgnoreState YES
+
+# The website: the signed, notarized app as its download (not kept in git),
+# then a production deploy to the personal Vercel account (never a team one)
+VERCEL ?= $(HOME)/.bun/bin/vercel --global-config $(HOME)/.config/vercel-personal
+web-download:
+	@test -d $(APPDIR) || $(MAKE) --no-print-directory build
+	@mkdir -p web/public/download
+	@rm -f web/public/download/$(APP).zip
+	@ditto -c -k --keepParent $(APPDIR) web/public/download/$(APP).zip
+	@echo "web download: web/public/download/$(APP).zip"
+
+deploy-web: web-download
+	@cd web && $(VERCEL) deploy --prod
+
+# Cloud boards end to end against a throwaway local server and database
+cloudtest:
+	@web/scripts/cloudtest.sh
 
 clean:
 	@rm -rf $(BUILD)

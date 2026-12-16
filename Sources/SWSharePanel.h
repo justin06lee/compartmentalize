@@ -25,6 +25,7 @@
 //  - not shared: "Share this board", and a field to paste a friend's invite
 //  - hosting: who's here, the invite link to copy, who can reach it, Stop
 //  - joined: who's here, Leave
+//  - a cloud board: its name, whether it's synced, the invite link, Stop syncing
 @interface SWSharePanel : NSObject <NSPopoverDelegate, NSTextFieldDelegate>
 {
 	SWDocument *document;	// weak
@@ -47,6 +48,14 @@
 
 // Join a board from an invite link: a new window opens with it once the
 // host has sent it. The handler gets nil, or what went wrong.
+// Cloud invites (https://…/join/<token>, compartment://board/<token>) too.
 + (void)joinInvite:(NSString *)invite completion:(void (^)(NSString *problem))done;
+
+// Cloud boards: open one from /api/boards (or bring its window forward), or
+// join one from an invite's token (signing in first)
++ (void)openCloudBoard:(NSDictionary *)board completion:(void (^)(NSString *problem))done;
++ (void)joinCloudInvite:(NSString *)token completion:(void (^)(NSString *problem))done;
++ (NSString *)cloudInviteToken:(NSString *)text;
++ (SWDocument *)openDocumentForCloudBoard:(NSString *)boardID;
 
 @end

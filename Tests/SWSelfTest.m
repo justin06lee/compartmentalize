@@ -36,6 +36,14 @@
 #import "SWShareSession.h"
 #import "SWSharePanel.h"
 #import "SWBoardSync.h"
+#import "SWAccount.h"
+#import "SWCloudLink.h"
+
+// Private to the panel: opening a board in a window, waiting for a session
+@interface SWSharePanel (SelfTest)
++ (SWDocument *)documentForBoard:(NSData *)board named:(NSString *)name session:(SWShareSession *)s;
++ (void)follow:(SWShareSession *)session completion:(void (^)(NSString *))done;
+@end
 
 @interface SWSwatchGrid : NSView
 - (id)initWithColors:(NSArray *)c current:(NSColor *)cur target:(id)t action:(SEL)a;
@@ -792,6 +800,153 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 	}];
 }
 
+#pragma mark Cloud boards
+
+// Against a throwaway copy of the website (make cloudtest starts one): a
+// document goes up as a cloud board, a second window opens the same board,
+// and changes go both ways through the server
+- (void)testCloud
+{
+	NSDictionary *env = [[NSProcessInfo processInfo] environment];
+	NSString *server = [env objectForKey:@"SELFTEST_SYNC_SERVER"], *token = [env objectForKey:@"SELFTEST_SYNC_TOKEN"];
+	if (![server length] || ![token length])
+		return;
+	__block SWSelfTest *t = self;
+	__block SWDocument *a = nil, *b = nil, *c = nil;
+	__block NSString *boardID = nil;
+	__block BOOL opened = NO;
+	__block NSString *openProblem = nil;
+
+	[self then:0.1 do:^{
+		[SWAccount useTestServer:[NSURL URLWithString:server] token:token];
+		a = [[t doc] retain];
+		[t check:[[SWAccount shared] isSignedIn] what:@"cloud: signed in with the test account"];
+		[[[a rootLayer] dataSource] setActiveLayerIndex:0];
+		[t paintRect:NSMakeRect(20, 20, 80, 40) color:[NSColor systemTealColor] inDocument:a];
+		[t finishEventCycle];
+	}];
+	[self then:0.1 do:^{
+		[a saveToCloud:nil];
+	}];
+	[self waitUntil:^BOOL{ return [[a shareSession] isCloud] && [[a shareSession] state] == SWShareLive; } timeout:20];
+	[self then:0.2 do:^{
+		SWShareSession *s = [a shareSession];
+		boardID = [[s cloudBoardID] copy];
+		[t check:[s isCloud] && [s state] == SWShareLive && boardID
+			 what:[NSString stringWithFormat:@"cloud: Save to cloud puts the board up%@", [s problem] ? [@": " stringByAppendingString:[s problem]] : @""]];
+		[t check:![a isDocumentEdited] what:@"cloud: a cloud board doesn't ask to be saved"];
+		[s cloudInviteLink];
+		[[a valueForKey:@"chrome"] showSharePanel];
+	}];
+	[self waitUntil:^BOOL{ return [[a shareSession] cloudInviteLink] != nil; } timeout:10];
+	[self then:0.6 do:^{
+		NSString *link = [[a shareSession] cloudInviteLink];
+		[t check:[SWSharePanel cloudInviteToken:link] != nil what:[NSString stringWithFormat:@"cloud: the board has an invite link (%@)", link]];
+		[t check:[SWSharePanel cloudInviteToken:@"compartment://join/abc"] == nil && [SWSharePanel cloudInviteToken:[link stringByAppendingString:@"."]] != nil
+			 what:@"cloud: invite links are told apart from peer-to-peer ones"];
+		[t snapPopover:@"cloud-panel-synced" of:a];
+		[[[a valueForKey:@"chrome"] valueForKey:@"sharePanel"] close];
+
+		// The same board in a second window, as another Mac would open it
+		NSDictionary *board = [NSDictionary dictionaryWithObjectsAndKeys:boardID, @"id", @"Board", @"name", nil];
+		SWShareSession *s = [[SWShareSession alloc] initOpeningCloudBoard:board whenJoined:^(SWShareSession *session, NSData *data) {
+			b = [[SWSharePanel documentForBoard:data named:[session boardName] session:session] retain];
+		}];
+		[SWSharePanel follow:s completion:^(NSString *problem) {
+			openProblem = [problem copy];
+			opened = YES;
+		}];
+		[s release];
+	}];
+	[self waitUntil:^BOOL{ return opened; } timeout:20];
+	[self then:0.3 do:^{
+		[t check:opened && !openProblem && b what:[NSString stringWithFormat:@"cloud: another window opens the board%@", openProblem ? [@": " stringByAppendingString:openProblem] : @""]];
+		NSString *diff = [t differenceBetween:[a rootLayer] and:[b rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"cloud: it opens with everything on it%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+	}];
+
+	// Each side draws; it reaches the other through the server
+	[self then:0.1 do:^{
+		[t paintRect:NSMakeRect(200, 40, 50, 50) color:[NSColor systemRedColor] inDocument:a];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[a rootLayer] and:[b rootLayer]] == nil; } timeout:15];
+	[self then:0.1 do:^{
+		NSString *diff = [t differenceBetween:[a rootLayer] and:[b rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"cloud: a stroke reaches the other Mac%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		[b newLayer:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.1 do:^{
+		[t paintRect:NSMakeRect(260, 120, 40, 30) color:[NSColor systemYellowColor] inDocument:b];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[a rootLayer] and:[b rootLayer]] == nil; } timeout:15];
+	[self then:0.1 do:^{
+		NSString *diff = [t differenceBetween:[a rootLayer] and:[b rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"cloud: a new layer and its drawing come back the other way%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		// Both at once, on the same pixels
+		[[[a rootLayer] dataSource] setActiveLayerIndex:0];
+		[[[b rootLayer] dataSource] setActiveLayerIndex:0];
+		[t paintRect:NSMakeRect(400, 60, 50, 50) color:[NSColor systemBlueColor] inDocument:a];
+		[t paintRect:NSMakeRect(420, 80, 50, 50) color:[NSColor systemGreenColor] inDocument:b];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[a rootLayer] and:[b rootLayer]] == nil
+		&& ![[a shareSession] hasUnsentChanges] && ![[b shareSession] hasUnsentChanges]; } timeout:20];
+	[self then:0.5 do:^{
+		NSString *diff = [t differenceBetween:[a rootLayer] and:[b rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"cloud: drawing on the same spot at once converges%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		// More than the server takes in one go: sent in pieces
+		[t paintRect:NSMakeRect(-1200, -1200, 1500, 1500) color:[NSColor systemPinkColor] inDocument:b];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[a rootLayer] and:[b rootLayer]] == nil && ![[b shareSession] hasUnsentChanges]; } timeout:40];
+	[self then:0.2 do:^{
+		NSString *diff = [t differenceBetween:[a rootLayer] and:[b rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"cloud: a 9 MB change goes up in pieces and arrives whole%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		[t snap:@"cloud-a" of:[[a paintView] window]];
+		[[b undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[a rootLayer] and:[b rootLayer]] == nil && ![[b shareSession] hasUnsentChanges]; } timeout:40];
+	[self then:0.2 do:^{
+		SWImageDataSource *ads = [[a rootLayer] dataSource];
+		[t check:[t differenceBetween:[a rootLayer] and:[b rootLayer]] == nil && SWBoardPixel(ads, [[ads paintLayers] objectAtIndex:0], -1000, -1000) == 0
+			 what:@"cloud: undo on one Mac takes it away on the other"];
+		// Closing: the last state goes up as the snapshot
+		[b stopSharing:nil];
+		[a stopSharing:nil];
+		[t check:[a shareSession] == nil && [b shareSession] == nil what:@"cloud: Stop syncing leaves both copies"];
+	}];
+	[self waitUntil:^BOOL{ return ![SWCloudLink isFinishing]; } timeout:20];
+	[self then:0.1 do:^{
+		opened = NO;
+		[openProblem release];
+		openProblem = nil;
+		[SWSharePanel openCloudBoard:[NSDictionary dictionaryWithObjectsAndKeys:boardID, @"id", @"Board", @"name", nil] completion:^(NSString *problem) {
+			openProblem = [problem copy];
+			opened = YES;
+		}];
+	}];
+	[self waitUntil:^BOOL{ return opened; } timeout:20];
+	[self then:0.3 do:^{
+		c = [[t doc] retain];
+		NSString *diff = [t differenceBetween:[a rootLayer] and:[c rootLayer]];
+		[t check:!openProblem && c != a && c != b && [[c shareSession] isCloud] && diff == nil
+			 what:[NSString stringWithFormat:@"cloud: opening it later starts from the snapshot%@%@",
+				   openProblem ? [@": " stringByAppendingString:openProblem] : @"", diff ? [@": " stringByAppendingString:diff] : @""]];
+		[t check:[SWSharePanel openDocumentForCloudBoard:boardID] == c what:@"cloud: an open board is found again rather than opened twice"];
+		[c stopSharing:nil];
+		[b close];
+		[c close];
+		[b release];
+		[c release];
+		[a release];
+	}];
+	[self waitUntil:^BOOL{ return ![SWCloudLink isFinishing]; } timeout:20];
+}
+
 #pragma mark The script
 
 - (void)then:(NSTimeInterval)delay do:(void (^)(void))block
@@ -855,6 +1010,12 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 
 	[[NSFileManager defaultManager] createDirectoryAtPath:outDir withIntermediateDirectories:YES attributes:nil error:NULL];
 	steps = [[NSMutableArray alloc] init];
+	if ([[[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_ONLY"] isEqualToString:@"cloud"])
+	{
+		[self testCloud];
+		[self runNext];
+		return;
+	}
 	SWToolboxController *tc = [SWToolboxController sharedToolboxPanelController];
 	__block SWSelfTest *t = self;
 	__block SWPortal *box1 = nil;
@@ -1776,6 +1937,9 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 
 	// Drawing together, host and guest in this one process over loopback
 	[self testSharingAfter:[self doc]];
+
+	// Cloud boards, when a test server is given
+	[self testCloud];
 
 	[self runNext];
 }

@@ -23,10 +23,11 @@
 
 extern NSString * const kSWUndoKey;
 
-@interface SWAppController : NSObject <NSApplicationDelegate>
+@interface SWAppController : NSObject <NSApplicationDelegate, NSMenuDelegate>
 {
 	SWPreferenceController *preferenceController;
 	BOOL observingAppearance;
+	BOOL cloudMenuObserved;
 	BOOL updatingAppearance;
 	BOOL lastEffectiveDark;
 }
