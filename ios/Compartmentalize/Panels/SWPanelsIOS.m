@@ -24,6 +24,7 @@
 #import "SWShareSession.h"
 #import "SWAccount.h"
 #import "SWBoardsViewController.h"
+#import "SWCanvasChrome.h"
 
 NSString * const SWLayersPanelShouldReloadNotification = @"SWLayersPanelShouldReload";
 NSString * const SWSharePanelShouldReloadNotification = @"SWSharePanelShouldReload";
@@ -384,10 +385,12 @@ NSString * const SWSharePanelShouldReloadNotification = @"SWSharePanelShouldRelo
 										   handler:^(UIAction *a) {
 			[me dismissViewControllerAnimated:YES completion:^{ [doc editObject:object]; }];
 		}];
+		UIAction *rename = [UIAction actionWithTitle:NSLocalizedString(@"Rename", nil) image:[UIImage systemImageNamed:@"character.cursor.ibeam"] identifier:nil
+											 handler:^(UIAction *a) { [(SWCanvasChrome *)[doc valueForKey:@"chrome"] renameObject:object]; }];
 		UIAction *del = [UIAction actionWithTitle:NSLocalizedString(@"Delete Everywhere", nil) image:[UIImage systemImageNamed:@"trash"] identifier:nil
 										  handler:^(UIAction *a) { [doc deleteObject:object]; }];
 		[del setAttributes:UIMenuElementAttributesDestructive];
-		return [UIMenu menuWithTitle:@"" children:[doc editingObject] ? @[del] : @[edit, del]];
+		return [UIMenu menuWithTitle:@"" children:[doc editingObject] ? @[rename, del] : @[edit, rename, del]];
 	}];
 }
 

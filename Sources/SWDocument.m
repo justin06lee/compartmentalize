@@ -1008,29 +1008,38 @@ static BOOL kSWDocumentWillShowSheet = YES;
 {
 	SWTool *tool = [toolbox currentTool];
 	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
-	SWObjectInstance *placed = selecting ? nil : [paintView selectedInstance];
-	if (placed)
-	{
-		[self copyObjectInstance:placed];
-		[self removeInstance:placed fromCanvas:currentLayer];
-		[[self undoManager] setActionName:NSLocalizedString(@"Cut Object", nil)];
-		return;
-	}
+	NSArray *placed = [paintView selectedInstances];
 	[self copy:sender];
-	[paintView clearOverlay];
+	if (selecting)
+		[paintView clearOverlay];
+	if ([placed count])
+	{
+		[self removeInstances:placed fromCanvas:currentLayer];
+		[[self undoManager] setActionName:selecting || [placed count] > 1 ? NSLocalizedString(@"Cut", nil)
+										 : NSLocalizedString(@"Cut Object", nil)];
+	}
 }
 
 
+// The drawn selection, and the placed copies picked with it (or on their own)
 - (IBAction)copy:(id)sender
 {
 	SWTool *tool = [toolbox currentTool];
 	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
-	if (!selecting && [paintView selectedInstance])
+	NSArray *placed = [paintView selectedInstances];
+	if (!selecting)
 	{
-		[self copyObjectInstance:[paintView selectedInstance]];
+		if ([placed count])
+			[self copyObjectInstances:placed relativeTo:NULL addingToPasteboard:NO];
 		return;
 	}
 	[self writeImageToPasteboard:[NSPasteboard generalPasteboard]];
+	if ([placed count])
+	{
+		NSRect r = [(SWSelectionTool *)tool clippingRect];
+		NSPoint anchor = NSMakePoint(NSMinX(r) + [dataSource origin].x, NSMinY(r) + [dataSource origin].y);
+		[self copyObjectInstances:placed relativeTo:&anchor addingToPasteboard:YES];
+	}
 }
 
 
@@ -1138,6 +1147,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 
 	[paintView cursorUpdate:nil];
 	[paintView setNeedsDisplay:YES];
+	[self gatherObjectsIntoSelection];
 }
 
 
@@ -1188,11 +1198,21 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	if ((action == @selector(copy:)) || (action == @selector(cut:)))
 	{
 		return ([[[toolbox currentTool] class] isEqualTo:[SWSelectionTool class]] &&
-				[(SWSelectionTool *)[toolbox currentTool] isSelected]) || [paintView selectedInstance] != nil;
+				[(SWSelectionTool *)[toolbox currentTool] isSelected]) || [[paintView selectedInstances] count] > 0;
 	}
 	else if (action == @selector(paste:))
 		return [SWImageTools pasteboardHasImage:[NSPasteboard generalPasteboard]]
-			|| [[NSPasteboard generalPasteboard] dataForType:@"dev.justin06lee.compartmentalize.object"] != nil;
+			|| [[NSPasteboard generalPasteboard] dataForType:@"dev.justin06lee.compartmentalize.object"] != nil
+			|| [[NSPasteboard generalPasteboard] dataForType:@"dev.justin06lee.compartmentalize.objects"] != nil;
+	else if (action == @selector(renameSelection:))
+		return !editingObject && ([paintView selectedInstance] != nil || [currentLayer portal] != nil);
+	else if (action == @selector(resetObjectSize:))
+	{
+		for (SWObjectInstance *i in [paintView selectedInstances])
+			if ([i scale] != 1.0)
+				return YES;
+		return NO;
+	}
 	else if (action == @selector(makeObject:))
 		return [self canMakeObject];
 	else if (action == @selector(showUsesOfSelectedObject:))

@@ -166,6 +166,47 @@
 	[[self at:0.5 :0.1] tap];
 	[NSThread sleepForTimeInterval:0.6];
 
+	// A corner handle resizes the picked object
+	XCUIElement *one = [[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Object 1"] firstMatch];
+	XCTAssertTrue([one waitForExistenceWithTimeout:3], @"no object on the canvas");
+	[[one coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
+	XCTAssertTrue([[[app buttons] objectForKeyedSubscript:@"Uses"] waitForExistenceWithTimeout:3], @"tapping a copy didn't pick it");
+	CGRect before = [one frame];
+	XCUICoordinate *corner = [one coordinateWithNormalizedOffset:CGVectorMake(1, 1)];
+	[corner pressForDuration:0.05 thenDragToCoordinate:[corner coordinateWithOffset:CGVectorMake(before.size.width * 0.5, before.size.height * 0.5)]
+			   withVelocity:300 thenHoldForDuration:0.05];
+	[NSThread sleepForTimeInterval:0.4];
+	CGRect after = [[[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Object 1"] elementBoundByIndex:0] frame];
+	XCTAssertGreaterThan(after.size.width, before.size.width * 1.3, @"dragging the corner didn't make it bigger (%.0f → %.0f)", before.size.width, after.size.width);
+	[self snap:@"object-resized"];
+
+	// Renaming it, from its menu
+	[[[app buttons] objectForKeyedSubscript:@"Object Options"] tap];
+	XCUIElement *rename = [[app buttons] objectForKeyedSubscript:@"Rename"];
+	XCTAssertTrue([rename waitForExistenceWithTimeout:3], @"no Rename in the object's menu");
+	[rename tap];
+	XCUIElement *field = [[[app alerts] textFields] firstMatch];
+	XCTAssertTrue([field waitForExistenceWithTimeout:3], @"no name field");
+	[field tap];
+	XCUIElement *clear = [[field buttons] objectForKeyedSubscript:@"Clear text"];
+	if ([clear waitForExistenceWithTimeout:1])
+		[clear tap];
+	[field typeText:@"Lamp"];
+	[self snap:@"rename-object"];
+	[[[[app alerts] buttons] objectForKeyedSubscript:@"Rename"] tap];
+	XCTAssertTrue([[[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch] waitForExistenceWithTimeout:3], @"the object wasn't renamed");
+
+	// Select All picks the drawing and both copies
+	[[[app buttons] objectForKeyedSubscript:@"More"] tap];
+	XCUIElement *all = [[app buttons] objectForKeyedSubscript:@"Select All"];
+	XCTAssertTrue([all waitForExistenceWithTimeout:3], @"no Select All in the menu");
+	[all tap];
+	[NSThread sleepForTimeInterval:0.6];
+	[self snap:@"select-all"];
+	XCTAssertTrue([[[app buttons] objectForKeyedSubscript:@"Make Object"] waitForExistenceWithTimeout:3], @"Select All didn't select");
+	[[[app buttons] objectForKeyedSubscript:@"Done"] tap];
+	[NSThread sleepForTimeInterval:0.4];
+
 	// Back to the boards: the new one is there
 	[[[app buttons] objectForKeyedSubscript:@"Back"] tap];
 	[NSThread sleepForTimeInterval:3];

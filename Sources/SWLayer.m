@@ -360,7 +360,7 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	SWObject *o = [[self objectLibrary] objectWithUID:[instance objectUID]];
 	if (!o)
 		return NSZeroRect;
-	return (NSRect) { [instance origin], [o size] };
+	return SWInstanceRect(instance, o);
 }
 
 
@@ -372,10 +372,13 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		SWObject *o = [lib objectWithUID:[i objectUID]];
 		if (!o)
 			continue;
-		NSRect r = NSInsetRect((NSRect) { [i origin], [o size] }, -slop, -slop);
+		NSRect r = NSInsetRect(SWInstanceRect(i, o), -slop, -slop);
 		if (!NSPointInRect(point, r))
 			continue;
-		if ([o hasInkAtPoint:NSMakePoint(point.x - [i origin].x, point.y - [i origin].y) slop:slop])
+		// In the drawing's own pixels, however big it's shown
+		CGFloat k = [i scale];
+		NSInteger s = (NSInteger)ceil(slop / k);
+		if ([o hasInkAtPoint:NSMakePoint((point.x - [i origin].x) / k, (point.y - [i origin].y) / k) slop:s])
 			return i;
 	}
 	return nil;
@@ -415,10 +418,22 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 	for (SWObjectInstance *i in instances)
 	{
 		SWObject *o = [lib objectWithUID:[i objectUID]];
-		NSRect r = (NSRect) { [i origin], [o size] };
-		if (!o || !NSIntersectsRect(r, worldRect))
+		if (!o)
 			continue;
-		CGContextDrawImage(ctx, NSRectToCGRect(r), [[o image] CGImage]);
+		NSRect r = SWInstanceRect(i, o);
+		if (!NSIntersectsRect(r, worldRect))
+			continue;
+		// Shrunk ones are smoothed; at or above their own size, pixels stay crisp
+		if ([i scale] != 1.0)
+		{
+			CGContextSaveGState(ctx);
+			if ([i scale] < 1.0)
+				CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+			CGContextDrawImage(ctx, NSRectToCGRect(r), [[o image] CGImage]);
+			CGContextRestoreGState(ctx);
+		}
+		else
+			CGContextDrawImage(ctx, NSRectToCGRect(r), [[o image] CGImage]);
 	}
 }
 

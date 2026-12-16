@@ -309,11 +309,45 @@ static NSBitmapImageRep *SWNewCanvasBitmap(NSBitmapImageRep *from)
 @end
 
 
+NSRect SWInstanceRect(SWObjectInstance *instance, SWObject *object)
+{
+	NSSize s = [object size];
+	CGFloat k = [instance scale];
+	return (NSRect) { [instance origin], NSMakeSize(s.width * k, s.height * k) };
+}
+
+
+NSString *SWCleanName(NSString *name)
+{
+	if (![name isKindOfClass:[NSString class]])
+		return nil;
+	NSArray *parts = [name componentsSeparatedByCharactersInSet:[NSCharacterSet controlCharacterSet]];
+	name = [[parts componentsJoinedByString:@" "] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if ([name length] > 64)
+		name = [name substringToIndex:[name rangeOfComposedCharacterSequenceAtIndex:63].location];
+	return [name length] ? name : nil;
+}
+
+
+CGFloat SWCleanObjectScale(double scale)
+{
+	if (!isfinite(scale) || scale <= 0)
+		return 1.0;
+	return (CGFloat)MIN(kSWMaxObjectScale, MAX(kSWMinObjectScale, scale));
+}
+
+
 @implementation SWObjectInstance
 
 @synthesize uid;
 @synthesize objectUID;
 @synthesize origin;
+@synthesize scale;
+
+- (void)setScale:(CGFloat)s
+{
+	scale = SWCleanObjectScale(s);
+}
 
 - (id)initWithObjectUID:(NSString *)objectID origin:(NSPoint)o
 {
@@ -323,6 +357,7 @@ static NSBitmapImageRep *SWNewCanvasBitmap(NSBitmapImageRep *from)
 		uid = [SWNewObjectID() copy];
 		objectUID = [objectID copy];
 		origin = NSMakePoint(round(o.x), round(o.y));
+		scale = 1.0;
 	}
 	return self;
 }
@@ -338,8 +373,11 @@ static NSBitmapImageRep *SWNewCanvasBitmap(NSBitmapImageRep *from)
 
 - (NSDictionary *)archive
 {
-	return [NSDictionary dictionaryWithObjectsAndKeys:uid, @"id", objectUID, @"object",
-			[NSNumber numberWithDouble:origin.x], @"x", [NSNumber numberWithDouble:origin.y], @"y", nil];
+	NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObjectsAndKeys:uid, @"id", objectUID, @"object",
+							  [NSNumber numberWithDouble:origin.x], @"x", [NSNumber numberWithDouble:origin.y], @"y", nil];
+	if (scale != 1.0)
+		[d setObject:[NSNumber numberWithDouble:scale] forKey:@"scale"];	// left out at 1, as files before it had
+	return d;
 }
 
 
@@ -356,6 +394,9 @@ static NSBitmapImageRep *SWNewCanvasBitmap(NSBitmapImageRep *from)
 		return nil;
 	SWObjectInstance *i = [[[SWObjectInstance alloc] initWithObjectUID:obj origin:NSMakePoint(dx, dy)] autorelease];
 	[i setUid:anID];
+	id s = [dict objectForKey:@"scale"];
+	if ([s isKindOfClass:[NSNumber class]])
+		[i setScale:[s doubleValue]];
 	return i;
 }
 

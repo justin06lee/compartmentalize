@@ -250,9 +250,14 @@ static NSArray *SWRGBA(NSColor *color)
 	NSMutableArray *placed = [NSMutableArray array];
 	for (SWObjectInstance *i in [canvas instances])
 		[placed addObject:[NSArray arrayWithObjects:[i uid], [i objectUID],
-						   [NSNumber numberWithDouble:[i origin].x], [NSNumber numberWithDouble:[i origin].y], nil]];
+						   [NSNumber numberWithDouble:[i origin].x], [NSNumber numberWithDouble:[i origin].y],
+						   [NSNumber numberWithDouble:[i scale]], nil]];
+	NSMutableDictionary *boxNames = [NSMutableDictionary dictionary];
+	for (SWPortal *p in [canvas portals])
+		if ([p uid])
+			[boxNames setObject:([p name] ? [p name] : @"") forKey:[p uid]];
 	return [NSDictionary dictionaryWithObjectsAndKeys:
-			order, @"order", props, @"props", boxes, @"boxes", placed, @"inst",
+			order, @"order", props, @"props", boxes, @"boxes", boxNames, @"boxNames", placed, @"inst",
 			[NSNumber numberWithUnsignedInt:[ds canvasPixel]], @"paper", nil];
 }
 
@@ -353,12 +358,19 @@ static NSArray *SWRGBA(NSColor *color)
 		NSString *uid = [e objectAtIndex:0];
 		[nowIDs addObject:uid];
 		NSArray *before = [oldPlaced objectForKey:uid];
+		// "s", the size, is left out at 1 so apps from before sizes read the rest the same
+		NSNumber *scale = [e objectAtIndex:4];
+		NSMutableDictionary *op = nil;
 		if (!before)
-			[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"inst+", @"o", key, @"c", uid, @"id",
-							[e objectAtIndex:1], @"obj", [e objectAtIndex:2], @"x", [e objectAtIndex:3], @"y", nil]];
+			op = [NSMutableDictionary dictionaryWithObjectsAndKeys:@"inst+", @"o", key, @"c", uid, @"id",
+				  [e objectAtIndex:1], @"obj", [e objectAtIndex:2], @"x", [e objectAtIndex:3], @"y", nil];
 		else if (![before isEqualToArray:e])
-			[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"inst@", @"o", key, @"c", uid, @"id",
-							[e objectAtIndex:2], @"x", [e objectAtIndex:3], @"y", nil]];
+			op = [NSMutableDictionary dictionaryWithObjectsAndKeys:@"inst@", @"o", key, @"c", uid, @"id",
+				  [e objectAtIndex:2], @"x", [e objectAtIndex:3], @"y", nil];
+		if (op && ([scale doubleValue] != 1.0 || ([before count] > 4 && [[before objectAtIndex:4] doubleValue] != 1.0)))
+			[op setObject:scale forKey:@"s"];
+		if (op)
+			[ops addObject:op];
 	}
 	for (NSString *uid in oldPlaced)
 		if (![nowIDs containsObject:uid])
@@ -375,6 +387,14 @@ static NSArray *SWRGBA(NSColor *color)
 			NSDictionary *box = [[canvas portalWithUID:uid] archiveWithoutChild];
 			if (box)
 				[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"box+", @"o", key, @"c", box, @"box", nil]];
+		}
+		else
+		{
+			// Renamed
+			NSString *name = [[now objectForKey:@"boxNames"] objectForKey:uid];
+			NSString *wasName = [[was objectForKey:@"boxNames"] objectForKey:uid];
+			if (name && wasName && ![name isEqualToString:wasName])
+				[ops addObject:[NSDictionary dictionaryWithObjectsAndKeys:@"box@", @"o", key, @"c", uid, @"id", name, @"name", nil]];
 		}
 
 	[record->structure release];
@@ -747,6 +767,7 @@ static NSArray *SWRGBA(NSColor *color)
 		if ([uid length] == 0 || !x || !y || !isfinite([x doubleValue]) || !isfinite([y doubleValue])
 			|| fabs([x doubleValue]) > kSWMaxWorld || fabs([y doubleValue]) > kSWMaxWorld)
 			return;
+		NSNumber *s = SWNum(op, @"s");
 		SWObjectInstance *i = [canvas instanceWithUID:uid];
 		if (i)
 			[i setOrigin:NSMakePoint([x doubleValue], [y doubleValue])];
@@ -758,6 +779,7 @@ static NSArray *SWRGBA(NSColor *color)
 		}
 		else
 			return;
+		[i setScale:s ? [s doubleValue] : 1.0];
 		[document sharedBoardWillChangeInstance:i onCanvas:canvas];
 	}
 	else if ([kind isEqualToString:@"inst-"])
@@ -767,6 +789,15 @@ static NSArray *SWRGBA(NSColor *color)
 			return;
 		[document sharedBoardWillChangeInstance:i onCanvas:canvas];
 		[canvas removeInstance:i];
+	}
+	else if ([kind isEqualToString:@"box@"])
+	{
+		SWPortal *p = [canvas portalWithUID:SWStr(op, @"id")];
+		NSString *name = SWCleanName(SWStr(op, @"name"));
+		if (!p || !name)
+			return;
+		[p setName:name];
+		[document sharedBoardRenamedPortal:p onCanvas:canvas];
 	}
 	else if ([kind isEqualToString:@"box-"])
 	{

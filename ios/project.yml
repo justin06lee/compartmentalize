@@ -46,6 +46,7 @@ targets:
           - "SWLayer.m"
           - "SWLineTool.m"
           - "SWObject.m"
+          - "SWObjectSelection.m"
           - "SWRectangleTool.m"
           - "SWRoundedRectangleTool.m"
           - "SWSelectionBuilder.m"

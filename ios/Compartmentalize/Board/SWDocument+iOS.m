@@ -24,6 +24,7 @@
 #import "SWToolboxController.h"
 #import "SWImageDataSource.h"
 #import "SWLayer.h"
+#import "SWObject.h"
 #import "SWAppearance.h"
 #import <objc/runtime.h>
 
@@ -120,11 +121,21 @@ static char kSWTextHandlerKey;
 
 - (UIImage *)imageOfCanvas:(SWLayer *)canvas maxSide:(CGFloat)maxSide aspect:(CGFloat)aspect
 {
+	// What's drawn, and the objects placed on it, in the world
 	SWImageDataSource *ds = [canvas dataSource];
 	NSRect content = [ds contentBounds];
+	NSPoint o = [ds origin];
+	if (!NSIsEmptyRect(content))
+		content = NSOffsetRect(content, o.x, o.y);
+	for (SWObjectInstance *i in [canvas instances])
+	{
+		NSRect r = [canvas worldRectOfInstance:i];
+		if (!NSIsEmptyRect(r))
+			content = NSIsEmptyRect(content) ? r : NSUnionRect(content, r);
+	}
 	if (NSIsEmptyRect(content))
 		return nil;
-	content = NSIntersectionRect(NSInsetRect(content, -16, -16), NSMakeRect(0, 0, [ds size].width, [ds size].height));
+	content = NSIntegralRect(NSInsetRect(content, -16, -16));
 	// Widened (or heightened) to the frame it goes in, the canvas round it filling the rest
 	if (aspect > 0 && NSHeight(content) > 0)
 	{
@@ -134,24 +145,18 @@ static char kSWTextHandlerKey;
 			content = NSInsetRect(content, 0, -(NSWidth(content) / aspect - NSHeight(content)) / 2);
 		content = NSIntegralRect(content);
 	}
-	NSBitmapImageRep *out = nil;
-	[SWImageTools initImageRep:&out withSize:content.size];
-	if (!out)
-		return nil;
-	[SWImageTools drawToImage:out fromImage:[ds visibleImage] atPoint:NSMakePoint(-NSMinX(content), -NSMinY(content)) withComposition:NO];
-	[SWImageTools flipImageVertical:out];
-	CGImageRef cg = [out CGImage];
-	UIImage *image = cg ? [UIImage imageWithCGImage:cg] : nil;
-	[out release];
-	if (!image || maxSide <= 0)
-		return image;
-	CGFloat k = MIN(1, maxSide / MAX(image.size.width, image.size.height));
-	CGSize s = CGSizeMake(MAX(1, round(image.size.width * k)), MAX(1, round(image.size.height * k)));
-	UIGraphicsImageRenderer *r = [[[UIGraphicsImageRenderer alloc] initWithSize:s] autorelease];
-	return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-		[[ds canvasColor] setFill];
-		UIRectFill(CGRectMake(0, 0, s.width, s.height));
-		[image drawInRect:CGRectMake(0, 0, s.width, s.height)];
+	CGFloat k = maxSide > 0 ? MIN(1, maxSide / MAX(NSWidth(content), NSHeight(content))) : 1;
+	CGSize size = CGSizeMake(MAX(1, round(NSWidth(content) * k)), MAX(1, round(NSHeight(content) * k)));
+	UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+	[format setScale:1];
+	[format setOpaque:YES];
+	UIGraphicsImageRenderer *r = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] autorelease];
+	return [r imageWithActions:^(UIGraphicsImageRendererContext *c) {
+		CGContextRef ctx = [c CGContext];
+		CGContextScaleCTM(ctx, size.width / NSWidth(content), size.height / NSHeight(content));
+		CGContextTranslateCTM(ctx, -NSMinX(content), -NSMinY(content));
+		CGContextSetInterpolationQuality(ctx, k >= 1 ? kCGInterpolationNone : kCGInterpolationMedium);
+		[canvas drawInContext:ctx worldRect:content includeBuffer:NO highlighting:nil];
 	}];
 }
 

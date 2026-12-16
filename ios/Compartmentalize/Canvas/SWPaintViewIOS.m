@@ -19,6 +19,7 @@
 
 #import "SWPaintView.h"
 #import "SWObject.h"
+#import "SWObjectSelection.h"
 #import "SWToolList.h"
 #import "SWToolbox.h"
 #import "SWToolboxController.h"
@@ -134,8 +135,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	layer = aLayer;
 	[dataSource release];
 	dataSource = [[layer dataSource] retain];
-	[selectedInstance release];
-	selectedInstance = nil;
+	[[self objectSelection] setCanvas:layer];
 	draggingInstance = NO;
 	if (!toolboxController)
 		toolboxController = [SWToolboxController sharedToolboxPanelController];
@@ -155,7 +155,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 	[self cancelTransitionWithoutCompletion];
 	[holdTimer invalidate];
 	[strokeDelay invalidate];
-	[selectedInstance release];
+	[[NSNotificationCenter defaultCenter] removeObserver:self name:SWSelectionWillSettleNotification object:nil];
+	[objectSelection release];
 	[pressedInstance release];
 	[bufferTiles release];
 	[layer release];
@@ -353,21 +354,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 	[layer drawObjectsInContext:ctx worldRect:worldRect];
 	[layer drawPortalsInContext:ctx worldRect:worldRect highlighting:nil];
 
-	if (selectedInstance && ![[layer instances] containsObject:selectedInstance])
-	{
-		[selectedInstance release];
-		selectedInstance = nil;
-	}
-	if (selectedInstance)
-	{
-		NSRect r = NSInsetRect([layer worldRectOfInstance:selectedInstance], -4.0 / view.scale, -4.0 / view.scale);
-		CGContextSetStrokeColorWithColor(ctx, [[self tintColor] CGColor]);
-		CGContextSetLineWidth(ctx, 2.0 / view.scale);
-		CGPathRef p = CGPathCreateWithRoundedRect(r, 4.0 / view.scale, 4.0 / view.scale, NULL);
-		CGContextAddPath(ctx, p);
-		CGContextStrokePath(ctx);
-		CGPathRelease(p);
-	}
+	// The picked objects: outlines, and corner handles to resize one
+	[objectSelection drawInContext:ctx viewScale:view.scale color:[[self tintColor] CGColor] handles:YES handleSize:11.0];
 
 	if (showsGrid && view.scale > 2.0)
 	{
@@ -426,20 +414,95 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 #pragma mark Placed objects
 
+- (SWObjectSelection *)objectSelection
+{
+	if (!objectSelection)
+	{
+		objectSelection = [[SWObjectSelection alloc] init];
+		[objectSelection setCanvas:layer];
+		[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selectionWillSettle:)
+													 name:SWSelectionWillSettleNotification object:nil];
+	}
+	return objectSelection;
+}
+
 - (SWObjectInstance *)selectedInstance
 {
-	return [[layer instances] containsObject:selectedInstance] ? selectedInstance : nil;
+	return [objectSelection single];
+}
+
+- (NSArray *)selectedInstances
+{
+	return objectSelection ? [objectSelection instances] : [NSArray array];
 }
 
 - (void)selectInstance:(SWObjectInstance *)instance
 {
-	if (instance == selectedInstance)
+	[self selectInstances:instance ? [NSArray arrayWithObject:instance] : [NSArray array]];
+}
+
+- (void)selectInstances:(NSArray *)list
+{
+	if ([list isEqualToArray:[self selectedInstances]] && ![objectSelection isFollowing])
 		return;
-	[instance retain];
-	[selectedInstance release];
-	selectedInstance = instance;
+	[self settleFollowers];
+	[[self objectSelection] setInstances:list];
 	[self redisplay];
 	[[NSNotificationCenter defaultCenter] postNotificationName:SWCanvasGestureDidEndNotification object:self];
+}
+
+- (void)deselectInstance:(SWObjectInstance *)instance
+{
+	if (![objectSelection containsInstance:instance])
+		return;
+	[objectSelection removeInstance:instance];
+	[self redisplay];
+	[[NSNotificationCenter defaultCenter] postNotificationName:SWCanvasGestureDidEndNotification object:self];
+}
+
+- (BOOL)pixelSelectionWorldRect:(NSRect *)rect
+{
+	SWTool *tool = [toolbox currentTool];
+	if (![tool isKindOfClass:[SWSelectionTool class]] || ![(SWSelectionTool *)tool isSelected])
+		return NO;
+	NSRect r = [(SWSelectionTool *)tool clippingRect];
+	NSPoint o = [dataSource origin];
+	*rect = NSOffsetRect(r, o.x, o.y);
+	return YES;
+}
+
+// The picked objects ride along with the drawn selection: starting now, or
+// following it to where it's been moved or resized
+- (void)followPixelSelection:(BOOL)starting
+{
+	NSRect r;
+	if (![self pixelSelectionWorldRect:&r])
+		return;
+	if (starting)
+		[[self objectSelection] followSelectionFromWorldRect:r];
+	else if ([objectSelection isFollowing])
+	{
+		[objectSelection followSelectionToWorldRect:r];
+		[self redisplay];
+	}
+}
+
+- (void)settleFollowers
+{
+	if (![objectSelection isFollowing])
+		return;
+	[self followPixelSelection:NO];
+	[document commitInstanceChanges:[objectSelection settleFollowing] onCanvas:layer actionName:nil];
+}
+
+// The drawn selection is being put down: the objects with it settle in the same undo step
+- (void)selectionWillSettle:(NSNotification *)note
+{
+	if (![objectSelection isFollowing] || [note object] != [toolbox currentTool])
+		return;
+	[self settleFollowers];
+	[objectSelection stopFollowing];
+	[self redisplay];
 }
 
 - (NSRect)viewRectForWorldRect:(NSRect)r
@@ -454,6 +517,37 @@ static CGFloat SWEaseInOut(CGFloat t)
 	// Fingers are wide: a generous margin around the ink
 	NSInteger slop = (NSInteger)ceil(MAX(2.0, 14.0 / view.scale));
 	return [layer instanceAtWorldPoint:[self worldPointFromViewPoint:p] slop:slop];
+}
+
+
+#pragma mark Accessibility
+
+// Each placed object on screen is an element of its own: its name, and
+// whether it's picked (VoiceOver, and the UI test, find them this way)
+- (BOOL)isAccessibilityElement
+{
+	return NO;
+}
+
+- (NSArray *)accessibilityElements
+{
+	NSMutableArray *list = [NSMutableArray array];
+	SWObjectLibrary *lib = [layer objectLibrary];
+	CGRect bounds = [self bounds];
+	for (SWObjectInstance *i in [layer instances])
+	{
+		SWObject *o = [lib objectWithUID:[i objectUID]];
+		CGRect r = CGRectIntersection([self viewRectFromWorldRect:[layer worldRectOfInstance:i]], bounds);
+		if (!o || CGRectIsEmpty(r))
+			continue;
+		UIAccessibilityElement *e = [[[UIAccessibilityElement alloc] initWithAccessibilityContainer:self] autorelease];
+		[e setAccessibilityLabel:[o name]];
+		[e setAccessibilityIdentifier:[NSString stringWithFormat:@"object:%@", [o name]]];
+		[e setAccessibilityFrameInContainerSpace:r];
+		[e setAccessibilityTraits:UIAccessibilityTraitButton | ([objectSelection containsInstance:i] ? UIAccessibilityTraitSelected : 0)];
+		[list addObject:e];
+	}
+	return list;
 }
 
 
@@ -534,26 +628,36 @@ static CGFloat SWEaseInOut(CGFloat t)
 	strokeStarted = NO;
 	waitsForLift = NO;
 
-	// Picking up a placed object, whatever the tool (except the looking ones)
+	// Picking up a placed object, whatever the tool (except the looking ones);
+	// a corner handle of the one picked resizes it
 	SWTool *tool = [toolbox currentTool];
 	BOOL onSelection = [tool isKindOfClass:[SWSelectionTool class]]
 		&& [(SWSelectionTool *)tool isOnSelection:[self imagePointFromViewPoint:touchStartPoint]];
+	SWObjectSelection *picked = [self objectSelection];
+	NSPoint world = [self worldPointFromViewPoint:touchStartPoint];
+	NSInteger corner = (onSelection || [self isLookingTool:tool]) ? 0 : [picked cornerAtWorldPoint:world reach:22.0 / view.scale];
+	if (corner)
+	{
+		[picked beginResizeFromCorner:corner];
+		draggingInstance = YES;
+		return;
+	}
 	SWObjectInstance *thing = (onSelection || [self isLookingTool:tool]) ? nil : [self instanceAtViewPoint:touchStartPoint];
 	if (thing)
 	{
 		[toolbox tieUpLooseEndsForCurrentTool];
 		if ([toolbox isBorrowing])
 			[toolbox returnBorrowedTool];
-		[self selectInstance:thing];
+		if (![picked containsInstance:thing])
+			[self selectInstance:thing];
+		[picked beginMoveAtWorldPoint:world];
 		draggingInstance = YES;
-		dragStartWorld = [self worldPointFromViewPoint:touchStartPoint];
-		dragStartOrigin = [thing origin];
 		[pressedInstance release];
 		pressedInstance = [thing retain];
 		[self startHoldTimer];
 		return;
 	}
-	if (selectedInstance)
+	if (!onSelection && [picked count])
 		[self selectInstance:nil];
 
 	// A borrowed selection: a touch on it moves it, anywhere else drops it
@@ -576,6 +680,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 		waitsForLift = YES;
 		return;
 	}
+
+	startedNewSelection = [tool isKindOfClass:[SWSelectionTool class]] && !onSelection;
 
 	// The pencil draws at once; a finger waits a moment for a second one
 	if ([touch type] == UITouchTypePencil)
@@ -649,7 +755,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (pressedInstance && draggingInstance && !touchMoved)
 	{
 		SWObjectInstance *thing = [[pressedInstance retain] autorelease];
-		[selectedInstance setOrigin:dragStartOrigin];
+		[objectSelection cancel];
 		draggingInstance = NO;
 		[pressedInstance release];
 		pressedInstance = nil;
@@ -671,6 +777,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (![lasso isKindOfClass:[SWSelectionTool class]])
 		return;
 	[toolbox borrowTool:lasso];
+	startedNewSelection = YES;
 	[lasso lassoNextSelection];
 	[lasso setSavedPoint:holdImagePoint];
 	[lasso setFlags:0];
@@ -710,8 +817,10 @@ static CGFloat SWEaseInOut(CGFloat t)
 			holdTimer = nil;
 		}
 		NSPoint w = [self worldPointFromViewPoint:p];
-		[selectedInstance setOrigin:NSMakePoint(round(dragStartOrigin.x + w.x - dragStartWorld.x),
-												round(dragStartOrigin.y + w.y - dragStartWorld.y))];
+		if ([objectSelection isResizing])
+			[objectSelection resizeToWorldPoint:w];
+		else
+			[objectSelection moveToWorldPoint:w];
 		[self redisplay];
 		return;
 	}
@@ -751,6 +860,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[tool performDrawAtPoint:currentPoint withMainImage:[dataSource mainImage] bufferImage:[dataSource bufferImage] mouseEvent:MOUSE_DRAGGED];
 		[self invalidateImageRect:[tool invalidRect]];
 	}
+	[self followPixelSelection:NO];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
@@ -794,12 +904,19 @@ static CGFloat SWEaseInOut(CGFloat t)
 
 	if (draggingInstance)
 	{
-		// One undoable move, from where it was picked up
+		// One undoable step, from where they were picked up
 		draggingInstance = NO;
-		NSPoint to = [selectedInstance origin];
-		[selectedInstance setOrigin:dragStartOrigin];
-		if (selectedInstance && !cancelled && !NSEqualPoints(to, dragStartOrigin))
-			[document moveInstance:selectedInstance onCanvas:layer to:to];
+		if (cancelled)
+			[objectSelection cancel];
+		else
+		{
+			BOOL resizing = [objectSelection isResizing];
+			NSArray *before = resizing ? [objectSelection endResize] : [objectSelection endMove];
+			[document commitInstanceChanges:before onCanvas:layer
+								 actionName:resizing ? NSLocalizedString(@"Resize Object", nil)
+											: ([before count] > 1 ? NSLocalizedString(@"Move Objects", nil) : NSLocalizedString(@"Move Object", nil))];
+		}
+		[self redisplay];
 		[self gestureEnded];
 		return;
 	}
@@ -846,7 +963,13 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[self invalidateImageRect:[tool invalidRect]];
 		if (![self isLookingTool:tool])
 			[self activeLayerDidChange];
+		[self followPixelSelection:NO];
+		// A selection just drawn takes in the objects inside it
+		SWTool *now = [toolbox currentTool];
+		if (startedNewSelection && [now isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)now isSelected])
+			[document gatherObjectsIntoSelection];
 	}
+	startedNewSelection = NO;
 
 	SWTool *borrowed = [toolbox currentTool];
 	if ([toolbox isBorrowing] && [borrowed isKindOfClass:[SWSelectionTool class]] && ![(SWSelectionTool *)borrowed isSelected])
@@ -904,7 +1027,7 @@ static NSPoint SWMidpoint(NSArray *pts)
 		}
 		if (draggingInstance)
 		{
-			[selectedInstance setOrigin:dragStartOrigin];
+			[objectSelection cancel];
 			draggingInstance = NO;
 		}
 		isPayingAttention = NO;
@@ -1116,16 +1239,24 @@ static NSPoint SWMidpoint(NSArray *pts)
 {
 	SWTool *tool = [toolbox currentTool];
 	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
-	if (!selecting && [self selectedInstance])
+	NSArray *placed = [self selectedInstances];
+	if (!selecting && [placed count])
 	{
-		[document removeInstance:selectedInstance fromCanvas:layer];
-		[[document undoManager] setActionName:NSLocalizedString(@"Delete Object", nil)];
+		[document removeInstances:placed fromCanvas:layer];
 		[self gestureEnded];
 		return;
 	}
 	if (selecting)
 	{
+		// The drawing, and the objects picked with it
+		[self settleFollowers];
+		[objectSelection stopFollowing];
 		[self clearOverlay];
+		if ([placed count])
+		{
+			[document removeInstances:placed fromCanvas:layer];
+			[[document undoManager] setActionName:NSLocalizedString(@"Delete", nil)];
+		}
 		[self gestureEnded];
 	}
 }
@@ -1136,8 +1267,11 @@ static NSPoint SWMidpoint(NSArray *pts)
 	holdTimer = nil;
 	[strokeDelay invalidate];
 	strokeDelay = nil;
-	if (selectedInstance)
-		[self selectInstance:nil];
+	if (draggingInstance)
+	{
+		draggingInstance = NO;
+		[objectSelection cancel];
+	}
 	SWTool *tool = [toolbox currentTool];
 	if ([tool isKindOfClass:[SWSelectionTool class]])
 		[toolbox tieUpLooseEndsForCurrentTool];
@@ -1146,6 +1280,7 @@ static NSPoint SWMidpoint(NSArray *pts)
 	isPayingAttention = NO;
 	strokeStarted = NO;
 	[SWImageTools clearImage:[dataSource bufferImage]];
+	[self selectInstance:nil];
 	[self activeLayerDidChange];
 	[self gestureEnded];
 }

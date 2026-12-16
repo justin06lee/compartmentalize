@@ -22,6 +22,8 @@
 #define kSWMaxObjects			512
 #define kSWMaxInstancesPerCanvas	4096
 #define kSWMaxObjectDimension	8192
+#define kSWMinObjectScale		0.02
+#define kSWMaxObjectScale		64.0
 
 // A drawing kept once and placed anywhere: on any canvas, at any depth, as
 // many times as you like. Every placed copy (SWObjectInstance) shows the
@@ -90,6 +92,7 @@
 	NSString *uid;
 	NSString *objectUID;
 	NSPoint origin;			// world, integral: the copy's top-left
+	CGFloat scale;			// how big it's shown: 1 is the drawing's own size
 }
 
 - (id)initWithObjectUID:(NSString *)objectID origin:(NSPoint)o;
@@ -97,12 +100,23 @@
 @property (copy) NSString *uid;
 @property (copy) NSString *objectUID;
 @property (assign) NSPoint origin;
+@property (nonatomic, assign) CGFloat scale;	// kept within kSWMinObjectScale…kSWMaxObjectScale
 
 - (NSDictionary *)archive;
 + (SWObjectInstance *)instanceWithArchive:(NSDictionary *)dict;
 
 @end
 
+
+// Where a placed copy covers, in the world (its object's size times its scale)
+NSRect SWInstanceRect(SWObjectInstance *instance, SWObject *object);
+
+// A name as typed, made safe to keep: trimmed, one line, at most 64
+// characters; nil if nothing's left
+NSString *SWCleanName(NSString *name);
+
+// A scale that's safe to keep: finite, and within the limits
+CGFloat SWCleanObjectScale(double scale);
 
 // A fresh id for objects and placed copies
 NSString *SWNewObjectID(void);

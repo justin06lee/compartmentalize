@@ -27,6 +27,7 @@
 @class SWImageDataSource;
 @class SWTileCache;
 @class SWObjectInstance;
+@class SWObjectSelection;
 
 #define kSWMinScale 0.1
 #define kSWMaxScale 32.0
@@ -69,11 +70,10 @@
 	NSPoint holdViewPoint;
 	NSPoint holdImagePoint;
 
-	// Placed objects
-	SWObjectInstance *selectedInstance;
+	// Placed objects: the ones picked, and moving them or resizing one by a corner
+	SWObjectSelection *objectSelection;
 	BOOL draggingInstance;
-	NSPoint dragStartWorld;
-	NSPoint dragStartOrigin;
+	BOOL startedNewSelection;		// this touch draws a new selection (which may take in objects)
 
 	SWTileCache *bufferTiles;
 
@@ -125,8 +125,12 @@
 				  completion:(void (^)(void))completion;
 
 // Placed objects
-- (SWObjectInstance *)selectedInstance;
+- (SWObjectInstance *)selectedInstance;		// the picked one, when just one is
+- (NSArray *)selectedInstances;
 - (void)selectInstance:(SWObjectInstance *)instance;
+- (void)selectInstances:(NSArray *)list;
+- (void)deselectInstance:(SWObjectInstance *)instance;
+- (void)followPixelSelection:(BOOL)starting;
 - (NSRect)viewRectForWorldRect:(NSRect)r;
 
 - (void)showToast:(NSString *)text;

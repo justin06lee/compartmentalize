@@ -66,6 +66,8 @@
 - (IBAction)toggleObjectsPanel:(id)sender;
 - (void)showObjectsPanel;
 - (void)setEditingObject:(SWObject *)object;
+- (void)renameObject:(SWObject *)object;		// asks for its new name
+- (void)beginRenamingBox;						// the box you're in
 - (void)showToast:(NSString *)text;
 - (void)setHint:(NSString *)text;
 - (void)pointerMovedTo:(NSPoint)windowPoint;

@@ -429,7 +429,15 @@ static UIView *SWGlass(void)
 	[c setAttributedTitle:[[[NSAttributedString alloc] initWithString:title ? title : @"" attributes:@{
 		NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold] }] autorelease]];
 	[pathButton setConfiguration:c];
-	[pathButton setMenu:[actions count] > 1 && !editingObject ? [UIMenu menuWithTitle:@"" children:[[actions reverseObjectEnumerator] allObjects]] : nil];
+	NSMutableArray *menu = [[[[actions reverseObjectEnumerator] allObjects] mutableCopy] autorelease];
+	if ([[path lastObject] portal] && !editingObject)
+	{
+		__block SWCanvasChrome *me = self;
+		UIAction *rename = [UIAction actionWithTitle:NSLocalizedString(@"Rename Box", nil) image:[UIImage systemImageNamed:@"pencil"]
+										  identifier:nil handler:^(UIAction *a) { [me beginRenamingBox]; }];
+		[menu insertObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[rename]] atIndex:0];
+	}
+	[pathButton setMenu:[actions count] > 1 && !editingObject ? [UIMenu menuWithTitle:@"" children:menu] : nil];
 	[pathButton setShowsMenuAsPrimaryAction:[actions count] > 1 && !editingObject];
 	UIButtonConfiguration *bc = [[[backButton configuration] copy] autorelease];
 	[bc setImage:[UIImage systemImageNamed:editingObject ? @"checkmark" : ([path count] > 1 ? @"chevron.up" : @"chevron.left")
@@ -483,6 +491,11 @@ static UIView *SWGlass(void)
 									  identifier:nil handler:^(UIAction *a) { [me exportImage]; }];
 	UIAction *paste = [UIAction actionWithTitle:NSLocalizedString(@"Paste", nil) image:[UIImage systemImageNamed:@"doc.on.clipboard"]
 									 identifier:nil handler:^(UIAction *a) { [me->document paste:nil]; }];
+	UIAction *selectAll = [UIAction actionWithTitle:NSLocalizedString(@"Select All", nil) image:[UIImage systemImageNamed:@"selection.pin.in.out"]
+										 identifier:nil handler:^(UIAction *a) {
+		[(id)me->document selectAll:nil];
+		[me refreshSelectionActions];
+	}];
 	UIAction *redo = [UIAction actionWithTitle:NSLocalizedString(@"Redo", nil) image:[UIImage systemImageNamed:@"arrow.uturn.forward"]
 									identifier:nil handler:^(UIAction *a) { [me redo:nil]; }];
 	UIAction *share = [UIAction actionWithTitle:NSLocalizedString(@"Share & Sync", nil) image:[UIImage systemImageNamed:@"person.2"]
@@ -513,7 +526,7 @@ static UIView *SWGlass(void)
 		[items addObject:redo];
 	if ([shareButton isHidden])
 		[items addObject:share];
-	[items addObjectsFromArray:@[paste, export, grid, appearance]];
+	[items addObjectsFromArray:@[paste, selectAll, export, grid, appearance]];
 	[moreButton setMenu:[UIMenu menuWithTitle:@"" children:items]];
 }
 
@@ -590,6 +603,50 @@ static UIView *SWGlass(void)
 }
 
 
+#pragma mark Names
+
+- (void)askForName:(NSString *)title current:(NSString *)current then:(void (^)(NSString *))done
+{
+	void (^handler)(NSString *) = [[done copy] autorelease];
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleAlert];
+	[alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+		[field setText:current];
+		[field setClearButtonMode:UITextFieldViewModeWhileEditing];
+		[field setAutocapitalizationType:UITextAutocapitalizationTypeSentences];
+		[field setReturnKeyType:UIReturnKeyDone];
+	}];
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Rename", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+		handler([[[alert textFields] firstObject] text]);
+	}]];
+	UIViewController *top = controller;
+	while ([top presentedViewController])
+		top = [top presentedViewController];
+	[top presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)renameObject:(SWObject *)object
+{
+	if (!object)
+		return;
+	SWDocument *doc = document;
+	[self askForName:NSLocalizedString(@"Rename Object", nil) current:[object name] then:^(NSString *name) {
+		[doc renameObject:object to:name];
+	}];
+}
+
+- (void)beginRenamingBox
+{
+	SWPortal *portal = [[path lastObject] portal];
+	if (!portal || editingObject)
+		return;
+	SWDocument *doc = document;
+	[self askForName:NSLocalizedString(@"Rename Box", nil) current:[portal name] then:^(NSString *name) {
+		[doc renamePortal:portal to:name];
+	}];
+}
+
+
 #pragma mark A selection, a picked object
 
 - (UIButton *)actionButton:(NSString *)title symbol:(NSString *)symbol handler:(void (^)(void))handler
@@ -624,16 +681,40 @@ static UIView *SWGlass(void)
 	SWPaintView *view = [document paintView];
 	SWTool *tool = [[document toolbox] currentTool];
 	BOOL selecting = [tool isKindOfClass:[SWSelectionTool class]] && [(SWSelectionTool *)tool isSelected];
-	SWObjectInstance *picked = selecting ? nil : [view selectedInstance];
+	NSArray *pickedAll = selecting ? @[] : [view selectedInstances];
+	SWObjectInstance *picked = [pickedAll count] == 1 ? [pickedAll objectAtIndex:0] : nil;
 	__block SWCanvasChrome *me = self;
 	if (picked)
 	{
+		SWObject *object = [[document objectLibrary] objectWithUID:[picked objectUID]];
 		[actionStack addArrangedSubview:[self actionButton:NSLocalizedString(@"Uses", nil) symbol:@"square.grid.2x2" handler:^{
 			[me->document showUsesOfInstance:picked]; }]];
 		[actionStack addArrangedSubview:[self actionButton:NSLocalizedString(@"Copy", nil) symbol:@"doc.on.doc" handler:^{
 			[me->document copy:nil]; [me showToast:NSLocalizedString(@"Copied", nil)]; }]];
 		[actionStack addArrangedSubview:[self actionButton:NSLocalizedString(@"Delete", nil) symbol:@"trash" handler:^{
 			[[me->document paintView] delete:nil]; }]];
+		// The rest, in a menu: its name, its drawing, its own size
+		NSMutableArray *more = [NSMutableArray array];
+		[more addObject:[UIAction actionWithTitle:NSLocalizedString(@"Rename", nil) image:[UIImage systemImageNamed:@"pencil"] identifier:nil
+										  handler:^(UIAction *a) { [me renameObject:object]; }]];
+		[more addObject:[UIAction actionWithTitle:NSLocalizedString(@"Edit Drawing", nil) image:[UIImage systemImageNamed:@"paintbrush.pointed"] identifier:nil
+										  handler:^(UIAction *a) { [me->document editObject:object]; }]];
+		if ([picked scale] != 1.0)
+			[more addObject:[UIAction actionWithTitle:NSLocalizedString(@"Actual Size", nil) image:[UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left"] identifier:nil
+											  handler:^(UIAction *a) { [me->document resetObjectSize:nil]; [me refreshSelectionActions]; }]];
+		UIButton *menuButton = [self actionButton:NSLocalizedString(@"Object Options", nil) symbol:@"ellipsis" iconOnly:YES handler:^{}];
+		[menuButton setMenu:[UIMenu menuWithTitle:object ? [object name] : @"" children:more]];
+		[menuButton setShowsMenuAsPrimaryAction:YES];
+		[actionStack addArrangedSubview:menuButton];
+	}
+	else if ([pickedAll count] > 1)
+	{
+		[actionStack addArrangedSubview:[self actionButton:NSLocalizedString(@"Copy", nil) symbol:@"doc.on.doc" handler:^{
+			[me->document copy:nil]; [me showToast:NSLocalizedString(@"Copied", nil)]; }]];
+		[actionStack addArrangedSubview:[self actionButton:NSLocalizedString(@"Delete", nil) symbol:@"trash" handler:^{
+			[[me->document paintView] delete:nil]; }]];
+		[actionStack addArrangedSubview:[self actionButton:NSLocalizedString(@"Done", nil) symbol:@"checkmark" handler:^{
+			[[me->document paintView] selectInstance:nil]; [me refreshSelectionActions]; }]];
 	}
 	else if (selecting)
 	{

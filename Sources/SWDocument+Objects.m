@@ -27,9 +27,13 @@
 #import "SWSelectionTool.h"
 #import "SWCanvasChrome.h"
 #import "SWObjectUses.h"
+#import "SWObjectSelection.h"
 
 NSString * const SWObjectsDidChangeNotification = @"SWObjectsDidChange";
 static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmentalize.object";
+// Several placed copies (and their objects), where they sit relative to one
+// another; and whether a drawing copied with them is on the pasteboard too
+static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartmentalize.objects";
 
 #define kSWEditMargin	48.0
 
@@ -203,8 +207,7 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 	}];
 	if (canvas == currentLayer)
 	{
-		if ([paintView selectedInstance] == instance)
-			[paintView selectInstance:nil];
+		[paintView deselectInstance:instance];
 		[self redrawObjects];
 	}
 }
@@ -223,6 +226,118 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 	[[canvas undoManager] setActionName:NSLocalizedString(@"Move Object", nil)];
 	if (canvas == currentLayer)
 		[self redrawObjects];
+}
+
+
+// Put placed copies where (and how big) the states say, undoably: each
+// state is [instance, NSValue origin, NSNumber scale]
+- (void)setInstanceStates:(NSArray *)states onCanvas:(SWLayer *)canvas
+{
+	NSMutableArray *before = [NSMutableArray array];
+	for (NSArray *s in states)
+	{
+		SWObjectInstance *i = [s objectAtIndex:0];
+		[before addObject:SWInstanceState(i)];
+		[i setOrigin:[[s objectAtIndex:1] pointValue]];
+		[i setScale:[[s objectAtIndex:2] doubleValue]];
+	}
+	[[canvas undoManager] registerUndoWithTarget:self handler:^(id me) {
+		[me setInstanceStates:before onCanvas:canvas];
+	}];
+	if (canvas == currentLayer)
+		[self redrawObjects];
+}
+
+
+// Copies already moved or resized on screen (a drag): the states they were
+// in before, made undoable as one step
+- (void)commitInstanceChanges:(NSArray *)before onCanvas:(SWLayer *)canvas actionName:(NSString *)name
+{
+	if (![before count])
+		return;
+	NSMutableArray *after = [NSMutableArray array];
+	for (NSArray *s in before)
+	{
+		SWObjectInstance *i = [s objectAtIndex:0];
+		[after addObject:SWInstanceState(i)];
+		[i setOrigin:[[s objectAtIndex:1] pointValue]];
+		[i setScale:[[s objectAtIndex:2] doubleValue]];
+	}
+	[self setInstanceStates:after onCanvas:canvas];
+	if (name)
+		[[canvas undoManager] setActionName:name];
+}
+
+
+- (void)removeInstances:(NSArray *)list fromCanvas:(SWLayer *)canvas
+{
+	for (SWObjectInstance *i in [[list copy] autorelease])
+		[self removeInstance:i fromCanvas:canvas];
+	if ([list count])
+		[[canvas undoManager] setActionName:[list count] > 1 ? NSLocalizedString(@"Delete Objects", nil)
+											: NSLocalizedString(@"Delete Object", nil)];
+}
+
+
+// Back to the drawing's own size, staying centred where it is
+- (IBAction)resetObjectSize:(id)sender
+{
+	NSMutableArray *states = [NSMutableArray array];
+	for (SWObjectInstance *i in [paintView selectedInstances])
+	{
+		if ([i scale] == 1.0)
+			continue;
+		NSRect r = [currentLayer worldRectOfInstance:i];
+		SWObject *o = [[self objectLibrary] objectWithUID:[i objectUID]];
+		NSSize n = [o size];
+		[states addObject:[NSArray arrayWithObjects:i,
+						   [NSValue valueWithPoint:NSMakePoint(round(NSMidX(r) - n.width / 2), round(NSMidY(r) - n.height / 2))],
+						   [NSNumber numberWithDouble:1.0], nil]];
+	}
+	if (![states count])
+		return;
+	[self setInstanceStates:states onCanvas:currentLayer];
+	[[self undoManager] setActionName:NSLocalizedString(@"Actual Size", nil)];
+	[paintView redisplay];
+}
+
+
+// A selection just drawn: the placed copies it takes in (their middles inside
+// it) are picked with it, and ride along when it's moved or resized. One with
+// only copies in it, no drawing, gives way to them.
+- (void)gatherObjectsIntoSelection
+{
+	SWTool *tool = [toolbox currentTool];
+	if (![tool isKindOfClass:[SWSelectionTool class]] || ![(SWSelectionTool *)tool isSelected] || editingObject)
+		return;
+	SWSelectionTool *sel = (SWSelectionTool *)tool;
+	NSPoint o = [dataSource origin];
+	NSMutableArray *inside = [NSMutableArray array];
+	for (SWObjectInstance *i in [currentLayer instances])
+	{
+		NSRect r = [currentLayer worldRectOfInstance:i];
+		if (NSIsEmptyRect(r))
+			continue;
+		if ([sel isOnSelection:NSMakePoint(floor(NSMidX(r) - o.x), floor(NSMidY(r) - o.y))])
+			[inside addObject:i];
+	}
+	if (![inside count])
+		return;
+	NSPoint off;
+	NSBitmapImageRep *ink = [SWObject newTrimmedImage:[sel inkImage] offset:&off];
+	BOOL hasInk = ink != nil;
+	[ink release];
+	if (!hasInk)
+	{
+		[sel cancelSelection];
+		if ([toolbox isBorrowing])
+			[toolbox returnBorrowedTool];
+		[paintView activeLayerDidChange];
+		[paintView selectInstances:inside];
+		return;
+	}
+	[paintView selectInstances:inside];
+	[paintView followPixelSelection:YES];
 }
 
 
@@ -256,8 +371,8 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 	}
 	for (NSArray *p in placed)
 		[[p objectAtIndex:0] removeInstance:[p objectAtIndex:1]];
-	if ([placed count] && [paintView selectedInstance] && ![[currentLayer instances] containsObject:[paintView selectedInstance]])
-		[paintView selectInstance:nil];
+	for (NSArray *p in placed)
+		[paintView deselectInstance:[p objectAtIndex:1]];
 	[[self objectLibrary] removeObject:object];
 	[[self undoManager] registerUndoWithTarget:self handler:^(id me) {
 		[me restoreObject:object atIndex:index placed:placed];
@@ -321,7 +436,11 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 	if (![tiles count])
 		return;
 	NSRect startSquare = [[tiles objectAtIndex:start] worldRect];
+#if TARGET_OS_IPHONE
+	NSView *host = [paintView superview];	// the board's view, over everything on it
+#else
 	NSView *host = [[paintView window] contentView];
+#endif
 	NSRect startFrame = [host convertRect:[paintView viewRectForWorldRect:startSquare] fromView:paintView];
 	[paintView selectInstance:nil];
 	[SWObjectUsesView showTiles:tiles startingAt:start fromFrame:startFrame inView:host
@@ -498,7 +617,7 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 	for (NSArray *use in [self usesOfObject:object])
 	{
 		SWObjectInstance *i = [use objectAtIndex:1];
-		[i setOrigin:NSMakePoint([i origin].x + shift.x, [i origin].y + shift.y)];
+		[i setOrigin:NSMakePoint(round([i origin].x + shift.x * [i scale]), round([i origin].y + shift.y * [i scale]))];
 	}
 	[[self undoManager] registerUndoWithTarget:self handler:^(id me) {
 		[me setImage:old ofObject:object shift:NSMakePoint(-shift.x, -shift.y)];
@@ -512,16 +631,55 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 
 - (void)copyObjectInstance:(SWObjectInstance *)instance
 {
-	SWObject *object = [[self objectLibrary] objectWithUID:[instance objectUID]];
-	if (!object)
+	if (instance)
+		[self copyObjectInstances:[NSArray arrayWithObject:instance] relativeTo:NULL addingToPasteboard:NO];
+}
+
+
+// The copies, their objects, and where they sit: from the top-left of
+// anchor (a drawn selection copied with them) or of the copies themselves
+- (void)copyObjectInstances:(NSArray *)list relativeTo:(const NSPoint *)anchor addingToPasteboard:(BOOL)adding
+{
+	NSMutableArray *objects = [NSMutableArray array], *placed = [NSMutableArray array];
+	NSMutableSet *seen = [NSMutableSet set];
+	NSRect bounds = NSZeroRect;
+	for (SWObjectInstance *i in list)
+	{
+		NSRect r = [currentLayer worldRectOfInstance:i];
+		if (!NSIsEmptyRect(r))
+			bounds = NSIsEmptyRect(bounds) ? r : NSUnionRect(bounds, r);
+	}
+	NSPoint from = anchor ? *anchor : bounds.origin;
+	for (SWObjectInstance *i in list)
+	{
+		SWObject *object = [[self objectLibrary] objectWithUID:[i objectUID]];
+		if (!object)
+			continue;
+		if (![seen containsObject:[object uid]])
+		{
+			[seen addObject:[object uid]];
+			[objects addObject:[object archive]];
+		}
+		[placed addObject:[NSDictionary dictionaryWithObjectsAndKeys:[object uid], @"object",
+						   [NSNumber numberWithDouble:[i origin].x - from.x], @"x",
+						   [NSNumber numberWithDouble:[i origin].y - from.y], @"y",
+						   [NSNumber numberWithDouble:[i scale]], @"scale", nil]];
+	}
+	if (![placed count])
 		return;
-	NSPasteboard *pb = [NSPasteboard generalPasteboard];
-	[pb clearContents];
-	NSData *plist = [NSPropertyListSerialization dataWithPropertyList:[object archive] format:NSPropertyListBinaryFormat_v1_0
+	NSDictionary *group = [NSDictionary dictionaryWithObjectsAndKeys:objects, @"objects", placed, @"placed",
+						   [NSNumber numberWithBool:adding], @"withImage", nil];
+	NSData *plist = [NSPropertyListSerialization dataWithPropertyList:group format:NSPropertyListBinaryFormat_v1_0
 															  options:0 error:NULL];
+	NSPasteboard *pb = [NSPasteboard generalPasteboard];
+	if (!adding)
+		[pb clearContents];
 	if (plist)
-		[pb setData:plist forType:kSWObjectPasteboardType];
-	// Other apps get the drawing as a picture, the right way up
+		[pb setData:plist forType:kSWObjectsPasteboardType];
+	if (adding || [placed count] != 1)
+		return;
+	// One copy alone: other apps get its drawing as a picture, the right way up
+	SWObject *object = [[self objectLibrary] objectWithUID:[[list objectAtIndex:0] objectUID]];
 	NSBitmapImageRep *upright = nil;
 	[SWImageTools initImageRep:&upright withSize:[object size]];
 	if (upright)
@@ -534,14 +692,30 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 }
 
 
-- (BOOL)pasteObjectFromPasteboard:(NSPasteboard *)pb
+- (SWObject *)objectForArchive:(NSDictionary *)archive
 {
-	NSData *plist = [pb dataForType:kSWObjectPasteboardType];
-	if (!plist)
-		return NO;
-	NSDictionary *archive = [NSPropertyListSerialization propertyListWithData:plist options:NSPropertyListImmutable format:NULL error:NULL];
 	SWObject *incoming = [SWObject objectWithArchive:archive];
 	if (!incoming)
+		return nil;
+	// The same object if it's this document's (a reference); otherwise it
+	// joins this document's objects
+	SWObject *object = [[self objectLibrary] objectWithUID:[incoming uid]];
+	if (!object)
+	{
+		if ([[[self objectLibrary] objects] count] >= kSWMaxObjects)
+			return nil;
+		object = incoming;
+		[self insertObjectInLibrary:object atIndex:[[[self objectLibrary] objects] count]];
+	}
+	return object;
+}
+
+
+- (BOOL)pasteObjectFromPasteboard:(NSPasteboard *)pb
+{
+	NSData *groupData = [pb dataForType:kSWObjectsPasteboardType];
+	NSData *plist = groupData ? nil : [pb dataForType:kSWObjectPasteboardType];
+	if (!groupData && !plist)
 		return NO;
 	if (editingObject)
 	{
@@ -549,17 +723,142 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 		[self showToast:NSLocalizedString(@"Objects can't go inside objects", nil)];
 		return YES;
 	}
-	// The same object if it's this document's (a reference); otherwise it
-	// joins this document's objects
-	SWObject *object = [[self objectLibrary] objectWithUID:[incoming uid]];
-	if (!object)
+	if (plist)
 	{
-		object = incoming;
-		[self insertObjectInLibrary:object atIndex:[[[self objectLibrary] objects] count]];
+		// From before groups: one object
+		NSDictionary *archive = [NSPropertyListSerialization propertyListWithData:plist options:NSPropertyListImmutable format:NULL error:NULL];
+		SWObject *object = [archive isKindOfClass:[NSDictionary class]] ? [self objectForArchive:archive] : nil;
+		if (!object)
+			return NO;
+		[self placeObject:object];
+		[[self undoManager] setActionName:NSLocalizedString(@"Paste Object", nil)];
+		return YES;
 	}
-	[self placeObject:object];
-	[[self undoManager] setActionName:NSLocalizedString(@"Paste Object", nil)];
-	return YES;
+
+	NSDictionary *group = [NSPropertyListSerialization propertyListWithData:groupData options:NSPropertyListImmutable format:NULL error:NULL];
+	NSArray *objects = [group isKindOfClass:[NSDictionary class]] ? [group objectForKey:@"objects"] : nil;
+	NSArray *placed = [group isKindOfClass:[NSDictionary class]] ? [group objectForKey:@"placed"] : nil;
+	if (![objects isKindOfClass:[NSArray class]] || ![placed isKindOfClass:[NSArray class]] || ![placed count]
+		|| [placed count] > kSWMaxInstancesPerCanvas || [objects count] > kSWMaxObjects)
+		return NO;
+	NSMutableDictionary *byUID = [NSMutableDictionary dictionary];
+	for (NSDictionary *a in objects)
+	{
+		if (![a isKindOfClass:[NSDictionary class]])
+			continue;
+		SWObject *o = [self objectForArchive:a];
+		if (o)
+			[byUID setObject:o forKey:[o uid]];
+	}
+
+	// With a drawing copied alongside: it goes down first, as a selection, and
+	// the copies sit where they were relative to it and ride along with it
+	BOOL withImage = [[group objectForKey:@"withImage"] isKindOfClass:[NSNumber class]] && [[group objectForKey:@"withImage"] boolValue];
+	NSData *picture = withImage ? [SWImageTools readImageFromPasteboard:pb] : nil;
+	NSPoint anchor;
+	if (picture && [self placeImageData:picture centeredAt:NULL] && [[toolbox currentTool] isKindOfClass:[SWSelectionTool class]])
+	{
+		NSRect r = [(SWSelectionTool *)[toolbox currentTool] clippingRect];
+		anchor = NSMakePoint(NSMinX(r) + [dataSource origin].x, NSMinY(r) + [dataSource origin].y);
+	}
+	else
+	{
+		// The copies alone, together in the middle of the view
+		picture = nil;
+		[toolbox tieUpLooseEndsForCurrentTool];
+		if ([toolbox isBorrowing])
+			[toolbox returnBorrowedTool];
+		NSRect bounds = NSZeroRect;
+		for (NSDictionary *p in placed)
+		{
+			SWObject *o = [p isKindOfClass:[NSDictionary class]] ? [byUID objectForKey:[p objectForKey:@"object"]] : nil;
+			if (!o)
+				continue;
+			CGFloat k = SWCleanObjectScale([[p objectForKey:@"scale"] doubleValue]);
+			NSRect r = NSMakeRect([[p objectForKey:@"x"] doubleValue], [[p objectForKey:@"y"] doubleValue], [o size].width * k, [o size].height * k);
+			bounds = NSIsEmptyRect(bounds) ? r : NSUnionRect(bounds, r);
+		}
+		NSRect visible = [paintView visibleWorldRect];
+		anchor = NSMakePoint(round(NSMidX(visible) - NSMidX(bounds)), round(NSMidY(visible) - NSMidY(bounds)));
+	}
+
+	NSMutableArray *added = [NSMutableArray array];
+	for (NSDictionary *p in placed)
+	{
+		if (![p isKindOfClass:[NSDictionary class]])
+			continue;
+		SWObject *o = [byUID objectForKey:[p objectForKey:@"object"]];
+		id x = [p objectForKey:@"x"], y = [p objectForKey:@"y"], k = [p objectForKey:@"scale"];
+		if (!o || ![x isKindOfClass:[NSNumber class]] || ![y isKindOfClass:[NSNumber class]]
+			|| !isfinite([x doubleValue]) || !isfinite([y doubleValue]) || fabs([x doubleValue]) > 1e6 || fabs([y doubleValue]) > 1e6)
+			continue;
+		SWObjectInstance *i = [[[SWObjectInstance alloc] initWithObjectUID:[o uid]
+																	origin:NSMakePoint(anchor.x + [x doubleValue], anchor.y + [y doubleValue])] autorelease];
+		if ([k isKindOfClass:[NSNumber class]])
+			[i setScale:[k doubleValue]];
+		[self addInstance:i toCanvas:currentLayer atIndex:[[currentLayer instances] count]];
+		[added addObject:i];
+	}
+	[[self undoManager] setActionName:[added count] > 1 ? NSLocalizedString(@"Paste Objects", nil) : NSLocalizedString(@"Paste Object", nil)];
+	[paintView selectInstances:added];
+	if (picture)
+		[paintView followPixelSelection:YES];
+	return [added count] > 0;
+}
+
+
+#pragma mark Names
+
+- (void)renameObject:(SWObject *)object to:(NSString *)name
+{
+	name = SWCleanName(name);
+	if (!object || !name || [name isEqualToString:[object name]])
+	{
+		[self objectsChanged];
+		return;
+	}
+	NSString *was = [[[object name] copy] autorelease];
+	[object setName:name];
+	[[self undoManager] registerUndoWithTarget:self handler:^(id me) {
+		[me renameObject:object to:was];
+	}];
+	[[self undoManager] setActionName:NSLocalizedString(@"Rename Object", nil)];
+	[self objectsChanged];
+	if (object == editingObject)
+		[chrome setEditingObject:object];
+}
+
+
+// The picked object, or else the box you're in: its name, ready to type over
+- (IBAction)renameSelection:(id)sender
+{
+	SWObjectInstance *i = [paintView selectedInstance];
+	SWObject *o = i ? [[self objectLibrary] objectWithUID:[i objectUID]] : nil;
+	if (o && !editingObject)
+		[chrome renameObject:o];
+	else if ([currentLayer portal] && !editingObject)
+		[chrome beginRenamingBox];
+	else
+		NSBeep();
+}
+
+
+- (void)renamePortal:(SWPortal *)portal to:(NSString *)name
+{
+	name = SWCleanName(name);
+	if (!portal || !name || [name isEqualToString:[portal name]])
+	{
+		[chrome setPath:[currentLayer pathFromRoot]];
+		return;
+	}
+	NSString *was = [[[portal name] copy] autorelease];
+	[portal setName:name];
+	[[self undoManager] registerUndoWithTarget:self handler:^(id me) {
+		[me renamePortal:portal to:was];
+	}];
+	[[self undoManager] setActionName:NSLocalizedString(@"Rename Box", nil)];
+	[chrome setPath:[currentLayer pathFromRoot]];
+	[paintView redisplay];
 }
 
 
@@ -569,6 +868,19 @@ static NSString * const kSWObjectPasteboardType = @"dev.justin06lee.compartmenta
 {
 	[self objectsChanged];
 	[self redrawObjects];
+}
+
+
+- (void)sharedBoardRenamedPortal:(SWPortal *)portal onCanvas:(SWLayer *)canvas
+{
+	for (SWLayer *l = currentLayer; l; l = [l parent])
+		if ([l portal] == portal)
+		{
+			[chrome setPath:[currentLayer pathFromRoot]];
+			break;
+		}
+	if (canvas == currentLayer)
+		[paintView redisplay];
 }
 
 
