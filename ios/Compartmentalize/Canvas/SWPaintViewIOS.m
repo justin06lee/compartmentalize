@@ -499,7 +499,9 @@ static CGFloat SWEaseInOut(CGFloat t)
 // The drawn selection is being put down: the objects with it settle in the same undo step
 - (void)selectionWillSettle:(NSNotification *)note
 {
-	if (![objectSelection isFollowing] || [note object] != [toolbox currentTool])
+	// By its document, not by being the current tool: a borrowed selection
+	// tool (press and hold) has already been handed back when it settles
+	if (![objectSelection isFollowing] || [(SWTool *)[note object] document] != document)
 		return;
 	[self settleFollowers];
 	[objectSelection stopFollowing];

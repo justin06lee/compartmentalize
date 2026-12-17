@@ -1408,6 +1408,50 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		[t finishEventCycle];
 	}];
 
+	// The same with a selection made by pressing and holding (a borrowed
+	// selection tool), pasted while it's still up: the copied objects stay
+	// where they are
+	__block NSPoint heldFirst, heldSecond;
+	[self then:0.2 do:^{
+		[t check:[[top instances] count] == 2 what:@"objects: (undo takes the paste away)"];
+		heldFirst = [first origin];
+		heldSecond = [second origin];
+		[[t view] selectInstance:nil];
+		[t mouse:NSEventTypeLeftMouseDown at:[t viewPointOfWorld:NSMakePoint(60, 60)] flags:0];
+	}];
+	[self waitUntil:^BOOL{ return [[d toolbox] isBorrowing]; } timeout:3];
+	[self then:0.1 do:^{
+		[t continueDrag:[NSArray arrayWithObjects:[NSValue valueWithPoint:[t viewPointOfWorld:NSMakePoint(520, 60)]],
+						 [NSValue valueWithPoint:[t viewPointOfWorld:NSMakePoint(520, 400)]],
+						 [NSValue valueWithPoint:[t viewPointOfWorld:NSMakePoint(60, 400)]],
+						 [NSValue valueWithPoint:[t viewPointOfWorld:NSMakePoint(61, 62)]], nil]
+				   from:[t viewPointOfWorld:NSMakePoint(60, 60)]];
+	}];
+	[self then:0.2 do:^{
+		[t check:[[d toolbox] isBorrowing] && [[[t view] selectedInstances] count] == 2 what:@"objects: (a held selection takes in the two objects)"];
+		[d copy:nil];
+		[d paste:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		NSArray *pasted = [[t view] selectedInstances];
+		[t check:NSEqualPoints([first origin], heldFirst) && NSEqualPoints([second origin], heldSecond)
+			what:[NSString stringWithFormat:@"objects: pasting over a held selection leaves the copied objects where they were (%.0f,%.0f)", [first origin].x, [first origin].y]];
+		[t check:[[top instances] count] == 4 && [pasted count] == 2 && ![pasted containsObject:first] && ![pasted containsObject:second]
+			what:@"objects: ...and the pasted ones are new, picked with the pasted drawing"];
+		[[d toolbox] tieUpLooseEndsForCurrentTool];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[tc selectToolNamed:@"Brush"];
+		[t finishEventCycle];
+	}];
+
 	// Names
 	[self then:0.2 do:^{
 		[t check:[[top instances] count] == 2 what:@"objects: (undo takes the paste away)"];
