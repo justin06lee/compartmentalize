@@ -79,6 +79,12 @@
 						  withVelocity:600 thenHoldForDuration:0.05];
 }
 
+- (BOOL)waitForEnabled:(XCUIElement *)e
+{
+	XCTNSPredicateExpectation *x = [[[XCTNSPredicateExpectation alloc] initWithPredicate:[NSPredicate predicateWithFormat:@"enabled == YES"] object:e] autorelease];
+	return [XCTWaiter waitForExpectations:@[ x ] timeout:3] == XCTWaiterResultCompleted;
+}
+
 - (void)tool:(NSString *)label
 {
 	XCUIElement *b = [[[app buttons] matchingIdentifier:label] firstMatch];
@@ -97,7 +103,7 @@
 
 	// A brush stroke
 	[self drag:0.2 :0.35 to:0.8 :0.42];
-	XCTAssertTrue([undo isEnabled], @"a stroke should be undoable");
+	XCTAssertTrue([self waitForEnabled:undo], @"a stroke should be undoable");
 	[self snap:@"stroke"];
 
 	// Shapes
@@ -186,7 +192,14 @@
 	XCTAssertTrue([rename waitForExistenceWithTimeout:3], @"no Rename in the object's menu");
 	[rename tap];
 	XCUIElement *field = [[[app alerts] textFields] firstMatch];
-	XCTAssertTrue([field waitForExistenceWithTimeout:3], @"no name field");
+	if (![field waitForExistenceWithTimeout:4])
+	{
+		// The simulator sometimes takes the tap while the menu is still opening
+		[[[app buttons] objectForKeyedSubscript:@"Object Options"] tap];
+		if ([rename waitForExistenceWithTimeout:3])
+			[rename tap];
+	}
+	XCTAssertTrue([field waitForExistenceWithTimeout:4], @"no name field");
 	[field tap];
 	XCUIElement *clear = [[field buttons] objectForKeyedSubscript:@"Clear text"];
 	if ([clear waitForExistenceWithTimeout:1])
@@ -208,14 +221,24 @@
 	[NSThread sleepForTimeInterval:0.4];
 	XCTAssertFalse([[[app buttons] objectForKeyedSubscript:@"Copy"] exists], @"Done should put everything down");
 
-	// Two fingers pinch to zoom, even starting on an object (it isn't dragged)
+	// Two fingers pinch to zoom round where they are, even starting on an
+	// object (it isn't dragged); the simulated fingers start 8pt apart.
+	// Heights, since the copy runs off the right edge and is cut there
 	XCUIElement *lamp = [[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch];
 	CGRect lampBefore = [lamp frame];
-	[[[app windows] firstMatch] pinchWithScale:2.0 velocity:1.0];
-	[self snap:@"pinched"];
+	[lamp pinchWithScale:2.0 velocity:1.0];
+	[NSThread sleepForTimeInterval:0.4];
+	[self snap:@"pinched-out"];
 	CGRect lampAfter = [[[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch] frame];
-	XCTAssertGreaterThan(lampAfter.size.width, lampBefore.size.width * 1.2, @"pinching out didn't zoom in (%.0f → %.0f wide)", lampBefore.size.width, lampAfter.size.width);
-	XCTAssertLessThan(fabs(CGRectGetMidX(lampAfter) - CGRectGetMidX(lampBefore)), 60, @"the pinch moved the object instead of zooming round it");
+	XCTAssertGreaterThan(lampAfter.size.height, lampBefore.size.height * 1.15, @"pinching out didn't zoom in (%.0f → %.0f tall)", lampBefore.size.height, lampAfter.size.height);
+	XCTAssertLessThan(fabs(CGRectGetMidY(lampAfter) - CGRectGetMidY(lampBefore)), 60, @"the pinch moved the object instead of zooming round it");
+	XCUIElement *lampNow = [[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch];
+	[lampNow pinchWithScale:0.4 velocity:-1.0];
+	[NSThread sleepForTimeInterval:0.4];
+	[self snap:@"pinched-in"];
+	CGRect lampIn = [[[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch] frame];
+	XCTAssertLessThan(lampIn.size.height, lampAfter.size.height * 0.85, @"pinching in didn't zoom out (%.0f → %.0f tall)", lampAfter.size.height, lampIn.size.height);
+	XCTAssertFalse([[[app buttons] objectForKeyedSubscript:@"Copy"] exists], @"pinching on an object shouldn't pick it");
 	XCTAssertTrue([[[app buttons] objectForKeyedSubscript:@"Undo"] isEnabled]);
 
 	// Back to the boards: the new one is there

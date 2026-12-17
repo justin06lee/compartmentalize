@@ -40,6 +40,7 @@ NSString * const kSWUndoKey = @"UndoLevels";
 #define kSWStrokeSlop 6.0			// ...or until it has moved this far
 #define kSWTapTime 0.3
 #define kSWTapSlop 10.0
+#define kSWPinchMinSpread 10.0		// fingers closer than this can't measure a pinch yet
 
 static CGFloat SWClamp(CGFloat v, CGFloat lo, CGFloat hi)
 {
@@ -1056,8 +1057,17 @@ static NSPoint SWMidpoint(NSArray *pts)
 		return;
 	NSPoint mid = SWMidpoint(pts);
 	CGFloat spread = [self spreadOfPoints:pts];
+	// Fingers that came down almost together: the pinch measures from where
+	// they first get far enough apart to tell a spread from a wobble
+	if (navStartDistance <= kSWPinchMinSpread && spread > kSWPinchMinSpread)
+	{
+		navStartDistance = spread;
+		navStartScale = view.scale;
+		navStartMid = mid;
+		navStartWorld = [self worldPointFromViewPoint:mid];
+	}
 	CGFloat scale = navStartScale;
-	if (navStartDistance > 10 && spread > 10)
+	if (navStartDistance > kSWPinchMinSpread && spread > kSWPinchMinSpread)
 		scale = SWClamp(navStartScale * spread / navStartDistance, kSWMinScale, kSWMaxScale);
 	// The world point that was under the fingers stays under them
 	CGRect b = [self bounds];

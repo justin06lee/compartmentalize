@@ -9,6 +9,10 @@
 DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
 export DEVELOPER_DIR
 
+# A failing xcodebuild fails the target, though its output goes through grep
+# (make 3.81 has no .SHELLFLAGS, so the recipes say it themselves)
+SHELL       := /bin/bash
+
 BUILD        := build
 ARCHIVE      := $(BUILD)/Compartmentalize.xcarchive
 EXPORT       := $(BUILD)/export
@@ -31,13 +35,13 @@ project:
 
 sim: project
 	@echo "== building for the simulator"
-	@xcodebuild -project Compartmentalize.xcodeproj -scheme Compartmentalize -destination 'generic/platform=iOS Simulator' \
+	@set -o pipefail; xcodebuild -project Compartmentalize.xcodeproj -scheme Compartmentalize -destination 'generic/platform=iOS Simulator' \
 		-derivedDataPath $(BUILD) build 2>&1 | grep -E --line-buffered "error:|warning: .*SW|\*\* BUILD"
 
 check: project
 	@echo "== UI test on $(SIMULATOR) (screenshots in $(BUILD)/shots)"
 	@rm -rf $(BUILD)/shots $(BUILD)/uitest.xcresult && mkdir -p $(BUILD)/shots
-	@TEST_RUNNER_SW_SHOTS="$(abspath $(BUILD)/shots)" xcodebuild test -project Compartmentalize.xcodeproj -scheme Compartmentalize \
+	@set -o pipefail; TEST_RUNNER_SW_SHOTS="$(abspath $(BUILD)/shots)" xcodebuild test -project Compartmentalize.xcodeproj -scheme Compartmentalize \
 		-destination 'platform=iOS Simulator,name=$(SIMULATOR)' -derivedDataPath $(BUILD) -resultBundlePath $(BUILD)/uitest.xcresult 2>&1 \
 		| grep -E --line-buffered "error:|Test Case|\*\* TEST"
 
@@ -49,7 +53,7 @@ archive: project
 	@bun scripts/profile.ts > $(BUILD)/profile.txt
 	@echo "== archiving build $(BUILD_NUMBER)"
 	@rm -rf $(ARCHIVE)
-	@xcodebuild archive -project Compartmentalize.xcodeproj -scheme Compartmentalize -configuration Release \
+	@set -o pipefail; xcodebuild archive -project Compartmentalize.xcodeproj -scheme Compartmentalize -configuration Release \
 		-destination 'generic/platform=iOS' -archivePath $(ARCHIVE) -derivedDataPath $(BUILD) \
 		CURRENT_PROJECT_VERSION=$(BUILD_NUMBER) DEVELOPMENT_TEAM=$(TEAM) CODE_SIGN_STYLE=Manual \
 		CODE_SIGN_IDENTITY="$$(cut -f2 $(BUILD)/profile.txt)" PROVISIONING_PROFILE_SPECIFIER="$(PROFILE_NAME)" 2>&1 \
@@ -66,7 +70,7 @@ testflight: archive
 		-c "Add :manageAppVersionAndBuildNumber bool false" -c "Add :uploadSymbols bool true" \
 		$(BUILD)/ExportOptions.plist > /dev/null 2>&1 || true
 	@rm -rf $(EXPORT)
-	@xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath $(EXPORT) -exportOptionsPlist $(BUILD)/ExportOptions.plist \
+	@set -o pipefail; xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath $(EXPORT) -exportOptionsPlist $(BUILD)/ExportOptions.plist \
 		$(AUTH) 2>&1 | grep -E --line-buffered "error|Upload|EXPORT|uploaded|Progress"
 	@echo "== waiting for App Store Connect to process it"
 	@bun scripts/testflight.ts $(BUILD_NUMBER)
