@@ -206,6 +206,17 @@
 	XCTAssertTrue([[[app buttons] objectForKeyedSubscript:@"Make Object"] waitForExistenceWithTimeout:3], @"Select All didn't select");
 	[[[app buttons] objectForKeyedSubscript:@"Done"] tap];
 	[NSThread sleepForTimeInterval:0.4];
+	XCTAssertFalse([[[app buttons] objectForKeyedSubscript:@"Copy"] exists], @"Done should put everything down");
+
+	// Two fingers pinch to zoom, even starting on an object (it isn't dragged)
+	XCUIElement *lamp = [[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch];
+	CGRect lampBefore = [lamp frame];
+	[[[app windows] firstMatch] pinchWithScale:2.0 velocity:1.0];
+	[self snap:@"pinched"];
+	CGRect lampAfter = [[[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch] frame];
+	XCTAssertGreaterThan(lampAfter.size.width, lampBefore.size.width * 1.2, @"pinching out didn't zoom in (%.0f → %.0f wide)", lampBefore.size.width, lampAfter.size.width);
+	XCTAssertLessThan(fabs(CGRectGetMidX(lampAfter) - CGRectGetMidX(lampBefore)), 60, @"the pinch moved the object instead of zooming round it");
+	XCTAssertTrue([[[app buttons] objectForKeyedSubscript:@"Undo"] isEnabled]);
 
 	// Back to the boards: the new one is there
 	[[[app buttons] objectForKeyedSubscript:@"Back"] tap];

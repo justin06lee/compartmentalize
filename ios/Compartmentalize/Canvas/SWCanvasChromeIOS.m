@@ -729,6 +729,7 @@ static UIView *SWGlass(void)
 			[[me->document paintView] delete:nil]; }]];
 		[actionStack addArrangedSubview:[self actionButton:NSLocalizedString(@"Done", nil) symbol:@"checkmark" iconOnly:narrow handler:^{
 			[[me->document toolbox] tieUpLooseEndsForCurrentTool]; [[me->document paintView] activeLayerDidChange];
+			[[me->document paintView] selectInstance:nil];
 			[me refreshSelectionActions]; }]];
 	}
 	BOOL show = [[actionStack arrangedSubviews] count] > 0;

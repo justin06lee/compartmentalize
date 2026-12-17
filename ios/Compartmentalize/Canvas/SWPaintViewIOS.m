@@ -602,6 +602,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 		|| [tool isKindOfClass:[SWEllipseTool class]] || [tool isKindOfClass:[SWRoundedRectangleTool class]];
 }
 
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
 {
 	if (transitionLink)
