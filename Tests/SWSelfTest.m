@@ -2014,6 +2014,73 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		[t check:[t darkPixelsInViewRect:NSMakeRect(295 + edgeShift, 395, 50, 10)] > 100
 			what:@"...and the whole selection lands there, nothing cut off"];
 		[t check:[t darkPixelsInViewRect:NSMakeRect(295, 395, 50, 10)] == 0 what:@"...leaving nothing where it was"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[[t doc] undoManager] undo];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		NSRect grown = NSMakeRect(NSMaxX(edgeFrame), NSMinY([ds worldFrame]), NSMaxX([ds worldFrame]) - NSMaxX(edgeFrame), NSHeight([ds worldFrame]));
+		[t check:[t darkPixelsInViewRect:NSMakeRect(295, 395, 50, 10)] > 100 && SWInkPixels(ds, grown) == 0
+			what:@"...and undo puts it back, with the new canvas left blank"];
+		[[[t doc] undoManager] redo];
+	}];
+	// ...and so does a stroke that runs past it: a brush stroke off the right
+	// end, then a line off the top
+	__block NSPoint edgeTarget;
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:10];
+		NSPoint start = NSMakePoint(700, 300);
+		[t mouse:NSEventTypeLeftMouseDown at:start flags:0];
+		edgeFrame = [ds worldFrame];
+		edgeTarget = NSMakePoint((NSMaxX(edgeFrame) - NSMinX([[t view] visibleWorldRect])) * [[t view] scaleFactor] + 60, 300);
+		[t check:edgeTarget.x > 760 && edgeTarget.x < NSWidth([[t view] bounds]) - 10
+				&& [t darkPixelsInViewRect:NSMakeRect(690, 290, edgeTarget.x - 690, 20)] == 0
+			what:@"(the canvas's end on screen to the right of a stroke's start, nothing drawn there)"];
+		[t continueDrag:[NSArray arrayWithObject:[NSValue valueWithPoint:edgeTarget]] from:start];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[t snap:@"stroke-past-edge"];
+		[t check:NSMaxX([ds worldFrame]) > NSMaxX(edgeFrame) what:@"a brush stroke that runs past the canvas's end grows the canvas"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(edgeTarget.x - 45, 295, 40, 10)] > 2000
+			what:@"...and the stroke is all there, to its far end"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(720, 295, 40, 10)] > 2000 && [t darkPixelsInViewRect:NSMakeRect(720, 310, 40, 10)] == 0
+			what:@"...with the part drawn before the canvas grew still where it was drawn"];
+		[[[t doc] undoManager] undo];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(690, 290, edgeTarget.x - 690, 20)] == 0 what:@"...and undo takes the whole stroke away"];
+		[tc selectToolNamed:@"Line"];
+		NSPoint start = NSMakePoint(200, 400);
+		[t mouse:NSEventTypeLeftMouseDown at:start flags:0];
+		edgeFrame = [ds worldFrame];
+		edgeTarget = NSMakePoint(200, (NSMaxY(edgeFrame) - NSMinY([[t view] visibleWorldRect])) * [[t view] scaleFactor] + 40);
+		[t check:edgeTarget.y > 460 && edgeTarget.y < NSHeight([[t view] bounds]) - 10
+				&& [t darkPixelsInViewRect:NSMakeRect(190, 390, 20, edgeTarget.y - 390)] == 0
+			what:@"(the canvas's end on screen above a line's start, nothing drawn there)"];
+		[t continueDrag:[NSArray arrayWithObject:[NSValue valueWithPoint:edgeTarget]] from:start];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[t check:NSMaxY([ds worldFrame]) > NSMaxY(edgeFrame)
+				&& [t darkPixelsInViewRect:NSMakeRect(195, edgeTarget.y - 35, 10, 30)] > 2000
+				&& [t darkPixelsInViewRect:NSMakeRect(195, 410, 10, 30)] > 2000
+			what:@"a line dragged past the canvas's end is drawn whole"];
+		// By now the canvas was as big as one gets: it let go of blank
+		// canvas elsewhere to reach
+		NSRect was = edgeFrame, now = [ds worldFrame];
+		[t check:NSWidth(now) * NSHeight(now) <= 64.0 * 1024 * 1024 && (NSMinX(now) > NSMinX(was) || NSMaxX(now) < NSMaxX(was) || NSMinY(now) > NSMinY(was))
+			what:@"...a full canvas lets go of blank canvas elsewhere to grow"];
+		[[[t doc] undoManager] undo];
+	}];
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:2];
 		[[t view] setViewState:edgeSavedView];
 		[t finishEventCycle];
 	}];

@@ -861,7 +861,9 @@ static CGFloat SWEaseInOut(CGFloat t)
 		// A selection can be dragged (or drawn, or stretched) past where the
 		// canvas ends: grow it underneath rather than cut the selection off
 		SWSelectionTool *sel = [tool isKindOfClass:[SWSelectionTool class]] ? (SWSelectionTool *)tool : nil;
-		if (sel && [sel growCanvasToCover:NSMakeRect(currentPoint.x, currentPoint.y, 1, 1)])
+		// ...and so can a stroke
+		if (sel ? [sel growCanvasToCover:NSMakeRect(currentPoint.x, currentPoint.y, 1, 1)]
+				: [tool growCanvasForStrokeAt:currentPoint visible:[self visibleImageRect]])
 		{
 			currentPoint = [self imagePointFromViewPoint:[t locationInView:self]];
 			[self activeLayerDidChange];
@@ -873,6 +875,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 			currentPoint = [self imagePointFromViewPoint:[t locationInView:self]];
 			[self activeLayerDidChange];
 		}
+		if ([tool takeCanvasFullWarning])
+			[self showToast:NSLocalizedString(@"This canvas can't grow any further.", nil)];
 		[self invalidateImageRect:[tool invalidRect]];
 	}
 	[self followPixelSelection:NO];

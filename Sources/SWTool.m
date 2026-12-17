@@ -19,6 +19,12 @@
 
 #import "SWTool.h"
 #import "SWToolboxController.h"
+#import "SWDocument.h"
+#import "SWImageDataSource.h"
+
+// A stroke that reaches the canvas's end grows it this far past the
+// pointer, so it doesn't have to grow again on every move
+#define kSWStrokeGrowth 1024.0
 
 @implementation SWTool
 
@@ -134,6 +140,77 @@
 - (void)abandonStroke
 {
 	// Tools that keep a path across a stroke forget it here
+}
+
+- (BOOL)growsCanvasWhileDragging
+{
+	return NO;
+}
+
+- (CGFloat)strokeReach
+{
+	return ceil(lineWidth / 2.0) + 8.0;
+}
+
+- (BOOL)growCanvasForStrokeAt:(NSPoint)p visible:(NSRect)visibleImageRect
+{
+	SWImageDataSource *ds = [document dataSource];
+	if (!ds || ![self growsCanvasWhileDragging] || !isfinite(p.x) || !isfinite(p.y))
+		return NO;
+	CGFloat reach = [self strokeReach];
+	NSRect must = NSMakeRect(floor(p.x - reach), floor(p.y - reach), ceil(2 * reach), ceil(2 * reach));
+	NSSize size = [ds size];
+	if (NSContainsRect(NSMakeRect(0, 0, size.width, size.height), must))
+	{
+		[self noteCanvasFull:NO];
+		return NO;
+	}
+
+	// Well past the pointer, but no further than what's on screen
+	NSRect want = NSIntersectionRect(NSInsetRect(must, -kSWStrokeGrowth, -kSWStrokeGrowth),
+									 NSInsetRect(visibleImageRect, -64, -64));
+	want = NSIsEmptyRect(want) ? must : NSUnionRect(want, must);
+	NSPoint before = [ds origin];
+	if (![ds ensureCoversWorldRect:NSOffsetRect(want, before.x, before.y)] &&
+		![ds ensureCoversWorldRect:NSOffsetRect(must, before.x, before.y)])
+	{
+		[self noteCanvasFull:YES];
+		return NO;
+	}
+	[self noteCanvasFull:NO];
+	NSPoint after = [ds origin];
+	[self canvasDidShiftBy:NSMakePoint(before.x - after.x, before.y - after.y) oldSize:size];
+	return YES;
+}
+
+- (void)noteCanvasFull:(BOOL)full
+{
+	if (full && !canvasFull)
+		canvasFullUnsaid = YES;
+	canvasFull = full;
+}
+
+- (BOOL)takeCanvasFullWarning
+{
+	BOOL unsaid = canvasFullUnsaid;
+	canvasFullUnsaid = NO;
+	return unsaid;
+}
+
+- (void)canvasDidShiftBy:(NSPoint)d oldSize:(NSSize)oldSize
+{
+	savedPoint.x += d.x;
+	savedPoint.y += d.y;
+	if (path)
+	{
+		NSAffineTransform *t = [NSAffineTransform transform];
+		[t translateXBy:d.x yBy:d.y];
+		[path transformUsingAffineTransform:t];
+	}
+	if (redrawRect.origin.x < 1e12)
+		redrawRect = NSOffsetRect(redrawRect, d.x, d.y);
+	if (savedRect.origin.x < 1e12)
+		savedRect = NSOffsetRect(savedRect, d.x, d.y);
 }
 
 - (void)tieUpLooseEnds

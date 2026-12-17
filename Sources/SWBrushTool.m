@@ -120,6 +120,18 @@
 	strokeIsOpaque = NO;
 }
 
+- (BOOL)growsCanvasWhileDragging
+{
+	return YES;
+}
+
+- (void)canvasDidShiftBy:(NSPoint)d oldSize:(NSSize)oldSize
+{
+	[super canvasDidShiftBy:d oldSize:oldSize];
+	if (!NSIsEmptyRect(strokeDirtyRect))
+		strokeDirtyRect = NSOffsetRect(strokeDirtyRect, d.x, d.y);
+}
+
 - (void)tieUpLooseEnds
 {
 	[self abandonStroke];

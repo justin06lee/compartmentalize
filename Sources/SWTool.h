@@ -47,6 +47,9 @@ typedef enum
 	SWToolboxController *toolboxController;
 	
 	NSCursor *customCursor;
+
+	// The canvas couldn't grow under this stroke; said once per time it happens
+	BOOL canvasFull, canvasFullUnsaid;
 	
 	// We need to talk to the document once in a while
 	SWDocument *document;
@@ -68,6 +71,21 @@ typedef enum
 - (void)abandonStroke;	// forget a stroke that was started but won't be finished
 - (void)mouseHasMoved:(NSPoint)aPoint;
 - (void)deleteKey;
+
+// The canvas ends somewhere, and a stroke can run past it. Tools that draw
+// as they're dragged say so, and the canvas grows under the stroke: p is
+// where the stroke has got to (image coordinates), visible what's on screen.
+// YES when it grew; every image coordinate just moved, so the caller works
+// its point out again and redraws.
+- (BOOL)growsCanvasWhileDragging;
+- (CGFloat)strokeReach;		// how far from the pointer the tool's ink can land
+- (BOOL)growCanvasForStrokeAt:(NSPoint)p visible:(NSRect)visibleImageRect;
+// YES once, when the canvas is as big as it gets and the stroke ran off it
+- (BOOL)takeCanvasFullWarning;
+- (void)noteCanvasFull:(BOOL)full;
+// Image coordinates count from the canvas's corner, which moved by d; the
+// canvas was oldSize before
+- (void)canvasDidShiftBy:(NSPoint)d oldSize:(NSSize)oldSize;
 
 // Used for faster drawing: don't redraw the entire screen, just this portion
 - (NSRect)addRedrawRectFromPoint:(NSPoint)p1 toPoint:(NSPoint)p2;

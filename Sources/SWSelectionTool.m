@@ -685,8 +685,21 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		r = NSUnionRect(r, [self redrawRectForSelection]);
 	NSPoint before = [ds origin];
 	NSRect world = NSOffsetRect(NSInsetRect(r, -64, -64), before.x, before.y);
-	if (NSContainsRect([ds worldFrame], NSIntegralRect(world)) || ![ds ensureCoversWorldRect:world])
+	if (NSContainsRect([ds worldFrame], NSIntegralRect(world)))
+	{
+		[self noteCanvasFull:NO];
 		return NO;
+	}
+	// A full canvas lets go of its blank parts to grow: where the selection
+	// was lifted from looks blank now, and the undo copy needs it kept
+	NSRect keep = (originalImageCopy && !NSIsEmptyRect(liftedRect))
+		? NSUnionRect(world, NSOffsetRect(liftedRect, before.x, before.y)) : world;
+	if (![ds ensureCoversWorldRect:keep])
+	{
+		[self noteCanvasFull:YES];
+		return NO;
+	}
+	[self noteCanvasFull:NO];
 
 	// Image coordinates count from the canvas's corner, which just moved
 	NSPoint after = [ds origin];
@@ -713,6 +726,8 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		[SWImageTools initImageRep:&copy withSize:NSMakeSize([main pixelsWide], [main pixelsHigh])];
 		if (copy)
 		{
+			// The new canvas round the old one is blank paper there too
+			[SWImageTools drawToImage:copy fromImage:main withComposition:NO];
 			[SWImageTools drawToImage:copy fromImage:originalImageCopy atPoint:NSMakePoint(dx, dy) withComposition:NO];
 			[originalImageCopy release];
 			originalImageCopy = copy;

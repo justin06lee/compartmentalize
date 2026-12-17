@@ -137,6 +137,7 @@
 
 // The bounding box (image coordinates) of everything that isn't blank canvas
 - (NSRect)contentBounds;
+- (NSRect)inkWorldBounds;	// where anything is drawn, layers and overlay, in the world
 
 // The infinite canvas's own colour: everything not drawn on, including
 // everywhere the bitmap doesn't reach yet. New canvases get the default for

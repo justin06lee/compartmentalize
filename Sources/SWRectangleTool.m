@@ -115,6 +115,11 @@
 	return YES;
 }
 
+- (BOOL)growsCanvasWhileDragging
+{
+	return YES;
+}
+
 - (NSString *)description
 {
 	return @"Rectangle";

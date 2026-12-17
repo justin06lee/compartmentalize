@@ -105,6 +105,11 @@
 	return customCursor;
 }
 
+- (BOOL)growsCanvasWhileDragging
+{
+	return YES;
+}
+
 - (NSString *)description
 {
 	return @"Line";

@@ -503,6 +503,8 @@ static CFMutableSetRef SWLiveSnapshots(void)
 		[[l tiles] invalidateAll];
 	}
 
+	// The overlay too: a stroke may be under way on it
+	[SWImageTools drawToImage:newBuffer fromImage:bufferImage atPoint:offset withComposition:NO];
 	[bufferImage release];
 	bufferImage = newBuffer;
 	[newBitmaps release];
@@ -536,10 +538,68 @@ static CFMutableSetRef SWLiveSnapshots(void)
 
 	CGFloat w = maxX - minX;
 	CGFloat h = maxY - minY;
-	if (!SWIsValidCanvasSize(w, h))
-		return NO;
+	if (SWIsValidCanvasSize(w, h))
+		return [self reframeTo:NSMakeRect(minX, minY, w, h)];
 
-	return [self reframeTo:NSMakeRect(minX, minY, w, h)];
+	// As big as a canvas gets. Much of it may be blank, though (it grows
+	// around every click, drawn on or not): keep what's drawn and what's
+	// asked for, and let the rest go
+	NSRect ink = [self inkWorldBounds];
+	NSRect keep = NSIsEmptyRect(ink) ? worldRect : NSUnionRect(ink, worldRect);
+	minX = floor(NSMinX(keep) / kSWGrowthChunk) * kSWGrowthChunk;
+	minY = floor(NSMinY(keep) / kSWGrowthChunk) * kSWGrowthChunk;
+	maxX = ceil(NSMaxX(keep) / kSWGrowthChunk) * kSWGrowthChunk;
+	maxY = ceil(NSMaxY(keep) / kSWGrowthChunk) * kSWGrowthChunk;
+	NSRect trimmed = NSMakeRect(minX, minY, maxX - minX, maxY - minY);
+	if (!SWIsValidCanvasSize(NSWidth(trimmed), NSHeight(trimmed)) || NSEqualRects(trimmed, current))
+		return NO;
+	return [self reframeTo:trimmed];
+}
+
+
+// Where anything is drawn, on any layer or on the overlay (a stroke or a
+// selection under way), in world coordinates; empty when nothing is
+static void SWAddInk(NSBitmapImageRep *rep, BOOL paper, uint32_t blank,
+					 NSInteger *minX, NSInteger *minY, NSInteger *maxX, NSInteger *maxY)
+{
+	if (!rep || [rep isPlanar] || [rep bitsPerPixel] != 32 || ![rep bitmapData])
+		return;
+	NSInteger w = [rep pixelsWide], h = [rep pixelsHigh], bpr = [rep bytesPerRow];
+	const unsigned char *data = [rep bitmapData];
+	for (NSInteger row = 0; row < h; row++)
+	{
+		const uint32_t *px = (const uint32_t *)(data + row * bpr);
+		NSInteger first = 0, last = w - 1;
+		if (paper)
+		{
+			while (first < w && px[first] == blank) first++;
+			if (first == w) continue;
+			while (px[last] == blank) last--;
+		}
+		else
+		{
+			while (first < w && (px[first] >> 24) == 0) first++;
+			if (first == w) continue;
+			while ((px[last] >> 24) == 0) last--;
+		}
+		NSInteger y = h - 1 - row;
+		if (first < *minX) *minX = first;
+		if (last > *maxX) *maxX = last;
+		if (y < *minY) *minY = y;
+		if (y > *maxY) *maxY = y;
+	}
+}
+
+- (NSRect)inkWorldBounds
+{
+	NSInteger minX = NSIntegerMax, minY = NSIntegerMax, maxX = -1, maxY = -1;
+	NSUInteger count = [paintLayers count];
+	for (NSUInteger i = 0; i < count; i++)
+		SWAddInk([[paintLayers objectAtIndex:i] bitmap], i == 0, [self canvasPixel], &minX, &minY, &maxX, &maxY);
+	SWAddInk(bufferImage, NO, 0, &minX, &minY, &maxX, &maxY);
+	if (maxX < 0)
+		return NSZeroRect;
+	return NSMakeRect(origin.x + minX, origin.y + minY, maxX - minX + 1, maxY - minY + 1);
 }
 
 

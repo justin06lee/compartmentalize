@@ -135,6 +135,50 @@
 	_bufferImage = nil;
 }
 
+- (BOOL)growsCanvasWhileDragging
+{
+	return isSpraying;
+}
+
+- (CGFloat)strokeReach
+{
+	return 2.0 * MIN(64.0, MAX(1.0, lineWidth)) + 8.0;
+}
+
+// The overlay holds the whole layer with the spray on top (it replaces the
+// layer when the spray ends), so the new canvas around the old one has to
+// be in it too
+- (void)canvasDidShiftBy:(NSPoint)d oldSize:(NSSize)oldSize
+{
+	[super canvasDidShiftBy:d oldSize:oldSize];
+	p.x += d.x;
+	p.y += d.y;
+	SWImageDataSource *ds = [document dataSource];
+	NSBitmapImageRep *mainImg = [ds mainImage], *bufImg = [ds bufferImage];
+	_mainImage = mainImg;
+	_bufferImage = bufImg;
+	if (!isSpraying || !mainImg || !bufImg)
+		return;
+	NSBitmapImageRep *sprayed = nil;
+	[SWImageTools initImageRep:&sprayed withSize:NSMakeSize([bufImg pixelsWide], [bufImg pixelsHigh])];
+	if (!sprayed)
+		return;
+	[SWImageTools drawToImage:sprayed fromImage:bufImg withComposition:NO];
+	[SWImageTools drawToImage:bufImg fromImage:mainImg withComposition:NO];
+	NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:bufImg];
+	CGImageRef cg = [sprayed CGImage];
+	if (ctx && cg)
+	{
+		CGContextRef c = [ctx CGContext];
+		CGContextSaveGState(c);
+		CGContextClipToRect(c, CGRectMake(d.x, d.y, oldSize.width, oldSize.height));
+		CGContextSetBlendMode(c, kCGBlendModeCopy);
+		CGContextDrawImage(c, CGRectMake(0, 0, [sprayed pixelsWide], [sprayed pixelsHigh]), cg);
+		CGContextRestoreGState(c);
+	}
+	[sprayed release];
+}
+
 - (void)abandonStroke
 {
 	if (isSpraying) {
