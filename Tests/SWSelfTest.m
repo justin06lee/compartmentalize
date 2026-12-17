@@ -1973,6 +1973,51 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		[t check:[t darkPixelsInViewRect:NSMakeRect(95, 445, 90, 10)] < 20 what:@"...leaving nothing behind at the old size"];
 	}];
 
+	// Dragging a selection past where the canvas ends: the canvas grows under
+	// it instead of cutting it off (zoomed far out, the end is on screen)
+	__block SWViewState edgeSavedView;
+	__block NSRect edgeFrame;
+	__block CGFloat edgeShift = 0;
+	[self then:0.2 do:^{
+		edgeSavedView = [[t view] viewState];
+		[[t view] setScaleFactor:0.1];
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:10];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(300, 400)],
+				 [NSValue valueWithPoint:NSMakePoint(340, 400)], nil] flags:0];
+		[tc setLineWidthDisplay:2];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		edgeFrame = [ds worldFrame];
+		NSRect vis = [[t view] visibleWorldRect];
+		CGFloat k = [[t view] scaleFactor];
+		CGFloat edgeX = (NSMaxX(edgeFrame) - NSMinX(vis)) * k;
+		edgeShift = edgeX - 300 + 30;	// the stroke's left end lands 30pt past the end
+		[t check:[t darkPixelsInViewRect:NSMakeRect(295, 395, 50, 10)] > 100 && 340 + edgeShift < NSWidth([[t view] bounds]) - 20
+			what:@"(a stroke, and the canvas's end on screen to its right)"];
+		[tc selectToolNamed:@"Selection"];
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(290, 390)],
+				 [NSValue valueWithPoint:NSMakePoint(350, 410)], nil] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(320, 400)],
+				 [NSValue valueWithPoint:NSMakePoint(320 + edgeShift, 400)], nil] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[t snap:@"selection-past-edge"];
+		[tc selectToolNamed:@"Brush"];	// lets go of the selection
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		[t check:NSMaxX([ds worldFrame]) > NSMaxX(edgeFrame) what:@"dragging a selection past the canvas's end grows the canvas"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(295 + edgeShift, 395, 50, 10)] > 100
+			what:@"...and the whole selection lands there, nothing cut off"];
+		[t check:[t darkPixelsInViewRect:NSMakeRect(295, 395, 50, 10)] == 0 what:@"...leaving nothing where it was"];
+		[[t view] setViewState:edgeSavedView];
+		[t finishEventCycle];
+	}];
+
 	// Layers (each action in a step of its own, so each is its own undo,
 	// the way real input would be)
 	__block NSUInteger baseInk = 0;

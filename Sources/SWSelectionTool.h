@@ -80,6 +80,11 @@ extern NSString * const SWSelectionWillSettleNotification;
 // that took in only placed objects, no drawing)
 - (void)cancelSelection;
 - (void)drawNewBorder:(NSTimer *)timer;
+// The canvas ends somewhere: grow it so it reaches the image rect r (and
+// the selection's own rect), keeping the selection, its outline and its
+// undo copy where they are in the world. YES when it grew; the caller
+// redraws, since every image coordinate just moved.
+- (BOOL)growCanvasToCover:(NSRect)r;
 - (void)updateBackgroundOmission;
 
 @property (assign, readonly) NSPoint oldOrigin;

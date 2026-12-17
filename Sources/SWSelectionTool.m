@@ -674,6 +674,57 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 }
 
 
+#pragma mark Growing the canvas underneath
+
+- (BOOL)growCanvasToCover:(NSRect)r
+{
+	SWImageDataSource *ds = [document dataSource];
+	if (!ds || !_mainImage)
+		return NO;
+	if (isSelected || movingSelection || resizeCorner)
+		r = NSUnionRect(r, [self redrawRectForSelection]);
+	NSPoint before = [ds origin];
+	NSRect world = NSOffsetRect(NSInsetRect(r, -64, -64), before.x, before.y);
+	if (NSContainsRect([ds worldFrame], NSIntegralRect(world)) || ![ds ensureCoversWorldRect:world])
+		return NO;
+
+	// Image coordinates count from the canvas's corner, which just moved
+	NSPoint after = [ds origin];
+	CGFloat dx = before.x - after.x, dy = before.y - after.y;
+	clippingRect = NSOffsetRect(clippingRect, dx, dy);
+	liftedRect = NSOffsetRect(liftedRect, dx, dy);
+	shapeRect = NSOffsetRect(shapeRect, dx, dy);
+	resizeStart = NSOffsetRect(resizeStart, dx, dy);
+	oldOrigin.x += dx; oldOrigin.y += dy;
+	previousPoint.x += dx; previousPoint.y += dy;
+	savedPoint.x += dx; savedPoint.y += dy;
+	NSPoint *pts = [lassoPoints mutableBytes];
+	for (NSUInteger i = 0; i < [self lassoCount]; i++)
+	{
+		pts[i].x += dx;
+		pts[i].y += dy;
+	}
+
+	// The canvas as it was before the lift, at the new size, for the undo
+	NSBitmapImageRep *main = [ds mainImage];
+	if (originalImageCopy)
+	{
+		NSBitmapImageRep *copy = nil;
+		[SWImageTools initImageRep:&copy withSize:NSMakeSize([main pixelsWide], [main pixelsHigh])];
+		if (copy)
+		{
+			[SWImageTools drawToImage:copy fromImage:originalImageCopy atPoint:NSMakePoint(dx, dy) withComposition:NO];
+			[originalImageCopy release];
+			originalImageCopy = copy;
+		}
+	}
+	[self useMain:main buffer:[ds bufferImage]];
+	if (isSelected)
+		[self drawNewBorder:nil];
+	return YES;
+}
+
+
 #pragma mark Drawing
 
 - (NSBezierPath *)performDrawAtPoint:(NSPoint)point 

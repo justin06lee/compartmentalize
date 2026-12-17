@@ -991,13 +991,27 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (isPayingAttention && !transitionTimer)
 	{
 		currentPoint = [self imagePointFromEvent:event];
-		[[toolbox currentTool] setFlags:[event modifierFlags]];
-		[[toolbox currentTool] performDrawAtPoint:currentPoint
-									withMainImage:[dataSource mainImage]
-									  bufferImage:[dataSource bufferImage]
-									   mouseEvent:MOUSE_DRAGGED];
+		SWTool *tool = [toolbox currentTool];
+		SWSelectionTool *sel = [tool isKindOfClass:[SWSelectionTool class]] ? (SWSelectionTool *)tool : nil;
+		// A selection can be dragged (or drawn, or stretched) past where the
+		// canvas ends: grow it underneath rather than cut the selection off
+		if (sel && [sel growCanvasToCover:NSMakeRect(currentPoint.x, currentPoint.y, 1, 1)])
+		{
+			currentPoint = [self imagePointFromEvent:event];
+			[self activeLayerDidChange];
+		}
+		[tool setFlags:[event modifierFlags]];
+		[tool performDrawAtPoint:currentPoint
+				   withMainImage:[dataSource mainImage]
+					 bufferImage:[dataSource bufferImage]
+					  mouseEvent:MOUSE_DRAGGED];
+		if (sel && [sel growCanvasToCover:[sel clippingRect]])
+		{
+			currentPoint = [self imagePointFromEvent:event];
+			[self activeLayerDidChange];
+		}
 
-		[self invalidateImageRect:[[toolbox currentTool] invalidRect]];
+		[self invalidateImageRect:[tool invalidRect]];
 		[self followPixelSelection:NO];
 	}
 }
