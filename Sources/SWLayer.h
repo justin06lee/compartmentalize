@@ -77,7 +77,8 @@ typedef struct {
 - (SWObjectInstance *)instanceWithUID:(NSString *)uid;
 - (void)insertInstance:(SWObjectInstance *)instance atIndex:(NSUInteger)index;
 - (void)removeInstance:(SWObjectInstance *)instance;
-- (NSRect)worldRectOfInstance:(SWObjectInstance *)instance;	// NSZeroRect if its object is gone
+- (NSRect)worldRectOfInstance:(SWObjectInstance *)instance;	// the upright rect round it; NSZeroRect if its object is gone
+- (NSRect)baseRectOfInstance:(SWObjectInstance *)instance;	// where it sits before it's turned about its middle
 - (void)drawObjectsInContext:(CGContextRef)ctx worldRect:(NSRect)worldRect;
 
 // Rendering: draw this canvas (its colour, its bitmap, then its boxes' tint)

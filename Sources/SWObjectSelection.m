@@ -20,21 +20,39 @@
 #import "SWObjectSelection.h"
 #import "SWObject.h"
 #import "SWLayer.h"
+#import "SWSelectionTool.h"
+
+NSArray *SWMakeInstanceState(SWObjectInstance *instance, NSPoint origin, CGFloat scale, CGFloat rotation)
+{
+	return [NSArray arrayWithObjects:instance, [NSValue valueWithPoint:origin],
+			[NSNumber numberWithDouble:scale], [NSNumber numberWithDouble:rotation], nil];
+}
 
 NSArray *SWInstanceState(SWObjectInstance *instance)
 {
-	return [NSArray arrayWithObjects:instance, [NSValue valueWithPoint:[instance origin]],
-			[NSNumber numberWithDouble:[instance scale]], nil];
+	return SWMakeInstanceState(instance, [instance origin], [instance scale], [instance rotation]);
 }
 
 static NSPoint SWStateOrigin(NSArray *state)	{ return [[state objectAtIndex:1] pointValue]; }
 static CGFloat SWStateScale(NSArray *state)		{ return [[state objectAtIndex:2] doubleValue]; }
+static CGFloat SWStateRotation(NSArray *state)	{ return [state count] > 3 ? [[state objectAtIndex:3] doubleValue] : 0; }
+
+void SWApplyInstanceState(NSArray *state)
+{
+	SWObjectInstance *i = [state objectAtIndex:0];
+	[i setOrigin:SWStateOrigin(state)];
+	[i setScale:SWStateScale(state)];
+	[i setRotation:SWStateRotation(state)];
+}
 
 static BOOL SWStateDiffers(NSArray *state)
 {
 	SWObjectInstance *i = [state objectAtIndex:0];
-	return !NSEqualPoints([i origin], SWStateOrigin(state)) || [i scale] != SWStateScale(state);
+	return !NSEqualPoints([i origin], SWStateOrigin(state)) || [i scale] != SWStateScale(state)
+		|| [i rotation] != SWCleanRotation(SWStateRotation(state));
 }
+
+static NSPoint SWMiddle(NSRect r)	{ return NSMakePoint(NSMidX(r), NSMidY(r)); }
 
 
 @implementation SWObjectSelection
@@ -221,9 +239,11 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 	SWObjectInstance *one = [self single];
 	if (!one || [self isFollowing])
 		return 0;
-	NSRect r = [canvas worldRectOfInstance:one];
+	NSRect r = [canvas baseRectOfInstance:one];
 	if (NSIsEmptyRect(r))
 		return 0;
+	// The handles turn with it: look where the pointer is on it unturned
+	p = SWTurnPoint(p, SWMiddle(r), -[one rotation]);
 	NSInteger best = 0;
 	CGFloat bestDistance = reach;
 	for (NSInteger c = 1; c <= 4; c++)
@@ -246,7 +266,7 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 		return;
 	[self cancel];
 	resizeCorner = corner;
-	resizeStartRect = [canvas worldRectOfInstance:one];
+	resizeStartRect = [canvas baseRectOfInstance:one];
 	[startStates release];
 	startStates = [[NSArray arrayWithObject:SWInstanceState(one)] retain];
 }
@@ -257,12 +277,14 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 		return;
 	NSArray *s = [startStates objectAtIndex:0];
 	SWObjectInstance *one = [s objectAtIndex:0];
-	CGFloat s0 = SWStateScale(s);
+	CGFloat s0 = SWStateScale(s), turn = SWStateRotation(s);
 
 	// How far along the diagonal from the fixed corner the pointer is: the
-	// shape stays the same, whichever way the pointer strays
-	NSPoint anchor = SWCornerOfRect(resizeStartRect, 5 - resizeCorner);
-	NSPoint from = SWCornerOfRect(resizeStartRect, resizeCorner);
+	// shape stays the same, whichever way the pointer strays. Turned ones
+	// too: the corners are where they show.
+	NSPoint middle = SWMiddle(resizeStartRect);
+	NSPoint anchor = SWTurnPoint(SWCornerOfRect(resizeStartRect, 5 - resizeCorner), middle, turn);
+	NSPoint from = SWTurnPoint(SWCornerOfRect(resizeStartRect, resizeCorner), middle, turn);
 	CGFloat vx = from.x - anchor.x, vy = from.y - anchor.y;
 	CGFloat len2 = vx * vx + vy * vy;
 	if (len2 <= 0)
@@ -271,8 +293,8 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 	CGFloat scale = SWCleanObjectScale(s0 * MAX(f, 1e-3));
 	CGFloat k = scale / s0;
 	CGFloat w = NSWidth(resizeStartRect) * k, h = NSHeight(resizeStartRect) * k;
-	BOOL fromRight = (resizeCorner == 2 || resizeCorner == 4), fromBottom = (resizeCorner == 3 || resizeCorner == 4);
-	NSPoint origin = NSMakePoint(round(fromRight ? anchor.x : anchor.x - w), round(fromBottom ? anchor.y : anchor.y - h));
+	// Its middle is halfway along the new diagonal
+	NSPoint origin = NSMakePoint(round(anchor.x + vx * k / 2 - w / 2), round(anchor.y + vy * k / 2 - h / 2));
 	[one setScale:scale];
 	[one setOrigin:origin];
 }
@@ -293,18 +315,74 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 	return resizeCorner != 0;
 }
 
+
+#pragma mark Turning
+
+- (NSPoint)turnHandleOf:(SWObjectInstance *)one viewScale:(CGFloat)scale
+{
+	NSRect r = [canvas baseRectOfInstance:one];
+	return SWTurnPoint(NSMakePoint(NSMidX(r), NSMinY(r) - (3.0 + kSWTurnStalk) / scale), SWMiddle(r), [one rotation]);
+}
+
+- (BOOL)turnHandleAtWorldPoint:(NSPoint)p reach:(CGFloat)reach viewScale:(CGFloat)scale
+{
+	SWObjectInstance *one = [self single];
+	if (!one || [self isFollowing] || scale <= 0 || NSIsEmptyRect([canvas baseRectOfInstance:one]))
+		return NO;
+	NSPoint k = [self turnHandleOf:one viewScale:scale];
+	return hypot(p.x - k.x, p.y - k.y) <= reach;
+}
+
+- (void)beginTurnAtWorldPoint:(NSPoint)p
+{
+	SWObjectInstance *one = [self single];
+	if (!one)
+		return;
+	[self cancel];
+	NSPoint c = SWMiddle([canvas baseRectOfInstance:one]);
+	turning = YES;
+	turnStart = atan2(p.y - c.y, p.x - c.x);
+	[startStates release];
+	startStates = [[NSArray arrayWithObject:SWInstanceState(one)] retain];
+}
+
+- (void)turnToWorldPoint:(NSPoint)p snapping:(BOOL)snap
+{
+	if (!turning || ![startStates count])
+		return;
+	NSArray *s = [startStates objectAtIndex:0];
+	SWObjectInstance *one = [s objectAtIndex:0];
+	NSPoint c = SWMiddle([canvas baseRectOfInstance:one]);
+	if (hypot(p.x - c.x, p.y - c.y) < 1e-6)
+		return;
+	[one setRotation:SWSnapRotation(SWStateRotation(s) + atan2(p.y - c.y, p.x - c.x) - turnStart, snap)];
+}
+
+- (NSArray *)endTurn
+{
+	if (!turning)
+		return [NSArray array];
+	turning = NO;
+	NSArray *changed = [self changedAmong:startStates];
+	[startStates release];
+	startStates = nil;
+	return changed;
+}
+
+- (BOOL)isTurning
+{
+	return turning;
+}
+
 - (void)cancel
 {
 	for (NSArray *s in startStates)
-	{
-		SWObjectInstance *i = [s objectAtIndex:0];
-		[i setOrigin:SWStateOrigin(s)];
-		[i setScale:SWStateScale(s)];
-	}
+		SWApplyInstanceState(s);
 	[startStates release];
 	startStates = nil;
 	moving = NO;
 	resizeCorner = 0;
+	turning = NO;
 }
 
 
@@ -319,6 +397,54 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 	followStates = [[self statesOf:[self instances]] retain];
 	for (NSArray *s in followStates)
 		[settled setObject:s forKey:[[s objectAtIndex:0] uid]];
+}
+
+// Where they are now is where they follow from, from here on; what's been
+// made undoable so far stays as it is
+- (void)rebaseFollowingAtWorldRect:(NSRect)rect
+{
+	if (!followStates || NSWidth(rect) <= 0 || NSHeight(rect) <= 0)
+		return;
+	NSMutableArray *now = [NSMutableArray array];
+	for (NSArray *s in followStates)
+		[now addObject:SWInstanceState([s objectAtIndex:0])];
+	[followStates release];
+	followStates = [now retain];
+	followFrom = rect;
+}
+
+// The selection turned about c: they go round with it, and turn as far
+- (void)followSelectionTurnedBy:(CGFloat)angle aboutWorldPoint:(NSPoint)c
+{
+	for (NSArray *s in followStates)
+	{
+		SWObjectInstance *i = [s objectAtIndex:0];
+		NSSize size = [canvas baseRectOfInstance:i].size;	// its scale doesn't change in a turn
+		NSPoint o = SWStateOrigin(s);
+		NSPoint middle = SWTurnPoint(NSMakePoint(o.x + size.width / 2, o.y + size.height / 2), c, angle);
+		[i setOrigin:NSMakePoint(round(middle.x - size.width / 2), round(middle.y - size.height / 2))];
+		[i setRotation:SWStateRotation(s) + angle];
+	}
+}
+
+- (void)followSelectionTool:(SWSelectionTool *)tool origin:(NSPoint)origin
+{
+	if (!followStates || ![tool isSelected])
+		return;
+	NSRect rect = NSOffsetRect([tool clippingRect], origin.x, origin.y);
+	if ([tool isTurning] || followTurning)
+	{
+		// A turn starts from wherever moving and resizing have left them
+		if (!followTurning)
+			[self rebaseFollowingAtWorldRect:followFrom];
+		NSPoint c = [tool turnCentre];
+		[self followSelectionTurnedBy:[tool turnAngle] aboutWorldPoint:NSMakePoint(c.x + origin.x, c.y + origin.y)];
+		followTurning = [tool isTurning];
+		if (!followTurning)
+			[self rebaseFollowingAtWorldRect:rect];		// let go: resizing and moving carry on from here
+	}
+	else
+		[self followSelectionToWorldRect:rect];
 }
 
 - (void)followSelectionToWorldRect:(NSRect)rect
@@ -358,6 +484,7 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 	[followStates release];
 	followStates = nil;
 	[settled removeAllObjects];
+	followTurning = NO;
 }
 
 - (BOOL)isFollowing
@@ -377,27 +504,45 @@ static NSPoint SWCornerOfRect(NSRect r, NSInteger c)
 	CGContextSaveGState(ctx);
 	CGContextSetStrokeColorWithColor(ctx, color);
 	CGContextSetLineWidth(ctx, 1.5 / scale);
+	BOOL withHandles = handles && [list count] == 1 && ![self isFollowing];
 	for (SWObjectInstance *i in list)
 	{
-		NSRect r = NSInsetRect([canvas worldRectOfInstance:i], -3.0 / scale, -3.0 / scale);
+		// Turned with it, about its middle
+		NSRect base = [canvas baseRectOfInstance:i];
+		if (NSIsEmptyRect(base))
+			continue;
+		NSRect r = NSInsetRect(base, -3.0 / scale, -3.0 / scale);
+		NSPoint a = SWTurnPoint(NSMakePoint(1, 0), NSZeroPoint, [i rotation]);
+		CGContextSaveGState(ctx);
+		CGContextTranslateCTM(ctx, NSMidX(r), NSMidY(r));
+		CGContextConcatCTM(ctx, CGAffineTransformMake(a.x, a.y, -a.y, a.x, 0, 0));
+		CGContextTranslateCTM(ctx, -NSMidX(r), -NSMidY(r));
 		CGPathRef path = CGPathCreateWithRoundedRect(NSRectToCGRect(r), 3.0 / scale, 3.0 / scale, NULL);
 		CGContextAddPath(ctx, path);
 		CGContextStrokePath(ctx);
 		CGPathRelease(path);
-	}
-	if (handles && [list count] == 1 && ![self isFollowing])
-	{
-		// Corner handles: white squares edged in the accent colour
-		NSRect r = NSInsetRect([canvas worldRectOfInstance:[list objectAtIndex:0]], -3.0 / scale, -3.0 / scale);
-		CGFloat h = handleSize / scale;
-		for (NSInteger c = 1; c <= 4; c++)
+		if (withHandles)
 		{
-			NSPoint k = SWCornerOfRect(r, c);
-			CGRect box = CGRectMake(k.x - h / 2, k.y - h / 2, h, h);
+			// The turning handle: a round one on a stalk above the middle
+			CGFloat h = handleSize / scale;
+			CGPoint top = CGPointMake(NSMidX(r), NSMinY(r)), knob = CGPointMake(top.x, top.y - kSWTurnStalk / scale);
+			CGContextMoveToPoint(ctx, top.x, top.y);
+			CGContextAddLineToPoint(ctx, knob.x, knob.y);
+			CGContextStrokePath(ctx);
+			CGRect dot = CGRectMake(knob.x - h * 0.6, knob.y - h * 0.6, h * 1.2, h * 1.2);
 			CGContextSetGrayFillColor(ctx, 1.0, 1.0);
-			CGContextFillRect(ctx, box);
-			CGContextStrokeRect(ctx, box);
+			CGContextFillEllipseInRect(ctx, dot);
+			CGContextStrokeEllipseInRect(ctx, dot);
+			// Corner handles: white squares edged in the accent colour
+			for (NSInteger c = 1; c <= 4; c++)
+			{
+				NSPoint k = SWCornerOfRect(r, c);
+				CGRect box = CGRectMake(k.x - h / 2, k.y - h / 2, h, h);
+				CGContextFillRect(ctx, box);
+				CGContextStrokeRect(ctx, box);
+			}
 		}
+		CGContextRestoreGState(ctx);
 	}
 	CGContextRestoreGState(ctx);
 }

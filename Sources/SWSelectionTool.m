@@ -22,6 +22,7 @@
 #import "SWDocument.h"
 #import "SWPaintView.h"
 #import "SWImageDataSource.h"
+#import "SWObject.h"
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
@@ -264,6 +265,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	deltax = deltay = 0;
 	liftedRect = r;
 	isSelected = YES;
+	[self forgetTurning];
 }
 
 - (void)startMarching
@@ -547,10 +549,37 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	return 8.0 / (scale > 0 ? scale : 1.0);
 }
 
+// The turning handle stands this far above the selection
+- (CGFloat)turnStalk
+{
+	return [self handleSize] * 2.75;
+}
+
 - (NSRect)redrawRectForSelection
 {
 	CGFloat h = [self handleSize];
-	return NSInsetRect(clippingRect, -h - 2, -h - 2);
+	if (turning)
+	{
+		// Mid-turn: wherever the corners and the handle can swing to
+		NSSize s = [self turnBaseSize];
+		CGFloat reach = MAX(hypot(s.width, s.height) / 2, turnReach) + h + 2;
+		return NSIntegralRect(NSMakeRect(turnCentre.x - reach, turnCentre.y - reach, 2 * reach, 2 * reach));
+	}
+	// Room for the corner handles, and the turning handle above (the
+	// canvas's y runs down the screen, so above is the low side)
+	NSRect r = NSInsetRect(clippingRect, -h - 2, -h - 2);
+	if (isSelected)
+	{
+		CGFloat up = [self turnStalk] + h;
+		r.origin.y -= up;
+		r.size.height += up;
+	}
+	return r;
+}
+
+- (NSPoint)turnHandle
+{
+	return NSMakePoint(NSMidX(clippingRect), NSMinY(clippingRect) - [self turnStalk]);
 }
 
 - (NSPoint)corner:(NSInteger)c ofRect:(NSRect)r
@@ -559,9 +588,16 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	return NSMakePoint((c == 2 || c == 4) ? NSMaxX(r) : NSMinX(r), (c >= 3) ? NSMaxY(r) : NSMinY(r));
 }
 
+// 1 to 4: a corner; 5: the turning handle; 0: none
 - (NSInteger)handleAtPoint:(NSPoint)p
 {
 	CGFloat reach = [self handleSize] * 0.75 + 1;
+#if TARGET_OS_IPHONE
+	reach = MAX(reach, [self handleSize] * 1.75);	// a fingertip, not a pointer
+#endif
+	NSPoint knob = [self turnHandle];
+	if (hypot(p.x - knob.x, p.y - knob.y) <= reach + 1)
+		return 5;
 	for (NSInteger c = 1; c <= 4; c++)
 	{
 		NSPoint q = [self corner:c ofRect:clippingRect];
@@ -648,6 +684,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		selectedImage = [(shouldOmitBackground ? with : sans) retain];
 		oldOrigin = clippingRect.origin;
 		deltax = deltay = 0;
+		[self forgetTurning];	// a new shape to turn from
 	} else {
 		[sans release];
 		[with release];
@@ -655,6 +692,180 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	[resizeSans release]; resizeSans = nil;
 	[resizeWith release]; resizeWith = nil;
 	resizeCorner = 0;
+	[self drawNewBorder:nil];
+}
+
+
+#pragma mark Turning
+
+- (void)forgetTurning
+{
+	[turnSans release]; turnSans = nil;
+	[turnWith release]; turnWith = nil;
+	[turnOutline release]; turnOutline = nil;
+	turnBaked = turnNow = turnFrom = 0;
+	turnSlip = NSZeroPoint;
+	turning = NO;
+}
+
+- (BOOL)isTurning
+{
+	return turning;
+}
+
+- (CGFloat)turnAngle
+{
+	return turnNow - turnFrom;
+}
+
+- (NSPoint)turnCentre
+{
+	return turnCentre;
+}
+
+- (NSSize)turnBaseSize
+{
+	return turnSans ? NSMakeSize([turnSans pixelsWide], [turnSans pixelsHigh]) : clippingRect.size;
+}
+
+// The upright rect, on whole pixels, round a w by h selection turned by
+// angle about c
+- (NSRect)rectForSize:(NSSize)size turnedBy:(CGFloat)angle about:(NSPoint)c
+{
+	NSRect b = SWTurnedBounds(NSMakeRect(0, 0, size.width, size.height), angle);
+	CGFloat w = MAX(1, ceil(NSWidth(b) - 1e-6)), h = MAX(1, ceil(NSHeight(b) - 1e-6));
+	return NSMakeRect(round(c.x - w / 2), round(c.y - h / 2), w, h);
+}
+
+// image, turned by angle about its middle, in the middle of a bitmap of size
+- (NSBitmapImageRep *)newImage:(NSBitmapImageRep *)image turnedBy:(CGFloat)angle size:(NSSize)size
+{
+	NSBitmapImageRep *out = nil;
+	[SWImageTools initImageRep:&out withSize:size];
+	if (!out) {
+		return nil;
+	}
+	[SWImageTools clearImage:out];
+	CGImageRef cg = [image CGImage];
+	if (cg)
+	{
+		SWLockFocus(out);
+		CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+		NSPoint a = SWTurnPoint(NSMakePoint(1, 0), NSZeroPoint, angle);	// exact at the quarter turns
+		CGFloat w = [image pixelsWide], h = [image pixelsHigh];
+		CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+		CGContextTranslateCTM(ctx, size.width / 2, size.height / 2);
+		CGContextConcatCTM(ctx, CGAffineTransformMake(a.x, a.y, -a.y, a.x, 0, 0));
+		CGContextDrawImage(ctx, CGRectMake(-w / 2, -h / 2, w, h), cg);
+		SWUnlockFocus(out);
+	}
+	return out;
+}
+
+- (void)beginTurnAtPoint:(NSPoint)p
+{
+	NSPoint c = NSMakePoint(NSMidX(clippingRect), NSMidY(clippingRect));
+	if (!turnSans || !turnWith || !turnOutline)
+	{
+		// The first turn of this shape: keep it as it is now to turn from
+		[self forgetTurning];
+		turnSans = [self newSnapshotOf:selImageSansTransparency ? selImageSansTransparency : selectedImage];
+		turnWith = [self newSnapshotOf:selImageWithTransparency ? selImageWithTransparency : selectedImage];
+		if (!turnSans || !turnWith) {
+			[self forgetTurning];
+			return;
+		}
+		NSMutableData *outline = [NSMutableData data];
+		if (lassoPoints && [self lassoCount] >= 3 && NSWidth(shapeRect) > 0 && NSHeight(shapeRect) > 0)
+		{
+			CGFloat sx = NSWidth(clippingRect) / NSWidth(shapeRect), sy = NSHeight(clippingRect) / NSHeight(shapeRect);
+			const NSPoint *pts = [lassoPoints bytes];
+			for (NSUInteger i = 0; i < [self lassoCount]; i++)
+			{
+				NSPoint q = NSMakePoint(NSMinX(clippingRect) + (pts[i].x - NSMinX(shapeRect)) * sx - c.x,
+										NSMinY(clippingRect) + (pts[i].y - NSMinY(shapeRect)) * sy - c.y);
+				[outline appendBytes:&q length:sizeof(NSPoint)];
+			}
+		}
+		else
+		{
+			CGFloat w = NSWidth(clippingRect) / 2, h = NSHeight(clippingRect) / 2;
+			NSPoint corners[4] = { { -w, -h }, { w, -h }, { w, h }, { -w, h } };
+			[outline appendBytes:corners length:sizeof(corners)];
+		}
+		turnOutline = [outline retain];
+	}
+	// The same middle as last time, so turning back lands where it began
+	c.x += turnSlip.x;
+	c.y += turnSlip.y;
+	turning = YES;
+	turnCentre = c;
+	turnFrom = turnNow = turnBaked;
+	NSPoint knob = [self turnHandle];
+	turnReach = hypot(knob.x - c.x, knob.y - c.y);
+	turnGrab = atan2(p.y - c.y, p.x - c.x);
+}
+
+// Drag the handle round the middle: it catches on the quarter turns, and
+// Shift goes in steps of 15°
+- (void)turnToPoint:(NSPoint)p
+{
+	if (hypot(p.x - turnCentre.x, p.y - turnCentre.y) < 1e-6)
+		return;
+	CGFloat turned = remainder(atan2(p.y - turnCentre.y, p.x - turnCentre.x) - turnGrab, 2 * M_PI);
+	NSRect previous = [self redrawRectForSelection];
+	turnNow = SWSnapRotation(turnFrom + turned, (flags & NSEventModifierFlagShift) != 0);
+	clippingRect = [self rectForSize:[self turnBaseSize] turnedBy:turnNow about:turnCentre];
+	[super addRectToRedrawRect:NSUnionRect(previous, [self redrawRectForSelection])];
+	[self drawNewBorder:nil];
+}
+
+- (void)endTurn
+{
+	if (!turning)
+		return;
+	turning = NO;
+	if (turnNow != turnBaked)
+	{
+		NSBitmapImageRep *sans = [self newImage:turnSans turnedBy:turnNow size:clippingRect.size];
+		NSBitmapImageRep *with = [self newImage:turnWith turnedBy:turnNow size:clippingRect.size];
+		if (sans && with)
+		{
+			[selectedImage release];
+			[selImageSansTransparency release];
+			[selImageWithTransparency release];
+			selImageSansTransparency = sans;
+			selImageWithTransparency = with;
+			selectedImage = [(shouldOmitBackground ? with : sans) retain];
+			turnBaked = turnNow;
+		}
+		else
+		{
+			[sans release];
+			[with release];
+			turnNow = turnBaked;
+			clippingRect = [self rectForSize:[self turnBaseSize] turnedBy:turnBaked about:turnCentre];
+		}
+	}
+	oldOrigin = clippingRect.origin;
+	deltax = deltay = 0;
+
+	// The outline turns with it, and follows it from here like a freehand one
+	NSPoint middle = NSMakePoint(NSMidX(clippingRect), NSMidY(clippingRect));
+	turnSlip = NSMakePoint(turnCentre.x - middle.x, turnCentre.y - middle.y);
+	NSMutableData *outline = [NSMutableData data];
+	const NSPoint *pts = [turnOutline bytes];
+	for (NSUInteger i = 0; i < [turnOutline length] / sizeof(NSPoint); i++)
+	{
+		NSPoint q = SWTurnPoint(pts[i], NSZeroPoint, turnBaked);
+		q.x += middle.x;
+		q.y += middle.y;
+		[outline appendBytes:&q length:sizeof(NSPoint)];
+	}
+	[lassoPoints release];
+	lassoPoints = [outline retain];
+	shapeRect = clippingRect;
+	[super addRectToRedrawRect:[self redrawRectForSelection]];
 	[self drawNewBorder:nil];
 }
 
@@ -671,6 +882,28 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		[[NSColor darkGrayColor] setFill];
 		NSFrameRectWithWidth(r, line);
 	}
+	[self drawTurnHandleAt:[self turnHandle] from:NSMakePoint(NSMidX(clippingRect), NSMinY(clippingRect))];
+}
+
+// The turning handle: a round one, on a stalk from the selection's edge
+- (void)drawTurnHandleAt:(NSPoint)knob from:(NSPoint)foot
+{
+	CGFloat h = [self handleSize];
+	CGFloat line = MAX(1, round(1.0 / MAX(0.01, [[document paintView] scaleFactor])));
+	[[NSColor darkGrayColor] set];
+	NSBezierPath *stalk = [NSBezierPath bezierPath];
+	[stalk moveToPoint:NSMakePoint(foot.x + 0.5, foot.y + 0.5)];
+	[stalk lineToPoint:NSMakePoint(knob.x + 0.5, knob.y + 0.5)];
+	[stalk setLineWidth:line];
+	[stalk stroke];
+	NSBezierPath *dot = [NSBezierPath bezierPath];
+	[dot appendBezierPathWithOvalInRect:NSMakeRect(knob.x - h * 0.6, knob.y - h * 0.6, h * 1.2, h * 1.2)];
+	[dot setLineWidth:line];
+	[[NSGraphicsContext currentContext] setShouldAntialias:YES];
+	[[NSColor whiteColor] setFill];
+	[dot fill];
+	[dot stroke];
+	[[NSGraphicsContext currentContext] setShouldAntialias:NO];
 }
 
 
@@ -681,7 +914,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	SWImageDataSource *ds = [document dataSource];
 	if (!ds || !_mainImage)
 		return NO;
-	if (isSelected || movingSelection || resizeCorner)
+	if (isSelected || movingSelection || resizeCorner || turning)
 		r = NSUnionRect(r, [self redrawRectForSelection]);
 	NSPoint before = [ds origin];
 	NSRect world = NSOffsetRect(NSInsetRect(r, -64, -64), before.x, before.y);
@@ -708,6 +941,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	liftedRect = NSOffsetRect(liftedRect, dx, dy);
 	shapeRect = NSOffsetRect(shapeRect, dx, dy);
 	resizeStart = NSOffsetRect(resizeStart, dx, dy);
+	turnCentre.x += dx; turnCentre.y += dy;
 	oldOrigin.x += dx; oldOrigin.y += dy;
 	previousPoint.x += dx; previousPoint.y += dy;
 	savedPoint.x += dx; savedPoint.y += dy;
@@ -763,12 +997,24 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 		animationTimer = nil;
 	}
 	
-	// Resizing by a corner handle
-	if (isSelected && event == MOUSE_DOWN && !resizeCorner)
+	// Turning by the handle above it, or resizing by a corner handle
+	if (isSelected && event == MOUSE_DOWN && !resizeCorner && !turning)
 	{
 		NSInteger c = [self handleAtPoint:point];
-		if (c)
+		if (c == 5)
+			[self beginTurnAtPoint:point];
+		else if (c)
 			[self beginResizeFromCorner:c];
+	}
+	if (turning)
+	{
+		if (event != MOUSE_DOWN)
+			[self turnToPoint:point];
+		if (event == MOUSE_UP) {
+			[self endTurn];
+			[self startMarching];
+		}
+		return nil;
 	}
 	if (resizeCorner)
 	{
@@ -905,6 +1151,46 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 			[SWImageTools clearImage:_bufferImage];
 		}
 		SWLockFocus(_bufferImage);
+		if (turning)
+		{
+			// Mid-turn: the pixels as they were, turned about the middle, with
+			// the outline and the handle going round with them
+			CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+			NSBitmapImageRep *image = shouldOmitBackground ? turnWith : turnSans;
+			NSPoint a = SWTurnPoint(NSMakePoint(1, 0), NSZeroPoint, turnNow);
+			CGContextSaveGState(ctx);
+			CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+			CGContextTranslateCTM(ctx, turnCentre.x, turnCentre.y);
+			CGContextConcatCTM(ctx, CGAffineTransformMake(a.x, a.y, -a.y, a.x, 0, 0));
+			CGContextDrawImage(ctx, CGRectMake(-[image pixelsWide] / 2.0, -[image pixelsHigh] / 2.0, [image pixelsWide], [image pixelsHigh]), [image CGImage]);
+			CGContextRestoreGState(ctx);
+
+			NSBezierPath *p = [NSBezierPath bezierPath];
+			const NSPoint *pts = [turnOutline bytes];
+			for (NSUInteger i = 0; i < [turnOutline length] / sizeof(NSPoint); i++)
+			{
+				NSPoint q = SWTurnPoint(pts[i], NSZeroPoint, turnNow);
+				q = NSMakePoint(turnCentre.x + q.x + 0.5, turnCentre.y + q.y + 0.5);
+				if (i == 0)
+					[p moveToPoint:q];
+				else
+					[p lineToPoint:q];
+			}
+			[p closePath];
+			[p setLineWidth:1.0];
+			[p setLineDash:dottedLineArray count:2 phase:dottedLineOffset];
+			[[NSGraphicsContext currentContext] setShouldAntialias:NO];
+			[[NSColor darkGrayColor] setStroke];
+			[p stroke];
+			// The handle swings from straight up by as far as this drag has gone
+			NSPoint up = SWTurnPoint(NSMakePoint(0, -1), NSZeroPoint, turnNow - turnFrom);
+			[self drawTurnHandleAt:NSMakePoint(turnCentre.x + up.x * turnReach, turnCentre.y + up.y * turnReach)
+							  from:NSMakePoint(turnCentre.x + up.x * (turnReach - [self turnStalk]), turnCentre.y + up.y * (turnReach - [self turnStalk]))];
+			SWUnlockFocus(_bufferImage);
+			lastDrawnRect = currentDrawRect;
+			[[document paintView] refreshImage:self];
+			return;
+		}
 		if (resizeCorner)
 		{
 			// Mid-resize: the pixels stretched to the new rectangle
@@ -988,6 +1274,8 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	lassoing = NO;
 	if (resizeCorner)
 		[self endResize];
+	if (turning)
+		[self endTurn];
 	[super tieUpLooseEnds];
 	
 	if (animationTimer) 
@@ -1065,6 +1353,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	[lassoPoints release];
 	lassoPoints = nil;
 	shapeRect = NSZeroRect;
+	[self forgetTurning];
 	
 	[_mainImage release];
 	_mainImage = nil;
@@ -1089,6 +1378,7 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	liftedRect = NSZeroRect;	// nothing was lifted off the canvas
 	isSelected = YES;
 	movingSelection = NO;
+	[self forgetTurning];
 	[super addRectToRedrawRect:[self redrawRectForSelection]];
 	[self drawNewBorder:nil];
 	[self startMarching];
@@ -1154,6 +1444,9 @@ static inline BOOL SWIsBlank(uint32_t px, BOOL background, uint32_t blank)
 	[selImageSansTransparency release];
 	[resizeSans release];
 	[resizeWith release];
+	[turnSans release];
+	[turnWith release];
+	[turnOutline release];
 	[lassoPoints release];
 	[_mainImage release];
 	[_bufferImage release];

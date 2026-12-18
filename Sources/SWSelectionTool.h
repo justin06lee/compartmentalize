@@ -48,6 +48,22 @@
 	NSBitmapImageRep *resizeSans;
 	NSBitmapImageRep *resizeWith;
 
+	// Turning by the round handle above it. The pixels and the outline are
+	// kept as they were before any turning (while it's only turned and
+	// moved), so turning twice doesn't blur twice, and turning back gives
+	// the drawing back exactly.
+	BOOL turning;
+	NSBitmapImageRep *turnSans;		// unturned
+	NSBitmapImageRep *turnWith;
+	NSData *turnOutline;			// unturned outline, as points from its middle
+	CGFloat turnBaked;				// how far the selection is turned from those
+	CGFloat turnNow;				// ...and how far this drag has it
+	CGFloat turnFrom;				// turnBaked when this drag (or the last one) began
+	CGFloat turnGrab;				// the angle the pointer was at, from the middle, when the drag began
+	NSPoint turnCentre;				// the middle it turns about (image coordinates)
+	NSPoint turnSlip;				// ...which can be half a pixel off the middle of the rect round it
+	CGFloat turnReach;				// how far from the middle the handle is, mid-drag
+
 	// Freehand (lasso) selections: the outline's points in image coordinates
 	// as it was drawn, and the rect it was cut from, so the outline follows
 	// the selection when it's moved or resized
@@ -69,7 +85,13 @@ extern NSString * const SWSelectionWillSettleNotification;
 - (BOOL)isSelected;
 - (NSRect)clippingRect;
 - (NSRect)liftedRect;
-- (BOOL)isOnSelection:(NSPoint)imagePoint;	// inside it, or on a corner handle
+- (BOOL)isOnSelection:(NSPoint)imagePoint;	// inside it, or on one of its handles
+// Being turned by its handle right now; how far this drag (or the last one)
+// has turned it, and about which point (image coordinates)
+- (BOOL)isTurning;
+- (CGFloat)turnAngle;
+- (NSPoint)turnCentre;
+- (NSPoint)turnHandle;						// where the turning handle is (image coordinates)
 - (NSBitmapImageRep *)selectedImage;
 - (NSBitmapImageRep *)inkImage;		// just the drawing, on clear, whatever the ink-only setting
 // A pasted or dropped image, already in the canvas's (flipped) layout, as a

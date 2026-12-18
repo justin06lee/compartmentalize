@@ -189,10 +189,11 @@ extern NSString * const kSWCanvasDocumentType;
 - (IBAction)finishEditingObject:(id)sender;		// back where you were, every copy updated
 - (SWObject *)editingObject;
 - (void)objectsChanged;
-- (void)setInstanceStates:(NSArray *)states onCanvas:(SWLayer *)canvas;	// [instance, origin, scale] each; undoable
+- (void)setInstanceStates:(NSArray *)states onCanvas:(SWLayer *)canvas;	// [instance, origin, scale, rotation] each; undoable
 - (void)commitInstanceChanges:(NSArray *)before onCanvas:(SWLayer *)canvas actionName:(NSString *)name;	// already changed on screen
 - (void)removeInstances:(NSArray *)list fromCanvas:(SWLayer *)canvas;	// undoable, one step
 - (IBAction)resetObjectSize:(id)sender;		// the picked copies back to their drawing's own size
+- (IBAction)straightenObject:(id)sender;	// ...and the right way up again
 - (void)gatherObjectsIntoSelection;			// a drawn selection takes in the copies inside it
 - (void)copyObjectInstance:(SWObjectInstance *)instance;
 - (void)copyObjectInstances:(NSArray *)list relativeTo:(const NSPoint *)anchor addingToPasteboard:(BOOL)adding;

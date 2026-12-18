@@ -309,11 +309,76 @@ static NSBitmapImageRep *SWNewCanvasBitmap(NSBitmapImageRep *from)
 @end
 
 
-NSRect SWInstanceRect(SWObjectInstance *instance, SWObject *object)
+NSRect SWInstanceBaseRect(SWObjectInstance *instance, SWObject *object)
 {
 	NSSize s = [object size];
 	CGFloat k = [instance scale];
 	return (NSRect) { [instance origin], NSMakeSize(s.width * k, s.height * k) };
+}
+
+
+NSRect SWInstanceRect(SWObjectInstance *instance, SWObject *object)
+{
+	return SWTurnedBounds(SWInstanceBaseRect(instance, object), [instance rotation]);
+}
+
+
+// Sines and cosines that are exactly 0 and ±1 at the quarter turns, so a
+// quarter turn moves pixels onto pixels
+static void SWSinCos(CGFloat angle, CGFloat *sn, CGFloat *cs)
+{
+	CGFloat s = sin(angle), c = cos(angle);
+	if (fabs(s) < 1e-9) { s = 0; c = c < 0 ? -1 : 1; }
+	if (fabs(c) < 1e-9) { c = 0; s = s < 0 ? -1 : 1; }
+	*sn = s;
+	*cs = c;
+}
+
+
+NSPoint SWTurnPoint(NSPoint p, NSPoint c, CGFloat angle)
+{
+	if (angle == 0)
+		return p;
+	CGFloat s, k;
+	SWSinCos(angle, &s, &k);
+	CGFloat x = p.x - c.x, y = p.y - c.y;
+	return NSMakePoint(c.x + x * k - y * s, c.y + x * s + y * k);
+}
+
+
+NSRect SWTurnedBounds(NSRect r, CGFloat angle)
+{
+	if (angle == 0 || NSIsEmptyRect(r))
+		return r;
+	CGFloat s, k;
+	SWSinCos(angle, &s, &k);
+	CGFloat w = NSWidth(r) * fabs(k) + NSHeight(r) * fabs(s), h = NSWidth(r) * fabs(s) + NSHeight(r) * fabs(k);
+	return NSMakeRect(NSMidX(r) - w / 2, NSMidY(r) - h / 2, w, h);
+}
+
+
+CGFloat SWCleanRotation(double angle)
+{
+	if (!isfinite(angle))
+		return 0;
+	angle = remainder(angle, 2 * M_PI);		// -π…π
+	double quarter = round(angle / M_PI_2) * M_PI_2;
+	if (fabs(angle - quarter) < 1e-6)
+		angle = quarter;
+	if (angle <= -M_PI)
+		angle = M_PI;
+	return (CGFloat)(angle == 0 ? 0 : angle);	// no -0
+}
+
+
+CGFloat SWSnapRotation(double angle, BOOL toSteps)
+{
+	if (!isfinite(angle))
+		return 0;
+	if (toSteps)
+		return (CGFloat)(round(angle / (M_PI / 12)) * (M_PI / 12));
+	double quarter = round(angle / M_PI_2) * M_PI_2;
+	return (CGFloat)(fabs(angle - quarter) < 2.5 * M_PI / 180 ? quarter : angle);
 }
 
 
@@ -343,10 +408,16 @@ CGFloat SWCleanObjectScale(double scale)
 @synthesize objectUID;
 @synthesize origin;
 @synthesize scale;
+@synthesize rotation;
 
 - (void)setScale:(CGFloat)s
 {
 	scale = SWCleanObjectScale(s);
+}
+
+- (void)setRotation:(CGFloat)r
+{
+	rotation = SWCleanRotation(r);
 }
 
 - (id)initWithObjectUID:(NSString *)objectID origin:(NSPoint)o
@@ -377,6 +448,8 @@ CGFloat SWCleanObjectScale(double scale)
 							  [NSNumber numberWithDouble:origin.x], @"x", [NSNumber numberWithDouble:origin.y], @"y", nil];
 	if (scale != 1.0)
 		[d setObject:[NSNumber numberWithDouble:scale] forKey:@"scale"];	// left out at 1, as files before it had
+	if (rotation != 0)
+		[d setObject:[NSNumber numberWithDouble:rotation] forKey:@"rotation"];	// and at 0, likewise
 	return d;
 }
 
@@ -397,6 +470,9 @@ CGFloat SWCleanObjectScale(double scale)
 	id s = [dict objectForKey:@"scale"];
 	if ([s isKindOfClass:[NSNumber class]])
 		[i setScale:[s doubleValue]];
+	id r = [dict objectForKey:@"rotation"];
+	if ([r isKindOfClass:[NSNumber class]])
+		[i setRotation:[r doubleValue]];
 	return i;
 }
 

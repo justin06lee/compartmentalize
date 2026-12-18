@@ -232,6 +232,8 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 							action:@selector(showUsesOfSelectedObject:) keyEquivalent:@""];
 		[editMenu addItemWithTitle:NSLocalizedString(@"Object at Its Own Size", nil)
 							action:@selector(resetObjectSize:) keyEquivalent:@""];
+		[editMenu addItemWithTitle:NSLocalizedString(@"Straighten Object", nil)
+							action:@selector(straightenObject:) keyEquivalent:@""];
 		[editMenu addItemWithTitle:NSLocalizedString(@"Rename…", nil)
 							action:@selector(renameSelection:) keyEquivalent:@""];
 	}

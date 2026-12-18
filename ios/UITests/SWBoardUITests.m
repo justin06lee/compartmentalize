@@ -186,6 +186,26 @@
 	XCTAssertGreaterThan(after.size.width, before.size.width * 1.3, @"dragging the corner didn't make it bigger (%.0f → %.0f)", before.size.width, after.size.width);
 	[self snap:@"object-resized"];
 
+	// The round handle above it turns it: dragged from straight up round to
+	// the right, a quarter turn. Its menu can then put it upright again.
+	XCUIElement *turning = [[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Object 1"] firstMatch];
+	CGRect upright = [turning frame];
+	CGFloat reach = upright.size.height / 2 + 25;
+	XCUICoordinate *middle = [turning coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)];
+	[[middle coordinateWithOffset:CGVectorMake(0, -reach)] pressForDuration:0.05
+													 thenDragToCoordinate:[middle coordinateWithOffset:CGVectorMake(reach, 0)]
+															 withVelocity:300 thenHoldForDuration:0.05];
+	[NSThread sleepForTimeInterval:0.4];
+	[self snap:@"object-turned"];
+	CGRect turned = [[[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Object 1"] firstMatch] frame];
+	[[[app buttons] objectForKeyedSubscript:@"Object Options"] tap];
+	XCUIElement *straighten = [[app buttons] objectForKeyedSubscript:@"Straighten"];
+	XCTAssertTrue([straighten waitForExistenceWithTimeout:3], @"dragging the round handle didn't turn the object (%@ → %@)",
+				  NSStringFromCGRect(upright), NSStringFromCGRect(turned));
+	[straighten tap];
+	[NSThread sleepForTimeInterval:0.5];
+	[self snap:@"object-straightened"];
+
 	// Renaming it, from its menu
 	[[[app buttons] objectForKeyedSubscript:@"Object Options"] tap];
 	XCUIElement *rename = [[app buttons] objectForKeyedSubscript:@"Rename"];

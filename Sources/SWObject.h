@@ -91,8 +91,9 @@
 {
 	NSString *uid;
 	NSString *objectUID;
-	NSPoint origin;			// world, integral: the copy's top-left
+	NSPoint origin;			// world, integral: the copy's top-left, before any turning
 	CGFloat scale;			// how big it's shown: 1 is the drawing's own size
+	CGFloat rotation;		// how far it's turned about its middle, in radians (clockwise on screen)
 }
 
 - (id)initWithObjectUID:(NSString *)objectID origin:(NSPoint)o;
@@ -101,6 +102,7 @@
 @property (copy) NSString *objectUID;
 @property (assign) NSPoint origin;
 @property (nonatomic, assign) CGFloat scale;	// kept within kSWMinObjectScale…kSWMaxObjectScale
+@property (nonatomic, assign) CGFloat rotation;	// kept within -π…π
 
 - (NSDictionary *)archive;
 + (SWObjectInstance *)instanceWithArchive:(NSDictionary *)dict;
@@ -108,8 +110,25 @@
 @end
 
 
-// Where a placed copy covers, in the world (its object's size times its scale)
+// Where a placed copy sits in the world before it's turned (its object's size
+// times its scale), and the upright rect round it once it is
+NSRect SWInstanceBaseRect(SWObjectInstance *instance, SWObject *object);
 NSRect SWInstanceRect(SWObjectInstance *instance, SWObject *object);
+
+// p turned by angle about c. The world's y runs down the screen, so a
+// positive angle is clockwise there.
+NSPoint SWTurnPoint(NSPoint p, NSPoint c, CGFloat angle);
+
+// The upright rect round r once it's turned by angle about its middle
+NSRect SWTurnedBounds(NSRect r, CGFloat angle);
+
+// An angle that's safe to keep: finite, within -π…π, and exactly a quarter
+// turn when it's as good as one
+CGFloat SWCleanRotation(double angle);
+
+// An angle as dragged: pulled onto the nearest quarter turn when it's within
+// a couple of degrees of one, or onto steps of 15° when snapping
+CGFloat SWSnapRotation(double angle, BOOL toSteps);
 
 // A name as typed, made safe to keep: trimmed, one line, at most 64
 // characters; nil if nothing's left

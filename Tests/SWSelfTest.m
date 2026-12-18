@@ -39,6 +39,8 @@
 #import "SWAccount.h"
 #import "SWCloudLink.h"
 #import "SWObject.h"
+#import "SWObjectSelection.h"
+#import "SWSelectionTool.h"
 #import "SWObjectUses.h"
 #import "SWObjectsPanel.h"
 
@@ -1452,9 +1454,217 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		[t finishEventCycle];
 	}];
 
-	// Names
+	// Turning: the round handle above the one picked object turns it about
+	// its middle (dragged from straight up round to the right: a quarter
+	// turn clockwise, which it catches on exactly)
 	[self then:0.2 do:^{
 		[t check:[[top instances] count] == 2 what:@"objects: (undo takes the paste away)"];
+		[[t view] selectInstance:second];
+		CGFloat vs = [[t view] scaleFactor];
+		[t drag:[t dragFromWorld:NSMakePoint(430, 300 - 25 / vs) to:NSMakePoint(475, 321)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		NSRect r = [top worldRectOfInstance:second];
+		[t check:[second rotation] == (CGFloat)M_PI_2 && NSEqualPoints([second origin], NSMakePoint(400, 300)) && NSEqualRects(r, NSMakeRect(410, 290, 40, 60))
+			 what:[NSString stringWithFormat:@"objects: dragging the round handle turns it about its middle (%.2f°, %@)",
+				   [second rotation] * 180 / M_PI, NSStringFromRect(r)]];
+		[t check:[top instanceAtWorldPoint:NSMakePoint(430, 294) slop:0] == second && [top instanceAtWorldPoint:NSMakePoint(404, 320) slop:0] == nil
+			 what:@"objects: it's picked up where it shows now, not where it used to be"];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"objects-turned"];
+		[[t window] setAlphaValue:0.0];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:[second rotation] == 0 && NSEqualPoints([second origin], NSMakePoint(400, 300)) what:@"objects: undo turns it back"];
+		// With Shift it goes in steps of 15°: let go at about 58°, get 60°
+		CGFloat vs = [[t view] scaleFactor];
+		[t drag:[t dragFromWorld:NSMakePoint(430, 300 - 25 / vs) to:NSMakePoint(470, 295)] flags:NSEventModifierFlagShift];
+	}];
+	[self then:0.2 do:^{
+		[t check:fabs([second rotation] - M_PI / 3) < 1e-9
+			 what:[NSString stringWithFormat:@"objects: with Shift it turns in steps of 15° (%.2f°)", [second rotation] * 180 / M_PI]];
+		// Copied and pasted, the copy's turned too
+		[d copy:nil];
+		[d paste:nil];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWObjectInstance *pasted = [[t view] selectedInstance];
+		[t check:pasted && pasted != second && fabs([pasted rotation] - M_PI / 3) < 1e-9 what:@"objects: a copy of a turned one is turned as far"];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[t view] selectInstance:second];
+		[d straightenObject:nil];
+		[t check:[second rotation] == 0 && [[top instances] count] == 2 what:@"objects: Straighten puts it the right way up"];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:fabs([second rotation] - M_PI / 3) < 1e-9 what:@"objects: (undo of Straighten turns it again)"];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+
+	// Turning a drawn selection by its handle: a bar with a foot at its left
+	// end, a quarter turn clockwise. The foot ends up at the top, on the left.
+	[self then:0.2 do:^{
+		[t check:[second rotation] == 0 what:@"objects: (undo takes the turn away)"];
+		[[t view] selectInstance:nil];
+		[t paintRect:NSMakeRect(250, 300, 80, 20) color:[NSColor blackColor] inDocument:d];
+		[t paintRect:NSMakeRect(250, 320, 20, 10) color:[NSColor blackColor] inDocument:d];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Selection"];
+		[t drag:[t dragFromWorld:NSMakePoint(240, 290) to:NSMakePoint(340, 340)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		SWSelectionTool *sel = (SWSelectionTool *)[[d toolbox] currentTool];
+		NSPoint so = [[d dataSource] origin], knob = [sel turnHandle];
+		[t check:[sel isSelected] && [sel isOnSelection:knob] && fabs(knob.x + so.x - 290) < 1 && knob.y + so.y < 290
+			 what:@"selection: a round handle stands above it"];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"selection-turn-handle"];
+		[[t window] setAlphaValue:0.0];
+		[t drag:[t dragFromWorld:NSMakePoint(knob.x + so.x, knob.y + so.y) to:NSMakePoint(350, 316)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		SWSelectionTool *sel = (SWSelectionTool *)[[d toolbox] currentTool];
+		NSPoint so = [[d dataSource] origin];
+		NSRect r = NSOffsetRect([sel clippingRect], so.x, so.y);
+		[t check:[sel isSelected] && NSEqualRects(r, NSMakeRect(265, 265, 50, 100))
+			 what:[NSString stringWithFormat:@"selection: dragging the handle round turns the selection (%@)", NSStringFromRect(r)]];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"selection-turned"];
+		[[t window] setAlphaValue:0.0];
+		[tc selectToolNamed:@"Brush"];	// puts it down
+		[[t view] activeLayerDidChange];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [top dataSource];
+		NSUInteger bar = SWInkPixels(ds, NSMakeRect(285, 275, 20, 80)), foot = SWInkPixels(ds, NSMakeRect(275, 275, 10, 20));
+		NSUInteger all = SWInkPixels(ds, NSMakeRect(235, 255, 120, 120));
+		[t check:bar == 1600 && foot == 200 && all == 1800
+			 what:[NSString stringWithFormat:@"selection: a quarter turn moves the drawing pixel for pixel, clockwise (bar %lu, foot %lu, all %lu)",
+				   (unsigned long)bar, (unsigned long)foot, (unsigned long)all]];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [top dataSource];
+		[t check:SWInkPixels(ds, NSMakeRect(250, 300, 80, 20)) == 1600 && SWInkPixels(ds, NSMakeRect(250, 320, 20, 10)) == 200
+			 && SWInkPixels(ds, NSMakeRect(235, 255, 120, 120)) == 1800
+			 what:@"selection: one undo turns it back"];
+		// Any other angle: the drawing is still all there, just tilted
+		[tc selectToolNamed:@"Selection"];
+		[t drag:[t dragFromWorld:NSMakePoint(240, 290) to:NSMakePoint(340, 340)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		SWSelectionTool *sel = (SWSelectionTool *)[[d toolbox] currentTool];
+		NSPoint so = [[d dataSource] origin], knob = [sel turnHandle];
+		[t drag:[t dragFromWorld:NSMakePoint(knob.x + so.x, knob.y + so.y) to:NSMakePoint(330, 280)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		// ...and turned again, back the other way, to where it started: the
+		// handle's above it again, and the drawing comes back exactly
+		SWSelectionTool *sel = (SWSelectionTool *)[[d toolbox] currentTool];
+		NSPoint so = [[d dataSource] origin], knob = [sel turnHandle];
+		CGFloat turned = atan2(280 - 315, 330 - 290) + M_PI_2;	// how far the first drag went
+		NSRect r = NSOffsetRect([sel clippingRect], so.x, so.y);
+		[t check:NSWidth(r) > 100 && NSHeight(r) > 50 && fabs(NSMidX(r) - 290) <= 1 && fabs(NSMidY(r) - 315) <= 1
+			 what:[NSString stringWithFormat:@"selection: tilted, it takes up more room about the same middle (%@)", NSStringFromRect(r)]];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"selection-tilted"];
+		[[t window] setAlphaValue:0.0];
+		NSPoint c = NSMakePoint(290, 315);
+		NSPoint back = NSMakePoint(c.x + 60 * cos(-M_PI_2 - turned), c.y + 60 * sin(-M_PI_2 - turned));
+		[t drag:[t dragFromWorld:NSMakePoint(knob.x + so.x, knob.y + so.y) to:back] flags:0];
+	}];
+	[self then:0.2 do:^{
+		SWSelectionTool *sel = (SWSelectionTool *)[[d toolbox] currentTool];
+		NSPoint so = [[d dataSource] origin];
+		NSRect r = NSOffsetRect([sel clippingRect], so.x, so.y);
+		[t check:NSEqualRects(r, NSMakeRect(240, 290, 100, 50))
+			 what:[NSString stringWithFormat:@"selection: turned back, it's the size it was (%@)", NSStringFromRect(r)]];
+		[tc selectToolNamed:@"Brush"];
+		[[t view] activeLayerDidChange];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [top dataSource];
+		[t check:SWInkPixels(ds, NSMakeRect(250, 300, 80, 20)) == 1600 && SWInkPixels(ds, NSMakeRect(250, 320, 20, 10)) == 200
+			 && SWInkPixels(ds, NSMakeRect(235, 255, 120, 120)) == 1800
+			 what:@"selection: turning there and back again loses nothing (no blur from turning twice)"];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+
+	// Objects inside a selection go round with it, and turn as far; moving it
+	// afterwards still carries them; one undo takes it all back
+	[self then:0.2 do:^{
+		[[d undoManager] undo];		// the bar and its foot
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:SWInkPixels([top dataSource], NSMakeRect(235, 255, 120, 120)) == 0 what:@"selection: (the bar is undone)"];
+		[t paintRect:NSMakeRect(380, 360, 20, 20) color:[NSColor blackColor] inDocument:d];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Selection"];
+		[t drag:[t dragFromWorld:NSMakePoint(370, 290) to:NSMakePoint(470, 390)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		SWSelectionTool *sel = (SWSelectionTool *)[[d toolbox] currentTool];
+		NSPoint so = [[d dataSource] origin], knob = [sel turnHandle];
+		[t check:[sel isSelected] && [[[t view] selectedInstances] isEqualToArray:[NSArray arrayWithObject:second]]
+			 what:@"selection: (a selection round a drawing and an object)"];
+		[t drag:[t dragFromWorld:NSMakePoint(knob.x + so.x, knob.y + so.y) to:NSMakePoint(490, 341)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[t check:[second rotation] == (CGFloat)M_PI_2 && NSEqualPoints([second origin], NSMakePoint(410, 330))
+			 what:[NSString stringWithFormat:@"selection: an object inside goes round with it and turns as far (%.1f°, at %.0f,%.0f)",
+				   [second rotation] * 180 / M_PI, [second origin].x, [second origin].y]];
+		[[t window] setAlphaValue:1.0];
+		[t snap:@"selection-turned-with-object"];
+		[[t window] setAlphaValue:0.0];
+		[t drag:[t dragFromWorld:NSMakePoint(420, 340) to:NSMakePoint(430, 340)] flags:0];
+	}];
+	[self then:0.2 do:^{
+		[t check:[second rotation] == (CGFloat)M_PI_2 && NSEqualPoints([second origin], NSMakePoint(420, 330))
+			 what:[NSString stringWithFormat:@"selection: moved after turning, it still carries the object (%.0f,%.0f)", [second origin].x, [second origin].y]];
+		[tc selectToolNamed:@"Brush"];
+		[[t view] activeLayerDidChange];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [top dataSource];
+		[t check:SWInkPixels(ds, NSMakeRect(390, 300, 20, 20)) == 400 && SWInkPixels(ds, NSMakeRect(380, 360, 20, 20)) == 0
+			 && [second rotation] == (CGFloat)M_PI_2
+			 what:@"selection: put down, the drawing and the object stay turned"];
+		[[d undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [top dataSource];
+		[t check:SWInkPixels(ds, NSMakeRect(380, 360, 20, 20)) == 400 && [second rotation] == 0 && NSEqualPoints([second origin], NSMakePoint(400, 300))
+			 what:[NSString stringWithFormat:@"selection: one undo puts the drawing and the object back (%.1f°, %.0f,%.0f)",
+				   [second rotation] * 180 / M_PI, [second origin].x, [second origin].y]];
+		[[d undoManager] undo];		// the little square
+		[t finishEventCycle];
+	}];
+
+	// Names
+	[self then:0.2 do:^{
+		[t check:[[top instances] count] == 2 && SWInkPixels([top dataSource], NSMakeRect(370, 290, 100, 100)) == 0 what:@"objects: (back to two objects and no stray drawing)"];
 		[d renameObject:o to:@"  Cat\n"];
 		[t check:[[o name] isEqualToString:@"Cat"] what:@"objects: an object can be renamed (trimmed to one line)"];
 		[t finishEventCycle];
@@ -1522,8 +1732,7 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		syncB = [[SWBoardSync alloc] initWithDocument:other];
 		[syncA takeBaseline];
 		[syncB takeBaseline];
-		[d setInstanceStates:[NSArray arrayWithObject:[NSArray arrayWithObjects:second, [NSValue valueWithPoint:NSMakePoint(390, 290)],
-														[NSNumber numberWithDouble:1.5], nil]] onCanvas:top];
+		[d setInstanceStates:[NSArray arrayWithObject:SWMakeInstanceState(second, NSMakePoint(390, 290), 1.5, 0.5)] onCanvas:top];
 		[d renamePortal:box to:@"Attic"];
 		[d renameObject:o to:@"Chair"];
 		NSArray *ops = [syncA collectLocalChangesComparingPixels:YES];
@@ -1531,9 +1740,9 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		SWObjectInstance *b2 = [[other rootLayer] instanceWithUID:[second uid]];
 		SWPortal *box2 = [[other rootLayer] portalWithUID:[box uid]];
 		SWObject *o2 = [[[other rootLayer] objectLibrary] objectWithUID:[o uid]];
-		[t check:b2 && [b2 scale] == 1.5 && NSEqualPoints([b2 origin], NSMakePoint(390, 290)) && [[box2 name] isEqualToString:@"Attic"]
+		[t check:b2 && [b2 scale] == 1.5 && [b2 rotation] == 0.5 && NSEqualPoints([b2 origin], NSMakePoint(390, 290)) && [[box2 name] isEqualToString:@"Attic"]
 			 && [[o2 name] isEqualToString:@"Chair"]
-			 what:[NSString stringWithFormat:@"objects: a shared board gets the new size, the box's and the object's names (%lu ops)", (unsigned long)[ops count]]];
+			 what:[NSString stringWithFormat:@"objects: a shared board gets the new size and turn, the box's and the object's names (%lu ops)", (unsigned long)[ops count]]];
 		[t check:[[syncA collectLocalChangesComparingPixels:YES] count] == 0 && [[syncB collectLocalChangesComparingPixels:YES] count] == 0
 			 what:@"objects: ... and nothing echoes back"];
 
@@ -1541,8 +1750,12 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		NSDictionary *file = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
 		SWLayer *again = [SWLayer layerWithArchive:[file objectForKey:@"root"]];
 		SWObjectInstance *b3 = [again instanceWithUID:[second uid]];
-		[t check:b3 && [b3 scale] == 1.5 && [[[again portalWithUID:[box uid]] name] isEqualToString:@"Attic"]
-			 what:@"objects: saving and opening keeps sizes and names"];
+		[t check:b3 && [b3 scale] == 1.5 && [b3 rotation] == 0.5 && [[[again portalWithUID:[box uid]] name] isEqualToString:@"Attic"]
+			 what:@"objects: saving and opening keeps sizes, turns and names"];
+		// Turned back upright, the other board hears that too
+		[d setInstanceStates:[NSArray arrayWithObject:SWMakeInstanceState(second, NSMakePoint(390, 290), 1.5, 0)] onCanvas:top];
+		[syncB applyOps:[syncA collectLocalChangesComparingPixels:YES]];
+		[t check:[b2 rotation] == 0 && [b2 scale] == 1.5 what:@"objects: ...and hears when it's straightened again"];
 
 		[syncA release];
 		[syncB release];

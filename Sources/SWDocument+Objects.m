@@ -229,17 +229,16 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 }
 
 
-// Put placed copies where (and how big) the states say, undoably: each
-// state is [instance, NSValue origin, NSNumber scale]
+// Put placed copies where (and how big, and how far turned) the states say,
+// undoably: each state is [instance, NSValue origin, NSNumber scale, NSNumber
+// rotation]
 - (void)setInstanceStates:(NSArray *)states onCanvas:(SWLayer *)canvas
 {
 	NSMutableArray *before = [NSMutableArray array];
 	for (NSArray *s in states)
 	{
-		SWObjectInstance *i = [s objectAtIndex:0];
-		[before addObject:SWInstanceState(i)];
-		[i setOrigin:[[s objectAtIndex:1] pointValue]];
-		[i setScale:[[s objectAtIndex:2] doubleValue]];
+		[before addObject:SWInstanceState([s objectAtIndex:0])];
+		SWApplyInstanceState(s);
 	}
 	[[canvas undoManager] registerUndoWithTarget:self handler:^(id me) {
 		[me setInstanceStates:before onCanvas:canvas];
@@ -258,10 +257,8 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 	NSMutableArray *after = [NSMutableArray array];
 	for (NSArray *s in before)
 	{
-		SWObjectInstance *i = [s objectAtIndex:0];
-		[after addObject:SWInstanceState(i)];
-		[i setOrigin:[[s objectAtIndex:1] pointValue]];
-		[i setScale:[[s objectAtIndex:2] doubleValue]];
+		[after addObject:SWInstanceState([s objectAtIndex:0])];
+		SWApplyInstanceState(s);
 	}
 	[self setInstanceStates:after onCanvas:canvas];
 	if (name)
@@ -279,6 +276,21 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 }
 
 
+// The picked copies the right way up again, turning about their middles
+- (IBAction)straightenObject:(id)sender
+{
+	NSMutableArray *states = [NSMutableArray array];
+	for (SWObjectInstance *i in [paintView selectedInstances])
+		if ([i rotation] != 0)
+			[states addObject:SWMakeInstanceState(i, [i origin], [i scale], 0)];
+	if (![states count])
+		return;
+	[self setInstanceStates:states onCanvas:currentLayer];
+	[[self undoManager] setActionName:NSLocalizedString(@"Straighten", nil)];
+	[paintView redisplay];
+}
+
+
 // Back to the drawing's own size, staying centred where it is
 - (IBAction)resetObjectSize:(id)sender
 {
@@ -290,9 +302,7 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 		NSRect r = [currentLayer worldRectOfInstance:i];
 		SWObject *o = [[self objectLibrary] objectWithUID:[i objectUID]];
 		NSSize n = [o size];
-		[states addObject:[NSArray arrayWithObjects:i,
-						   [NSValue valueWithPoint:NSMakePoint(round(NSMidX(r) - n.width / 2), round(NSMidY(r) - n.height / 2))],
-						   [NSNumber numberWithDouble:1.0], nil]];
+		[states addObject:SWMakeInstanceState(i, NSMakePoint(round(NSMidX(r) - n.width / 2), round(NSMidY(r) - n.height / 2)), 1.0, [i rotation])];
 	}
 	if (![states count])
 		return;
@@ -318,7 +328,8 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 		NSRect r = [currentLayer worldRectOfInstance:i];
 		if (NSIsEmptyRect(r))
 			continue;
-		if ([sel isOnSelection:NSMakePoint(floor(NSMidX(r) - o.x), floor(NSMidY(r) - o.y))])
+		// Inside the selection itself: its handles reach beyond it
+		if (NSPointInRect(NSMakePoint(floor(NSMidX(r) - o.x), floor(NSMidY(r) - o.y)), [sel clippingRect]))
 			[inside addObject:i];
 	}
 	if (![inside count])
@@ -613,11 +624,19 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 - (void)setImage:(NSBitmapImageRep *)image ofObject:(SWObject *)object shift:(NSPoint)shift
 {
 	NSBitmapImageRep *old = [[[object image] retain] autorelease];
+	NSSize was = [object size];
 	[object setImage:image];
+	NSSize now = [object size];
 	for (NSArray *use in [self usesOfObject:object])
 	{
+		// The drawing's corner moved by shift within the copy, which may be
+		// bigger and turned: its middle moves by where the drawing's middle went
 		SWObjectInstance *i = [use objectAtIndex:1];
-		[i setOrigin:NSMakePoint(round([i origin].x + shift.x * [i scale]), round([i origin].y + shift.y * [i scale]))];
+		CGFloat k = [i scale];
+		NSPoint middle = NSMakePoint([i origin].x + was.width * k / 2, [i origin].y + was.height * k / 2);
+		NSPoint moved = SWTurnPoint(NSMakePoint((shift.x + (now.width - was.width) / 2) * k, (shift.y + (now.height - was.height) / 2) * k),
+									NSZeroPoint, [i rotation]);
+		[i setOrigin:NSMakePoint(round(middle.x + moved.x - now.width * k / 2), round(middle.y + moved.y - now.height * k / 2))];
 	}
 	[[self undoManager] registerUndoWithTarget:self handler:^(id me) {
 		[me setImage:old ofObject:object shift:NSMakePoint(-shift.x, -shift.y)];
@@ -663,7 +682,8 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 		[placed addObject:[NSDictionary dictionaryWithObjectsAndKeys:[object uid], @"object",
 						   [NSNumber numberWithDouble:[i origin].x - from.x], @"x",
 						   [NSNumber numberWithDouble:[i origin].y - from.y], @"y",
-						   [NSNumber numberWithDouble:[i scale]], @"scale", nil]];
+						   [NSNumber numberWithDouble:[i scale]], @"scale",
+						   [NSNumber numberWithDouble:[i rotation]], @"rotation", nil]];
 	}
 	if (![placed count])
 		return;
@@ -788,7 +808,7 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 		if (![p isKindOfClass:[NSDictionary class]])
 			continue;
 		SWObject *o = [byUID objectForKey:[p objectForKey:@"object"]];
-		id x = [p objectForKey:@"x"], y = [p objectForKey:@"y"], k = [p objectForKey:@"scale"];
+		id x = [p objectForKey:@"x"], y = [p objectForKey:@"y"], k = [p objectForKey:@"scale"], turn = [p objectForKey:@"rotation"];
 		if (!o || ![x isKindOfClass:[NSNumber class]] || ![y isKindOfClass:[NSNumber class]]
 			|| !isfinite([x doubleValue]) || !isfinite([y doubleValue]) || fabs([x doubleValue]) > 1e6 || fabs([y doubleValue]) > 1e6)
 			continue;
@@ -796,6 +816,8 @@ static NSString * const kSWObjectsPasteboardType = @"dev.justin06lee.compartment
 																	origin:NSMakePoint(anchor.x + [x doubleValue], anchor.y + [y doubleValue])] autorelease];
 		if ([k isKindOfClass:[NSNumber class]])
 			[i setScale:[k doubleValue]];
+		if ([turn isKindOfClass:[NSNumber class]])
+			[i setRotation:[turn doubleValue]];
 		[self addInstance:i toCanvas:currentLayer atIndex:[[currentLayer instances] count]];
 		[added addObject:i];
 	}

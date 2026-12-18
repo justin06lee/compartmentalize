@@ -702,6 +702,9 @@ static UIView *SWGlass(void)
 		if ([picked scale] != 1.0)
 			[more addObject:[UIAction actionWithTitle:NSLocalizedString(@"Actual Size", nil) image:[UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left"] identifier:nil
 											  handler:^(UIAction *a) { [me->document resetObjectSize:nil]; [me refreshSelectionActions]; }]];
+		if ([picked rotation] != 0)
+			[more addObject:[UIAction actionWithTitle:NSLocalizedString(@"Straighten", nil) image:[UIImage systemImageNamed:@"rotate.left"] identifier:nil
+											  handler:^(UIAction *a) { [me->document straightenObject:nil]; [me refreshSelectionActions]; }]];
 		UIButton *menuButton = [self actionButton:NSLocalizedString(@"Object Options", nil) symbol:@"ellipsis" iconOnly:YES handler:^{}];
 		[menuButton setMenu:[UIMenu menuWithTitle:object ? [object name] : @"" children:more]];
 		[menuButton setShowsMenuAsPrimaryAction:YES];

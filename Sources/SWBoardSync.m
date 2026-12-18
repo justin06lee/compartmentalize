@@ -251,7 +251,7 @@ static NSArray *SWRGBA(NSColor *color)
 	for (SWObjectInstance *i in [canvas instances])
 		[placed addObject:[NSArray arrayWithObjects:[i uid], [i objectUID],
 						   [NSNumber numberWithDouble:[i origin].x], [NSNumber numberWithDouble:[i origin].y],
-						   [NSNumber numberWithDouble:[i scale]], nil]];
+						   [NSNumber numberWithDouble:[i scale]], [NSNumber numberWithDouble:[i rotation]], nil]];
 	NSMutableDictionary *boxNames = [NSMutableDictionary dictionary];
 	for (SWPortal *p in [canvas portals])
 		if ([p uid])
@@ -369,6 +369,10 @@ static NSArray *SWRGBA(NSColor *color)
 				  [e objectAtIndex:2], @"x", [e objectAtIndex:3], @"y", nil];
 		if (op && ([scale doubleValue] != 1.0 || ([before count] > 4 && [[before objectAtIndex:4] doubleValue] != 1.0)))
 			[op setObject:scale forKey:@"s"];
+		// "r", how far it's turned, likewise left out at 0
+		NSNumber *turn = [e count] > 5 ? [e objectAtIndex:5] : nil;
+		if (op && turn && ([turn doubleValue] != 0 || ([before count] > 5 && [[before objectAtIndex:5] doubleValue] != 0)))
+			[op setObject:turn forKey:@"r"];
 		if (op)
 			[ops addObject:op];
 	}
@@ -780,6 +784,8 @@ static NSArray *SWRGBA(NSColor *color)
 		else
 			return;
 		[i setScale:s ? [s doubleValue] : 1.0];
+		NSNumber *turn = SWNum(op, @"r");
+		[i setRotation:turn ? [turn doubleValue] : 0];
 		[document sharedBoardWillChangeInstance:i onCanvas:canvas];
 	}
 	else if ([kind isEqualToString:@"inst-"])

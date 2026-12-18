@@ -1254,6 +1254,13 @@ static NSUInteger SWUndoMemoryBudget(void)
 				return YES;
 		return NO;
 	}
+	else if (action == @selector(straightenObject:))
+	{
+		for (SWObjectInstance *i in [paintView selectedInstances])
+			if ([i rotation] != 0)
+				return YES;
+		return NO;
+	}
 	else if (action == @selector(makeObject:))
 		return [self canMakeObject];
 	else if (action == @selector(showUsesOfSelectedObject:))

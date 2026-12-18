@@ -364,6 +364,15 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 }
 
 
+- (NSRect)baseRectOfInstance:(SWObjectInstance *)instance
+{
+	SWObject *o = [[self objectLibrary] objectWithUID:[instance objectUID]];
+	if (!o)
+		return NSZeroRect;
+	return SWInstanceBaseRect(instance, o);
+}
+
+
 - (SWObjectInstance *)instanceAtWorldPoint:(NSPoint)point slop:(NSInteger)slop
 {
 	SWObjectLibrary *lib = [self objectLibrary];
@@ -372,13 +381,15 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		SWObject *o = [lib objectWithUID:[i objectUID]];
 		if (!o)
 			continue;
-		NSRect r = NSInsetRect(SWInstanceRect(i, o), -slop, -slop);
-		if (!NSPointInRect(point, r))
+		// Where the point is on the copy before it was turned
+		NSRect base = SWInstanceBaseRect(i, o);
+		NSPoint p = SWTurnPoint(point, NSMakePoint(NSMidX(base), NSMidY(base)), -[i rotation]);
+		if (!NSPointInRect(p, NSInsetRect(base, -slop, -slop)))
 			continue;
 		// In the drawing's own pixels, however big it's shown
 		CGFloat k = [i scale];
 		NSInteger s = (NSInteger)ceil(slop / k);
-		if ([o hasInkAtPoint:NSMakePoint((point.x - [i origin].x) / k, (point.y - [i origin].y) / k) slop:s])
+		if ([o hasInkAtPoint:NSMakePoint((p.x - [i origin].x) / k, (p.y - [i origin].y) / k) slop:s])
 			return i;
 	}
 	return nil;
@@ -420,20 +431,30 @@ CGContextRef SWCreateFlippedBitmapContext(size_t pixelsWide, size_t pixelsHigh)
 		SWObject *o = [lib objectWithUID:[i objectUID]];
 		if (!o)
 			continue;
-		NSRect r = SWInstanceRect(i, o);
-		if (!NSIntersectsRect(r, worldRect))
+		if (!NSIntersectsRect(SWInstanceRect(i, o), worldRect))
 			continue;
-		// Shrunk ones are smoothed; at or above their own size, pixels stay crisp
-		if ([i scale] != 1.0)
+		NSRect r = SWInstanceBaseRect(i, o);
+		CGFloat turn = [i rotation];
+		BOOL askew = turn != 0 && fabs(remainder(turn, M_PI_2)) > 1e-6;
+		if ([i scale] == 1.0 && turn == 0)
 		{
-			CGContextSaveGState(ctx);
-			if ([i scale] < 1.0)
-				CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
 			CGContextDrawImage(ctx, NSRectToCGRect(r), [[o image] CGImage]);
-			CGContextRestoreGState(ctx);
+			continue;
 		}
-		else
-			CGContextDrawImage(ctx, NSRectToCGRect(r), [[o image] CGImage]);
+		CGContextSaveGState(ctx);
+		if (turn != 0)
+		{
+			NSPoint a = SWTurnPoint(NSMakePoint(1, 0), NSZeroPoint, turn);	// exact at the quarter turns
+			CGContextTranslateCTM(ctx, NSMidX(r), NSMidY(r));
+			CGContextConcatCTM(ctx, CGAffineTransformMake(a.x, a.y, -a.y, a.x, 0, 0));
+			CGContextTranslateCTM(ctx, -NSMidX(r), -NSMidY(r));
+		}
+		// Shrunk or tilted ones are smoothed; upright at or above their own
+		// size, pixels stay crisp
+		if ([i scale] < 1.0 || askew)
+			CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+		CGContextDrawImage(ctx, NSRectToCGRect(r), [[o image] CGImage]);
+		CGContextRestoreGState(ctx);
 	}
 }
 

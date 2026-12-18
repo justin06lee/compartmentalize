@@ -21,10 +21,17 @@
 
 @class SWLayer;
 @class SWObjectInstance;
+@class SWSelectionTool;
 
 // A change made to a placed object, as it was before: [instance, NSValue
-// origin, NSNumber scale]. The document makes a list of them undoable.
+// origin, NSNumber scale, NSNumber rotation]. The document makes a list of
+// them undoable.
 NSArray *SWInstanceState(SWObjectInstance *instance);
+NSArray *SWMakeInstanceState(SWObjectInstance *instance, NSPoint origin, CGFloat scale, CGFloat rotation);
+void SWApplyInstanceState(NSArray *state);		// put its instance back the way the state says
+
+// How far above a picked object its turning handle stands, in screen points
+#define kSWTurnStalk 22.0
 
 // The placed objects picked on the canvas on screen, and what's being done to
 // them: dragged together, resized by a corner (when there's just one), or
@@ -40,10 +47,13 @@ NSArray *SWInstanceState(SWObjectInstance *instance);
 	BOOL moving;
 	NSInteger resizeCorner;		// 1 top-left, 2 top-right, 3 bottom-left, 4 bottom-right (world y down)
 	NSRect resizeStartRect;
+	BOOL turning;				// the single one, by the handle above it
+	CGFloat turnStart;			// the angle the pointer was at, from its middle, when that began
 
 	NSRect followFrom;			// the drawn selection's rect when they joined it
 	NSArray *followStates;		// the picked ones then
 	NSMutableDictionary *settled;	// instance uid -> state last made undoable, while following
+	BOOL followTurning;			// the drawn selection is mid-turn
 }
 
 - (void)setCanvas:(SWLayer *)aCanvas;	// a different canvas drops the picked ones
@@ -75,18 +85,30 @@ NSArray *SWInstanceState(SWObjectInstance *instance);
 - (NSArray *)endResize;
 - (BOOL)isResizing;
 
-// Put back whatever a drag or resize under way has done
+// Turning the single one about its middle, by the round handle above it.
+// It catches on the quarter turns; snapping goes in steps of 15°.
+- (BOOL)turnHandleAtWorldPoint:(NSPoint)p reach:(CGFloat)reach viewScale:(CGFloat)scale;
+- (void)beginTurnAtWorldPoint:(NSPoint)p;
+- (void)turnToWorldPoint:(NSPoint)p snapping:(BOOL)snap;
+- (NSArray *)endTurn;
+- (BOOL)isTurning;
+
+// Put back whatever a drag, resize or turn under way has done
 - (void)cancel;
 
 // Riding along with a drawn selection: where it is now maps them from where
-// it was when they joined (moved, and resized with it)
+// it was when they joined (moved, resized and turned with it)
 - (void)followSelectionFromWorldRect:(NSRect)rect;
 - (void)followSelectionToWorldRect:(NSRect)rect;
+// ...read off the selection tool itself (origin: the canvas's, since the
+// tool counts from the canvas's corner), which knows when it's being turned
+- (void)followSelectionTool:(SWSelectionTool *)tool origin:(NSPoint)origin;
 - (NSArray *)settleFollowing;			// the states before, of the ones changed since last settled
 - (void)stopFollowing;
 - (BOOL)isFollowing;
 
-// Outlines round them in the accent colour, and corner handles on a single one
+// Outlines round them in the accent colour, and on a single one the corner
+// handles and the turning handle
 - (void)drawInContext:(CGContextRef)ctx viewScale:(CGFloat)scale color:(CGColorRef)color
 			 handles:(BOOL)handles handleSize:(CGFloat)handleSize;
 

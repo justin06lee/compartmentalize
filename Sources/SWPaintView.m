@@ -601,7 +601,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[[self objectSelection] followSelectionFromWorldRect:r];
 	else if ([objectSelection isFollowing])
 	{
-		[objectSelection followSelectionToWorldRect:r];
+		// Moved, resized or turned: the tool knows which
+		[objectSelection followSelectionTool:(SWSelectionTool *)[toolbox currentTool] origin:[dataSource origin]];
 		[self redisplay];
 	}
 }
@@ -827,7 +828,16 @@ static CGFloat SWEaseInOut(CGFloat t)
 			[(SWSelectionTool *)tool isOnSelection:[self imagePointFromEvent:event]];
 		SWObjectSelection *picked = [self objectSelection];
 
-		// A corner handle of the one picked object: resizing it
+		// The round handle above the one picked object turns it; a corner
+		// handle resizes it
+		if (!onSelection && [picked turnHandleAtWorldPoint:world reach:7.0 / view.scale viewScale:view.scale])
+		{
+			[picked beginTurnAtWorldPoint:world];
+			draggingInstance = YES;
+			isPayingAttention = NO;
+			[[NSCursor crosshairCursor] set];
+			return;
+		}
 		NSInteger corner = onSelection ? 0 : [picked cornerAtWorldPoint:world reach:7.0 / view.scale];
 		if (corner)
 		{
@@ -971,7 +981,9 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (draggingInstance)
 	{
 		NSPoint w = [self worldPointFromViewPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
-		if ([objectSelection isResizing])
+		if ([objectSelection isTurning])
+			[objectSelection turnToWorldPoint:w snapping:([event modifierFlags] & NSEventModifierFlagShift) != 0];
+		else if ([objectSelection isResizing])
 			[objectSelection resizeToWorldPoint:w];
 		else
 			[objectSelection moveToWorldPoint:w];
@@ -1042,10 +1054,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 	{
 		// One undoable step, from where they were picked up
 		draggingInstance = NO;
-		BOOL resizing = [objectSelection isResizing];
-		NSArray *before = resizing ? [objectSelection endResize] : [objectSelection endMove];
+		BOOL turning = [objectSelection isTurning], resizing = [objectSelection isResizing];
+		NSArray *before = turning ? [objectSelection endTurn] : resizing ? [objectSelection endResize] : [objectSelection endMove];
 		[document commitInstanceChanges:before onCanvas:layer
-							 actionName:resizing ? NSLocalizedString(@"Resize Object", nil)
+							 actionName:turning ? NSLocalizedString(@"Rotate Object", nil)
+										: resizing ? NSLocalizedString(@"Resize Object", nil)
 										: ([before count] > 1 ? NSLocalizedString(@"Move Objects", nil) : NSLocalizedString(@"Move Object", nil))];
 		[self cursorUpdate:nil];
 		return;
@@ -1233,7 +1246,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (!isPanning && !spaceDown && NSPointInRect(p, [self bounds]))
 		thing = [self instanceAtViewPoint:p];
 	hoveringHandle = !isPanning && !spaceDown && NSPointInRect(p, [self bounds])
-		&& [objectSelection cornerAtWorldPoint:[self worldPointFromViewPoint:p] reach:7.0 / view.scale] != 0;
+		&& ([objectSelection cornerAtWorldPoint:[self worldPointFromViewPoint:p] reach:7.0 / view.scale] != 0
+			|| [objectSelection turnHandleAtWorldPoint:[self worldPointFromViewPoint:p] reach:7.0 / view.scale viewScale:view.scale]);
 	if (thing)
 		portal = nil;	// the object is on top
 	BOOL hintChanged = thing != hoveredInstance;
@@ -1271,7 +1285,7 @@ static CGFloat SWEaseInOut(CGFloat t)
 	if (spaceDown)
 		return [NSCursor openHandCursor];
 	if (draggingInstance)
-		return [objectSelection isResizing] ? [NSCursor crosshairCursor] : [NSCursor closedHandCursor];
+		return ([objectSelection isResizing] || [objectSelection isTurning]) ? [NSCursor crosshairCursor] : [NSCursor closedHandCursor];
 	if (hoveringHandle)
 		return [NSCursor crosshairCursor];
 	if (hoveredInstance)

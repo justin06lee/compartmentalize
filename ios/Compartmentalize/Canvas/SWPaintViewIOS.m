@@ -483,7 +483,8 @@ static CGFloat SWEaseInOut(CGFloat t)
 		[[self objectSelection] followSelectionFromWorldRect:r];
 	else if ([objectSelection isFollowing])
 	{
-		[objectSelection followSelectionToWorldRect:r];
+		// Moved, resized or turned: the tool knows which
+		[objectSelection followSelectionTool:(SWSelectionTool *)[toolbox currentTool] origin:[dataSource origin]];
 		[self redisplay];
 	}
 }
@@ -639,6 +640,12 @@ static CGFloat SWEaseInOut(CGFloat t)
 		&& [(SWSelectionTool *)tool isOnSelection:[self imagePointFromViewPoint:touchStartPoint]];
 	SWObjectSelection *picked = [self objectSelection];
 	NSPoint world = [self worldPointFromViewPoint:touchStartPoint];
+	if (!onSelection && ![self isLookingTool:tool] && [picked turnHandleAtWorldPoint:world reach:22.0 / view.scale viewScale:view.scale])
+	{
+		[picked beginTurnAtWorldPoint:world];
+		draggingInstance = YES;
+		return;
+	}
 	NSInteger corner = (onSelection || [self isLookingTool:tool]) ? 0 : [picked cornerAtWorldPoint:world reach:22.0 / view.scale];
 	if (corner)
 	{
@@ -821,7 +828,9 @@ static CGFloat SWEaseInOut(CGFloat t)
 			holdTimer = nil;
 		}
 		NSPoint w = [self worldPointFromViewPoint:p];
-		if ([objectSelection isResizing])
+		if ([objectSelection isTurning])
+			[objectSelection turnToWorldPoint:w snapping:NO];
+		else if ([objectSelection isResizing])
 			[objectSelection resizeToWorldPoint:w];
 		else
 			[objectSelection moveToWorldPoint:w];
@@ -931,10 +940,11 @@ static CGFloat SWEaseInOut(CGFloat t)
 			[objectSelection cancel];
 		else
 		{
-			BOOL resizing = [objectSelection isResizing];
-			NSArray *before = resizing ? [objectSelection endResize] : [objectSelection endMove];
+			BOOL turning = [objectSelection isTurning], resizing = [objectSelection isResizing];
+			NSArray *before = turning ? [objectSelection endTurn] : resizing ? [objectSelection endResize] : [objectSelection endMove];
 			[document commitInstanceChanges:before onCanvas:layer
-								 actionName:resizing ? NSLocalizedString(@"Resize Object", nil)
+								 actionName:turning ? NSLocalizedString(@"Rotate Object", nil)
+											: resizing ? NSLocalizedString(@"Resize Object", nil)
 											: ([before count] > 1 ? NSLocalizedString(@"Move Objects", nil) : NSLocalizedString(@"Move Object", nil))];
 		}
 		[self redisplay];
