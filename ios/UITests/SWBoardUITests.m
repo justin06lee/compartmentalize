@@ -221,10 +221,14 @@
 	}
 	XCTAssertTrue([field waitForExistenceWithTimeout:4], @"no name field");
 	[field tap];
-	XCUIElement *clear = [[field buttons] objectForKeyedSubscript:@"Clear text"];
-	if ([clear waitForExistenceWithTimeout:1])
-		[clear tap];
-	[field typeText:@"Lamp"];
+	// Rub out the old name a key at a time: the field's Clear button can be
+	// slow to turn up on a busy simulator, and the names would run together
+	NSString *old = [[field value] isKindOfClass:[NSString class]] ? (NSString *)[field value] : @"";
+	NSMutableString *typed = [NSMutableString string];
+	for (NSUInteger i = 0; i < [old length]; i++)
+		[typed appendString:XCUIKeyboardKeyDelete];
+	[typed appendString:@"Lamp"];
+	[field typeText:typed];
 	[self snap:@"rename-object"];
 	[[[[app alerts] buttons] objectForKeyedSubscript:@"Rename"] tap];
 	XCTAssertTrue([[[[app descendantsMatchingType:XCUIElementTypeAny] matchingIdentifier:@"object:Lamp"] firstMatch] waitForExistenceWithTimeout:3], @"the object wasn't renamed");
