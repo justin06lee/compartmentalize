@@ -889,18 +889,11 @@ static NSArray *SWRGBA(NSColor *color)
 			// Undo snapshots of this layer get it too, so undoing your own
 			// stroke later doesn't take theirs away
 			for (SWLayerSnapshot *snap in snapshots)
-			{
-				NSRect f = [snap frame];
-				NSInteger sx = wx + i % tw - (NSInteger)f.origin.x, sy = wy + i / tw - (NSInteger)f.origin.y;
-				NSInteger fw = (NSInteger)f.size.width, fh = (NSInteger)f.size.height;
-				if (sx < 0 || sy < 0 || sx >= fw || sy >= fh)
-					continue;
-				NSUInteger rowBytes = [[snap data] length] / (NSUInteger)fh;
-				*(uint32_t *)((unsigned char *)[[snap data] mutableBytes] + (NSUInteger)(fh - 1 - sy) * rowBytes + (NSUInteger)sx * 4) = raw;
-			}
+				[snap writePixel:raw atWorldX:wx + i % tw y:wy + i / tw];
 		}
 		[[sheet tiles] invalidateImageRect:NSMakeRect(wx - ox - 1, wy - oy - 1, tw + 2, th + 2)];
 	}
+	[SWLayerSnapshot settleWrites];
 }
 
 @end

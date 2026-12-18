@@ -92,6 +92,7 @@ targets:
       - sdk: QuartzCore.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: ImageIO.framework
+      - sdk: libcompression.tbd
   CompartmentalizeUITests:
     type: bundle.ui-testing
     platform: iOS

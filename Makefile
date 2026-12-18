@@ -45,7 +45,7 @@ CFLAGS     := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) -fno-objc-arc -O2 \
 LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
               -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
               -framework Network -framework Security -framework SystemConfiguration \
-              -framework AuthenticationServices -lz
+              -framework AuthenticationServices -lz -lcompression
 
 .PHONY: all build app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios
 
@@ -153,7 +153,7 @@ selftest: app-unsigned
 	@$(CC) $(LDFLAGS) $(OBJECTS) $(OBJDIR)/SWSelfTest.o -o $(SELFTEST_APP)/Contents/MacOS/$(APP)
 	@codesign --force --sign - $(SELFTEST_APP)
 	@SELFTEST_OUT="$(abspath $(BUILD)/selftest/out)" $(SELFTEST_APP)/Contents/MacOS/$(APP) \
-		-Appearance 1 -KeepToolsVisible NO -SelectionLasso NO -UndoLevels 10 -ApplePersistenceIgnoreState YES
+		-Appearance 1 -KeepToolsVisible NO -SelectionLasso NO -ApplePersistenceIgnoreState YES
 
 # The website: the signed, notarized app as its download (not kept in git),
 # then a production deploy to the personal Vercel account (never a team one)

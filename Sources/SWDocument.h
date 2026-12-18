@@ -67,6 +67,7 @@ extern NSString * const kSWCanvasDocumentType;
 	// Drawing on this board together with others
 	SWShareSession *shareSession;
 	BOOL replacesBlankWindow;
+	BOOL undoTrimPending;
 
 	// Editing an object's drawing on a canvas of its own
 	SWObject *editingObject;

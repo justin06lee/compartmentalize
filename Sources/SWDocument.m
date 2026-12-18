@@ -66,6 +66,7 @@ static const NSInteger kSWFileFormatVersion = 1;
 
 // TODO: Nasty hack
 static BOOL kSWDocumentWillShowSheet = YES;
+static NSUInteger SWUndoMemoryBudget(void);
 
 - (void)setUpDocument
 {
@@ -730,9 +731,49 @@ static BOOL kSWDocumentWillShowSheet = YES;
 // remembers its layer: undo restores that one, whichever is active by then.
 - (void)registerUndoForLayer:(SWPaintLayer *)sheet
 {
-	SWLayerSnapshot *snapshot = [SWLayerSnapshot snapshotOfLayer:sheet frame:[dataSource worldFrame]];
+	BOOL paper = [[dataSource paintLayers] count] && [[dataSource paintLayers] objectAtIndex:0] == sheet;
+	SWLayerSnapshot *snapshot = [SWLayerSnapshot snapshotOfLayer:sheet frame:[dataSource worldFrame]
+														   blank:paper ? [dataSource canvasPixel] : 0];
 	if (snapshot)
 		[[[self undoManager] prepareWithInvocationTarget:self] restoreLayer:sheet snapshot:snapshot];
+	if ([SWLayerSnapshot totalBytes] > SWUndoMemoryBudget() && !undoTrimPending)
+	{
+		undoTrimPending = YES;
+		[self performSelector:@selector(trimUndoHistory) withObject:nil afterDelay:0];
+	}
+}
+
+
+// Undo goes back as far as you like, and a step only costs what it changed.
+// Even so, enough big changes add up: past the budget the oldest steps go,
+// a few at a time, until it fits again.
+static NSUInteger SWUndoMemoryBudget(void)
+{
+	NSInteger mb = [[NSUserDefaults standardUserDefaults] integerForKey:@"UndoMemoryMB"];
+	if (mb > 0)
+		return (NSUInteger)mb * 1024 * 1024;
+	unsigned long long ram = [[NSProcessInfo processInfo] physicalMemory];
+#if TARGET_OS_IPHONE
+	return (NSUInteger)MIN(ram / 24, 512ULL * 1024 * 1024);
+#else
+	return (NSUInteger)MIN(ram / 16, 2048ULL * 1024 * 1024);
+#endif
+}
+
+- (void)trimUndoHistory
+{
+	undoTrimPending = NO;
+	NSNumber *pref = [[NSUserDefaults standardUserDefaults] objectForKey:kSWUndoKey];
+	NSUInteger usual = (NSUInteger)MAX(0, [pref integerValue]);
+	static const NSUInteger steps[] = { 400, 200, 100, 50, 25, 10 };
+	for (NSUInteger i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+	{
+		if ([SWLayerSnapshot totalBytes] <= SWUndoMemoryBudget() / 4 * 3)
+			break;
+		NSUInteger keep = steps[i];
+		[self forEachLayer:^(SWLayer *l) { [[l undoManager] setLevelsOfUndo:keep]; }];
+	}
+	[self forEachLayer:^(SWLayer *l) { [[l undoManager] setLevelsOfUndo:usual]; }];
 }
 
 
@@ -744,7 +785,7 @@ static BOOL kSWDocumentWillShowSheet = YES;
 	[undo enableUndoRegistration];
 
 	[self registerUndoForLayer:sheet];
-	[dataSource restoreLayer:sheet fromData:[snapshot data] worldFrame:[snapshot frame]];
+	[dataSource restoreLayer:sheet fromSnapshot:snapshot];
 	[SWImageTools clearImage:[dataSource bufferImage]];
 	[paintView setNeedsDisplay:YES];
 }

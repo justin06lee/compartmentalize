@@ -2129,6 +2129,52 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 		[t finishEventCycle];
 	}];
 
+	// Undo goes back as far as you like: 30 strokes, 30 undos, 30 redos, and
+	// the history costs what the strokes changed, not 30 copies of the layer
+	__block NSUInteger manyBase = 0, manyFull = 0, manyBytes = 0;
+	[self then:0.2 do:^{
+		[tc selectToolNamed:@"Brush"];
+		[tc setLineWidthDisplay:2];
+		manyBase = [t darkPixelsInViewRect:NSMakeRect(140, 60, 80, 320)];
+		manyBytes = [SWLayerSnapshot totalBytes];
+	}];
+	for (NSInteger i = 0; i < 30; i++)
+		[self then:0.03 do:^{
+			[t drag:[NSArray arrayWithObjects:[NSValue valueWithPoint:NSMakePoint(150, 70 + i * 10)],
+					 [NSValue valueWithPoint:NSMakePoint(200, 70 + i * 10)], nil] flags:0];
+			// From after the first: it clears whatever was left to redo
+			if (i == 0)
+				manyBytes = [SWLayerSnapshot totalBytes];
+		}];
+	[self then:0.2 do:^{
+		SWImageDataSource *ds = [[[t view] canvasLayer] dataSource];
+		manyFull = [t darkPixelsInViewRect:NSMakeRect(140, 60, 80, 320)];
+		NSUInteger now = [SWLayerSnapshot totalBytes];
+		NSUInteger grew = now > manyBytes ? now - manyBytes : 0;
+		NSUInteger layerBytes = (NSUInteger)([ds size].width * [ds size].height * 4);
+		[t check:manyFull >= manyBase + 30 * 50 what:@"(30 strokes drawn)"];
+		[t check:grew < layerBytes / 4 && grew < 4 * 1024 * 1024
+			what:[NSString stringWithFormat:@"29 more undo steps take %lu KB, %lu KB in all (one copy of the layer is %lu KB)",
+				  (unsigned long)(grew / 1024), (unsigned long)(now / 1024), (unsigned long)(layerBytes / 1024)]];
+		for (NSInteger i = 0; i < 30; i++)
+			[[[t doc] undoManager] undo];
+	}];
+	[self then:0.2 do:^{
+		[t check:[t darkPixelsInViewRect:NSMakeRect(140, 60, 80, 320)] == manyBase what:@"30 undos in a row take all 30 strokes away"];
+		[t check:[[[t doc] undoManager] canUndo] what:@"...and there's still more to undo before them"];
+		for (NSInteger i = 0; i < 30; i++)
+			[[[t doc] undoManager] redo];
+	}];
+	[self then:0.2 do:^{
+		[t check:[t darkPixelsInViewRect:NSMakeRect(140, 60, 80, 320)] == manyFull what:@"...and 30 redos bring them all back"];
+		for (NSInteger i = 0; i < 30; i++)
+			[[[t doc] undoManager] undo];
+		[t finishEventCycle];
+	}];
+	[self then:0.2 do:^{
+		[t check:[t darkPixelsInViewRect:NSMakeRect(140, 60, 80, 320)] == manyBase what:@"(the 30 strokes undone again)"];
+	}];
+
 	// Layers (each action in a step of its own, so each is its own undo,
 	// the way real input would be)
 	__block NSUInteger baseInk = 0;

@@ -49,18 +49,35 @@
 @end
 
 
-// A layer's pixels kept for undo, with the world frame they cover. While a
-// board is shared, other people's strokes are written into the snapshots of
-// the layer they land on too, so undoing your own stroke doesn't wipe theirs.
+// A layer's pixels kept for undo, with the world frame they cover. Kept as
+// tiles on a fixed grid in the world: blank ones aren't kept at all, ones
+// that haven't changed since the layer's last snapshot are shared with it,
+// and the rest are packed. So a step costs what it changed, not the whole
+// layer, and undo can go back as far as you like.
+// While a board is shared, other people's strokes are written into the
+// snapshots of the layer they land on too, so undoing your own stroke
+// doesn't wipe theirs.
+@class SWSnapTile;
 @interface SWLayerSnapshot : NSObject
 {
 	SWPaintLayer *layer;	// weak: only ever compared
-	NSMutableData *data;	// rows stored like the bitmap: image row y at (height - 1 - y)
 	NSRect frame;
+	uint32_t blank;			// what an empty pixel was: the paper on the Background, clear above
+	NSInteger tx0, ty0, cols, rows;
+	SWSnapTile **tiles;		// cols * rows, NULL where the tile is blank
+	uint64_t seq;
 }
-+ (SWLayerSnapshot *)snapshotOfLayer:(SWPaintLayer *)l frame:(NSRect)worldFrame;	// autoreleased; nil on failure
+// autoreleased; nil on failure
++ (SWLayerSnapshot *)snapshotOfLayer:(SWPaintLayer *)l frame:(NSRect)worldFrame blank:(uint32_t)blankPixel;
 + (void)enumerateSnapshotsOfLayer:(SWPaintLayer *)l usingBlock:(void (^)(SWLayerSnapshot *snapshot))block;
-@property (readonly) NSMutableData *data;
+// One pixel changed under it (someone else's stroke on a shared board)
+- (void)writePixel:(uint32_t)raw atWorldX:(NSInteger)x y:(NSInteger)y;
++ (void)settleWrites;	// after a run of writePixel:: pack what they touched again
+// Its pixels into a bitmap's rows (stored like a bitmap's: image row y at
+// height - 1 - y), its frame's corner going at image point (dx, dy)
+- (void)writeToBitmapData:(unsigned char *)dst width:(NSInteger)w height:(NSInteger)h
+			  bytesPerRow:(NSInteger)bpr atX:(NSInteger)dx y:(NSInteger)dy;
++ (NSUInteger)totalBytes;	// what every snapshot alive is holding
 @property (readonly) NSRect frame;
 @property (readonly) SWPaintLayer *layer;
 @end
@@ -125,10 +142,9 @@
 
 - (SWPaintLayer *)layerWithUID:(NSString *)uid;
 
-// Undo support: put back a raw snapshot of a layer's pixels (SWLayerSnapshot)
-// that covered a world frame. Restoring never shrinks the canvas: pixels
-// outside the snapshot's frame stay as they are.
-- (void)restoreLayer:(SWPaintLayer *)l fromData:(NSData *)rawData worldFrame:(NSRect)frame;
+// Undo support: put back a snapshot of a layer's pixels. Restoring never
+// shrinks the canvas: pixels outside the snapshot's frame stay as they are.
+- (void)restoreLayer:(SWPaintLayer *)l fromSnapshot:(SWLayerSnapshot *)snapshot;
 
 // What you see: the canvas colour with the visible layers over it. Just the
 // Background itself when that's all there is (autoreleased; don't keep it).

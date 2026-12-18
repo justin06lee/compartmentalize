@@ -57,7 +57,8 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 {
 	if ((self = [super init])) {
 		// Register default user preferences
-		NSDictionary *defaultValues = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:10]
+		// Zero: undo goes back as far as you like
+		NSDictionary *defaultValues = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:0]
 																  forKey:kSWUndoKey];
 		[[NSUserDefaults standardUserDefaults] registerDefaults:defaultValues];
 

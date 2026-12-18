@@ -21,6 +21,7 @@
 #import "SWImageDataSource.h"
 #import "SWAppearance.h"
 #import "SWTileCache.h"
+#import <compression.h>
 
 // The bitmap grows in blocks of this many pixels, so a long stroke near the
 // edge doesn't reallocate on every mouse-down.
@@ -86,9 +87,157 @@ static BOOL SWIsValidCanvasSize(CGFloat width, CGFloat height)
 @end
 
 
+// -----------------------------------------------------------------------------
+//  Undo snapshots
+// -----------------------------------------------------------------------------
+
+#define kSWSnapTile 128
+#define kSWSnapTilePixels (kSWSnapTile * kSWSnapTile)
+#define kSWSnapTileBytes (kSWSnapTilePixels * 4)
+
+static NSUInteger gSWSnapshotBytes = 0;
+
+// Two running hashes over a run of pixels: tiles are told apart (and told
+// blank) by these, so a snapshot never has to unpack the one before it
+static inline void SWSnapHash(const void *bytes, size_t length, uint64_t *h1, uint64_t *h2)
+{
+	const unsigned char *p = bytes;
+	uint64_t a = *h1, b = *h2, w;
+	for (size_t i = 0; i + 8 <= length; i += 8)
+	{
+		memcpy(&w, p + i, 8);
+		a = (a ^ w) * 0x9E3779B97F4A7C15ULL;
+		b = (((b << 5) | (b >> 59)) ^ w) * 0xC2B2AE3D27D4EB4FULL;
+	}
+	*h1 = a;
+	*h2 = b;
+}
+
+static NSInteger SWFloorDiv(NSInteger a, NSInteger b)
+{
+	return (a >= 0) ? a / b : -((-a + b - 1) / b);
+}
+
+
+// One tile of a snapshot: kSWSnapTile pixels square, row j is world row
+// (tile's bottom + j). Packed, unless something has written into it since.
+@interface SWSnapTile : NSObject
+{
+@public
+	uint64_t h1, h2;
+	BOOL hashStale;
+	NSData *packed;			// LZ4, or nil when raw is what there is
+	NSMutableData *raw;
+}
++ (SWSnapTile *)tileWithPixels:(const uint32_t *)pixels h1:(uint64_t)a h2:(uint64_t)b;	// autoreleased
+- (BOOL)readInto:(uint32_t *)out;
+- (void)setPixel:(uint32_t)px atIndex:(NSInteger)i;
+- (void)settle;
+@end
+
+@implementation SWSnapTile
+
+static NSMutableSet *SWWrittenTiles(void)
+{
+	static NSMutableSet *set = nil;
+	if (!set)
+		set = [[NSMutableSet alloc] init];
+	return set;
+}
+
+- (void)pack:(const uint32_t *)pixels
+{
+	gSWSnapshotBytes -= [packed length] + [raw length];
+	[packed release];
+	packed = nil;
+	unsigned char *scratch = malloc(kSWSnapTileBytes);
+	size_t n = scratch ? compression_encode_buffer(scratch, kSWSnapTileBytes, (const uint8_t *)pixels, kSWSnapTileBytes,
+												   NULL, COMPRESSION_LZ4) : 0;
+	if (n > 0 && n < kSWSnapTileBytes)
+	{
+		packed = [[NSData alloc] initWithBytes:scratch length:n];
+		[raw release];
+		raw = nil;
+	}
+	else if (!raw || [raw bytes] != (const void *)pixels)
+	{
+		NSMutableData *copy = [[NSMutableData alloc] initWithBytes:pixels length:kSWSnapTileBytes];
+		[raw release];
+		raw = copy;
+	}
+	free(scratch);
+	gSWSnapshotBytes += [packed length] + [raw length];
+}
+
++ (SWSnapTile *)tileWithPixels:(const uint32_t *)pixels h1:(uint64_t)a h2:(uint64_t)b
+{
+	SWSnapTile *t = [[[SWSnapTile alloc] init] autorelease];
+	t->h1 = a;
+	t->h2 = b;
+	[t pack:pixels];
+	return (t->packed || t->raw) ? t : nil;
+}
+
+- (BOOL)readInto:(uint32_t *)out
+{
+	if (raw)
+	{
+		memcpy(out, [raw bytes], kSWSnapTileBytes);
+		return YES;
+	}
+	return packed && compression_decode_buffer((uint8_t *)out, kSWSnapTileBytes, [packed bytes], [packed length],
+												NULL, COMPRESSION_LZ4) == kSWSnapTileBytes;
+}
+
+- (void)setPixel:(uint32_t)px atIndex:(NSInteger)i
+{
+	if (i < 0 || i >= kSWSnapTilePixels)
+		return;
+	if (!raw)
+	{
+		NSMutableData *open = [[NSMutableData alloc] initWithLength:kSWSnapTileBytes];
+		if (!open || ![self readInto:[open mutableBytes]])
+		{
+			[open release];
+			return;
+		}
+		gSWSnapshotBytes -= [packed length];
+		[packed release];
+		packed = nil;
+		raw = open;
+		gSWSnapshotBytes += [raw length];
+	}
+	((uint32_t *)[raw mutableBytes])[i] = px;
+	if (!hashStale)
+	{
+		hashStale = YES;
+		[SWWrittenTiles() addObject:self];
+	}
+}
+
+- (void)settle
+{
+	if (!hashStale || !raw)
+		return;
+	hashStale = NO;
+	h1 = h2 = 0;
+	SWSnapHash([raw bytes], kSWSnapTileBytes, &h1, &h2);
+	[self pack:[raw bytes]];
+}
+
+- (void)dealloc
+{
+	gSWSnapshotBytes -= [packed length] + [raw length];
+	[packed release];
+	[raw release];
+	[super dealloc];
+}
+
+@end
+
+
 @implementation SWLayerSnapshot
 
-@synthesize data;
 @synthesize frame;
 @synthesize layer;
 
@@ -100,18 +249,99 @@ static CFMutableSetRef SWLiveSnapshots(void)
 	return set;
 }
 
+static uint64_t gSWSnapshotSeq = 0;
 
-+ (SWLayerSnapshot *)snapshotOfLayer:(SWPaintLayer *)l frame:(NSRect)worldFrame
+- (SWSnapTile *)tileAtTX:(NSInteger)tx ty:(NSInteger)ty
+{
+	NSInteger c = tx - tx0, r = ty - ty0;
+	if (c < 0 || r < 0 || c >= cols || r >= rows)
+		return nil;
+	return tiles[r * cols + c];
+}
+
+
++ (SWLayerSnapshot *)snapshotOfLayer:(SWPaintLayer *)l frame:(NSRect)worldFrame blank:(uint32_t)blankPixel
 {
 	NSBitmapImageRep *rep = [l bitmap];
-	if (!rep || ![rep bitmapData] || [rep bytesPerRow] <= 0 || [rep pixelsHigh] <= 0)
+	if (!rep || ![rep bitmapData] || [rep isPlanar] || [rep bitsPerPixel] != 32 || [rep pixelsWide] <= 0 || [rep pixelsHigh] <= 0)
 		return nil;
+	NSInteger W = [rep pixelsWide], H = [rep pixelsHigh], bpr = [rep bytesPerRow];
+	if (bpr < W * 4)
+		return nil;
+	// A layer that's off the canvas keeps its own frame
+	if ((NSInteger)NSWidth(worldFrame) != W || (NSInteger)NSHeight(worldFrame) != H)
+		worldFrame = NSMakeRect([l bitmapOrigin].x, [l bitmapOrigin].y, W, H);
+	NSInteger ox = (NSInteger)floor(worldFrame.origin.x), oy = (NSInteger)floor(worldFrame.origin.y);
+
+	// The layer's newest snapshot still alive: what hasn't changed since is shared with it
+	__block SWLayerSnapshot *previous = nil;
+	[self enumerateSnapshotsOfLayer:l usingBlock:^(SWLayerSnapshot *other) {
+		if (!previous || other->seq > previous->seq)
+			previous = other;
+	}];
+	[SWLayerSnapshot settleWrites];
+
 	SWLayerSnapshot *s = [[[SWLayerSnapshot alloc] init] autorelease];
 	s->layer = l;
-	s->frame = worldFrame;
-	s->data = [[NSMutableData alloc] initWithBytes:[rep bitmapData]
-											length:(NSUInteger)[rep bytesPerRow] * (NSUInteger)[rep pixelsHigh]];
+	s->frame = NSMakeRect(ox, oy, W, H);
+	s->blank = blankPixel;
+	s->seq = ++gSWSnapshotSeq;
+	s->tx0 = SWFloorDiv(ox, kSWSnapTile);
+	s->ty0 = SWFloorDiv(oy, kSWSnapTile);
+	s->cols = SWFloorDiv(ox + W - 1, kSWSnapTile) - s->tx0 + 1;
+	s->rows = SWFloorDiv(oy + H - 1, kSWSnapTile) - s->ty0 + 1;
+	s->tiles = calloc((size_t)(s->cols * s->rows), sizeof(SWSnapTile *));
+	uint32_t *scratch = malloc(kSWSnapTileBytes);
+	if (!s->tiles || !scratch)
+	{
+		free(scratch);
+		return nil;
+	}
 	CFSetAddValue(SWLiveSnapshots(), s);
+
+	for (NSInteger i = 0; i < kSWSnapTilePixels; i++)
+		scratch[i] = blankPixel;
+	uint64_t blank1 = 0, blank2 = 0;
+	SWSnapHash(scratch, kSWSnapTileBytes, &blank1, &blank2);
+
+	const unsigned char *data = [rep bitmapData];
+	for (NSInteger r = 0; r < s->rows; r++)
+	{
+		for (NSInteger c = 0; c < s->cols; c++)
+		{
+			// The tile in image coordinates, and the part of it the bitmap has
+			NSInteger ix = (s->tx0 + c) * kSWSnapTile - ox, iy = (s->ty0 + r) * kSWSnapTile - oy;
+			NSInteger x0 = MAX(0, ix), x1 = MIN(W, ix + kSWSnapTile), y0 = MAX(0, iy), y1 = MIN(H, iy + kSWSnapTile);
+			BOOL whole = (x0 == ix && y0 == iy && x1 == ix + kSWSnapTile && y1 == iy + kSWSnapTile);
+			uint64_t a = 0, b = 0;
+			if (whole)
+			{
+				for (NSInteger j = 0; j < kSWSnapTile; j++)
+					SWSnapHash(data + (H - 1 - (iy + j)) * bpr + ix * 4, kSWSnapTile * 4, &a, &b);
+			}
+			else
+			{
+				for (NSInteger i = 0; i < kSWSnapTilePixels; i++)
+					scratch[i] = blankPixel;
+				for (NSInteger y = y0; y < y1; y++)
+					memcpy(scratch + (y - iy) * kSWSnapTile + (x0 - ix), data + (H - 1 - y) * bpr + x0 * 4, (size_t)(x1 - x0) * 4);
+				SWSnapHash(scratch, kSWSnapTileBytes, &a, &b);
+			}
+			if (a == blank1 && b == blank2)
+				continue;
+			SWSnapTile *same = [previous tileAtTX:s->tx0 + c ty:s->ty0 + r];
+			if (same && same->h1 == a && same->h2 == b)
+			{
+				s->tiles[r * s->cols + c] = [same retain];
+				continue;
+			}
+			if (whole)
+				for (NSInteger j = 0; j < kSWSnapTile; j++)
+					memcpy(scratch + j * kSWSnapTile, data + (H - 1 - (iy + j)) * bpr + ix * 4, kSWSnapTile * 4);
+			s->tiles[r * s->cols + c] = [[SWSnapTile tileWithPixels:scratch h1:a h2:b] retain];
+		}
+	}
+	free(scratch);
 	return s;
 }
 
@@ -135,10 +365,103 @@ static CFMutableSetRef SWLiveSnapshots(void)
 }
 
 
+- (void)writePixel:(uint32_t)raw atWorldX:(NSInteger)x y:(NSInteger)y
+{
+	NSInteger fx = x - (NSInteger)frame.origin.x, fy = y - (NSInteger)frame.origin.y;
+	if (fx < 0 || fy < 0 || fx >= (NSInteger)frame.size.width || fy >= (NSInteger)frame.size.height)
+		return;
+	NSInteger tx = SWFloorDiv(x, kSWSnapTile), ty = SWFloorDiv(y, kSWSnapTile);
+	NSInteger c = tx - tx0, r = ty - ty0;
+	if (c < 0 || r < 0 || c >= cols || r >= rows)
+		return;
+	SWSnapTile *t = tiles[r * cols + c];
+	if (!t)
+	{
+		if (raw == blank)
+			return;
+		uint32_t *fill = malloc(kSWSnapTileBytes);
+		if (!fill)
+			return;
+		for (NSInteger i = 0; i < kSWSnapTilePixels; i++)
+			fill[i] = blank;
+		uint64_t a = 0, b = 0;
+		SWSnapHash(fill, kSWSnapTileBytes, &a, &b);
+		t = [SWSnapTile tileWithPixels:fill h1:a h2:b];
+		free(fill);
+		if (!t)
+			return;
+		tiles[r * cols + c] = [t retain];
+	}
+	[t setPixel:raw atIndex:(y - ty * kSWSnapTile) * kSWSnapTile + (x - tx * kSWSnapTile)];
+}
+
+
++ (void)settleWrites
+{
+	NSMutableSet *written = SWWrittenTiles();
+	if (![written count])
+		return;
+	for (SWSnapTile *t in written)
+		[t settle];
+	[written removeAllObjects];
+}
+
+
+- (void)writeToBitmapData:(unsigned char *)dst width:(NSInteger)w height:(NSInteger)h
+			  bytesPerRow:(NSInteger)bpr atX:(NSInteger)dx y:(NSInteger)dy
+{
+	NSInteger fw = (NSInteger)frame.size.width, fh = (NSInteger)frame.size.height;
+	NSInteger ox = (NSInteger)frame.origin.x, oy = (NSInteger)frame.origin.y;
+	if (!dst || dx < 0 || dy < 0 || dx + fw > w || dy + fh > h || bpr < w * 4)
+		return;
+	uint32_t *scratch = malloc(kSWSnapTileBytes);
+	uint32_t *empty = malloc(kSWSnapTile * 4);
+	if (!scratch || !empty)
+	{
+		free(scratch);
+		free(empty);
+		return;
+	}
+	for (NSInteger i = 0; i < kSWSnapTile; i++)
+		empty[i] = blank;
+	for (NSInteger r = 0; r < rows; r++)
+	{
+		for (NSInteger c = 0; c < cols; c++)
+		{
+			// The tile in the snapshot's frame, cut to the frame
+			NSInteger fx = (tx0 + c) * kSWSnapTile - ox, fy = (ty0 + r) * kSWSnapTile - oy;
+			NSInteger x0 = MAX(0, fx), x1 = MIN(fw, fx + kSWSnapTile), y0 = MAX(0, fy), y1 = MIN(fh, fy + kSWSnapTile);
+			if (x1 <= x0 || y1 <= y0)
+				continue;
+			SWSnapTile *t = tiles[r * cols + c];
+			BOOL have = t && [t readInto:scratch];
+			for (NSInteger y = y0; y < y1; y++)
+			{
+				const uint32_t *from = have ? scratch + (y - fy) * kSWSnapTile + (x0 - fx) : empty;
+				memcpy(dst + (h - 1 - (dy + y)) * bpr + (dx + x0) * 4, from, (size_t)(x1 - x0) * 4);
+			}
+		}
+	}
+	free(scratch);
+	free(empty);
+}
+
+
++ (NSUInteger)totalBytes
+{
+	return gSWSnapshotBytes;
+}
+
+
 - (void)dealloc
 {
 	CFSetRemoveValue(SWLiveSnapshots(), self);
-	[data release];
+	if (tiles)
+	{
+		for (NSInteger i = 0; i < cols * rows; i++)
+			[tiles[i] release];
+		free(tiles);
+	}
 	[super dealloc];
 }
 
@@ -607,15 +930,13 @@ static void SWAddInk(NSBitmapImageRep *rep, BOOL paper, uint32_t blank,
 //  Data
 // -----------------------------------------------------------------------------
 
-- (void)restoreLayer:(SWPaintLayer *)l fromData:(NSData *)rawData worldFrame:(NSRect)frame
+- (void)restoreLayer:(SWPaintLayer *)l fromSnapshot:(SWLayerSnapshot *)snapshot
 {
-	if (!rawData || !l || !isfinite(frame.origin.x) || !isfinite(frame.origin.y))
+	NSRect frame = [snapshot frame];
+	if (!snapshot || !l || !isfinite(frame.origin.x) || !isfinite(frame.origin.y))
 		return;
 	NSInteger fw = (NSInteger)frame.size.width, fh = (NSInteger)frame.size.height;
-	if (fw <= 0 || fh <= 0 || [rawData length] % (NSUInteger)fh != 0)
-		return;
-	NSUInteger snapRowBytes = [rawData length] / (NSUInteger)fh;
-	if (snapRowBytes < (NSUInteger)fw * 4)
+	if (fw <= 0 || fh <= 0)
 		return;
 
 	// A layer that isn't on the canvas right now (it will be by the time
@@ -634,8 +955,7 @@ static void SWAddInk(NSBitmapImageRep *rep, BOOL paper, uint32_t blank,
 			rep = [l bitmap];
 		}
 		[l setBitmapOrigin:frame.origin];
-		if ((NSUInteger)[rep bytesPerRow] * (NSUInteger)fh == [rawData length])
-			memcpy([rep bitmapData], [rawData bytes], [rawData length]);
+		[snapshot writeToBitmapData:[rep bitmapData] width:fw height:fh bytesPerRow:[rep bytesPerRow] atX:0 y:0];
 		[[l tiles] invalidateAll];
 		return;
 	}
@@ -647,18 +967,8 @@ static void SWAddInk(NSBitmapImageRep *rep, BOOL paper, uint32_t blank,
 		return;
 
 	NSBitmapImageRep *rep = [l bitmap];
-	unsigned char *dst = [rep bitmapData];
-	NSInteger w = [rep pixelsWide], h = [rep pixelsHigh], bpr = [rep bytesPerRow];
-	NSInteger dx = (NSInteger)(frame.origin.x - origin.x), dy = (NSInteger)(frame.origin.y - origin.y);
-	if (!dst || dx < 0 || dy < 0 || dx + fw > w || dy + fh > h)
-		return;
-	const unsigned char *src = [rawData bytes];
-	for (NSInteger y = 0; y < fh; y++)
-	{
-		const unsigned char *from = src + (NSUInteger)(fh - 1 - y) * snapRowBytes;
-		unsigned char *to = dst + (h - 1 - (dy + y)) * bpr + dx * 4;
-		memcpy(to, from, (size_t)fw * 4);
-	}
+	[snapshot writeToBitmapData:[rep bitmapData] width:[rep pixelsWide] height:[rep pixelsHigh] bytesPerRow:[rep bytesPerRow]
+							atX:(NSInteger)(frame.origin.x - origin.x) y:(NSInteger)(frame.origin.y - origin.y)];
 	[[l tiles] invalidateAll];
 }
 

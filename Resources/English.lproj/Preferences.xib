@@ -199,7 +199,7 @@
 						<object class="NSTextFieldCell" key="NSCell" id="202701553">
 							<int key="NSCellFlags">67239424</int>
 							<int key="NSCellFlags2">272760832</int>
-							<string key="NSContents">Higher values let you undo more actions, but requires much more memory. Note: a value of zero represents unlimited undos.</string>
+							<string key="NSContents">How many steps back Undo goes. Zero means no limit.</string>
 							<object class="NSFont" key="NSSupport">
 								<string key="NSName">LucidaGrande</string>
 								<double key="NSSize">11</double>
