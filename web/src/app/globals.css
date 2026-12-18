@@ -32,7 +32,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+
 .wrap { width: min(1040px, 100% - 48px); margin: 0 auto; }
+.wrap-wide { width: min(1240px, 100% - 32px); margin: 0 auto; }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -47,6 +51,11 @@ body {
 .btn-ink:hover:not(:disabled) { opacity: 0.88; }
 .btn-soft { background: var(--paper-deep); color: var(--ink); }
 .btn-soft:hover:not(:disabled) { background: var(--line); }
+/* On a painting: white, and a see-through one beside it */
+.btn-light { background: #ffffff; color: #1b1726; }
+.btn-light:hover:not(:disabled) { opacity: 0.88; }
+.btn-veil { background: rgba(255, 255, 255, 0.18); color: #ffffff; }
+.btn-veil:hover:not(:disabled) { background: rgba(255, 255, 255, 0.28); }
 
 .field {
   height: 48px; width: 100%; padding: 0 16px; border-radius: 14px;
@@ -58,3 +67,57 @@ body {
 
 .fade-in { animation: fade-in 280ms ease both; }
 @keyframes fade-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* A painting as a tile, with words over it: the scrim keeps them readable */
+:root { --stage-radius: 36px; }
+@media (max-width: 640px) { :root { --stage-radius: 24px; } }
+
+.tile {
+  position: relative; overflow: hidden; border-radius: var(--stage-radius);
+  display: flex; align-items: center; justify-content: center;
+  min-height: min(680px, 78dvh); color: #ffffff; text-align: center;
+  background: #14121c;
+}
+.tile.hero { min-height: min(820px, calc(100dvh - 104px)); }
+.tile-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tile-scrim { position: absolute; inset: 0; background: rgba(12, 10, 20, 0.56); }
+.hero-scrim { background: radial-gradient(ellipse at center, rgba(12, 10, 20, 0.66) 0%, rgba(12, 10, 20, 0.4) 70%, rgba(12, 10, 20, 0.5) 100%); }
+.tile-body { position: relative; padding: 72px 24px; width: 100%; }
+.price { border-radius: 22px; background: var(--paper); color: var(--ink); padding: 32px 40px; min-width: 220px; }
+
+.drift { animation: drift 28s ease-in-out infinite alternate; }
+@keyframes drift { from { transform: scale(1.02); } to { transform: scale(1.1); } }
+
+/* The dive: a painting, a dream box in it, and the painting inside that */
+.dive-stage {
+  border-radius: var(--stage-radius); background: #14121c;
+  height: min(78dvh, 720px);
+}
+.dive-wash {
+  position: absolute; inset: 0; border-radius: inherit;
+  background: rgba(196, 186, 255, 0.82);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.9);
+}
+.dive-scrim {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to top, rgba(12, 10, 20, 0.72) 0%, rgba(12, 10, 20, 0.28) 34%, rgba(12, 10, 20, 0) 58%);
+}
+.dive-caption {
+  position: absolute; left: 0; bottom: 0; padding: 40px; max-width: 520px;
+  color: #ffffff; text-align: left; pointer-events: none;
+}
+.dive-caption h3 { font-size: 32px; line-height: 1.1; font-weight: 600; letter-spacing: -0.03em; }
+.dive-caption p { margin-top: 10px; font-size: 18px; color: rgba(255, 255, 255, 0.88); }
+@media (max-width: 640px) {
+  .dive-caption { padding: 24px; }
+  .dive-caption h3 { font-size: 26px; }
+  .dive-caption p { font-size: 16px; }
+}
+
+/* Easing in on scroll */
+.reveal-wait { opacity: 0; transform: translateY(16px); }
+.reveal-in { opacity: 1; transform: none; transition: opacity 320ms ease, transform 320ms ease; }
+
+@media (prefers-reduced-motion: reduce) {
+  .drift, .fade-in { animation: none; }
+}

@@ -51,7 +51,7 @@ It's dark by default. View ▸ Appearance switches between Dark, Light and follo
 
 A dream box is whatever region your click is enclosed in, holes and all, so writing or doodles inside the outline belong to the box. If the outline has a gap, the Dream tool says so instead of making a box. Boxes are named as you make them: *Box 1* on the top canvas, *Box 1.1* inside it, and so on.
 
-Every canvas keeps its own undo history, and making or removing a box is undoable like any stroke, as is colouring the canvas.
+Every canvas keeps its own undo history, and making or removing a box is undoable like any stroke, as is colouring the canvas. Undo goes back as far as you like: a step keeps only what it changed. (Preferences can set a limit.)
 
 ### Layers
 

@@ -1,0 +1,142 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+// Scrolling dives through boxes: each painting has a dream box in it, and the
+// next painting is the canvas inside that box. Scroll, and the view zooms into
+// the box until what's inside fills the frame, the way the app does.
+
+export type DiveLevel = {
+  src: string;
+  small: string;
+  alt: string;
+  title: string;
+  body: string;
+  // Where this painting's box is: left, top and size, as fractions of the frame
+  box?: { x: number; y: number; w: number };
+};
+
+const ease = (p: number) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const clamp = (v: number) => Math.min(1, Math.max(0, v));
+
+function Painting({ levels, index }: { levels: DiveLevel[]; index: number }) {
+  const level = levels[index];
+  const box = level.box;
+  const inner = index + 1 < levels.length && box;
+  // The one point that stays put while the box grows to fill the frame
+  const origin = box ? `${(box.x / (1 - box.w)) * 100}% ${(box.y / (1 - box.w)) * 100}%` : "50% 50%";
+  return (
+    <div
+      className="absolute inset-0"
+      style={{ transformOrigin: origin, transform: `scale(var(--zoom-${index}, 1))`, willChange: "transform" }}
+    >
+      <img
+        src={level.src}
+        srcSet={`${level.small} 960w, ${level.src} 1940w`}
+        sizes="(min-width: 1280px) 1240px, 100vw"
+        alt={level.alt}
+        loading={index === 0 ? "eager" : "lazy"}
+        decoding="async"
+        className="absolute inset-0 h-full w-full object-cover"
+      />
+      {inner && box && (
+        <div
+          className="absolute overflow-hidden"
+          style={{
+            left: `${box.x * 100}%`,
+            top: `${box.y * 100}%`,
+            width: `${box.w * 100}%`,
+            height: `${box.w * 100}%`,
+            borderRadius: `calc(var(--stage-radius) * ${box.w})`,
+          }}
+        >
+          <Painting levels={levels} index={index + 1} />
+          <div className="dive-wash" style={{ opacity: `var(--wash-${index}, 1)` }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Dive({ levels }: { levels: DiveLevel[] }) {
+  const section = useRef<HTMLElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const [still, setStill] = useState(false);
+  const dives = levels.length - 1;
+
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setStill(query.matches);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (still) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const el = section.current, st = stage.current;
+      if (!el || !st) return;
+      const rect = el.getBoundingClientRect();
+      const span = rect.height - window.innerHeight;
+      const t = span > 0 ? clamp(-rect.top / span) * dives : 0;
+      for (let i = 0; i < dives; i++) {
+        const box = levels[i].box;
+        if (!box) continue;
+        // Each dive takes the middle of its stretch, so every painting rests a moment
+        const p = ease(clamp((t - i - 0.18) / 0.64));
+        st.style.setProperty(`--zoom-${i}`, String(Math.exp(Math.log(1 / box.w) * p)));
+        st.style.setProperty(`--wash-${i}`, String(1 - clamp((p - 0.05) / 0.55)));
+      }
+      for (let i = 0; i < levels.length; i++)
+        st.style.setProperty(`--caption-${i}`, String(clamp(1 - (Math.abs(t - i) - 0.2) / 0.16)));
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [still, dives, levels]);
+
+  // Reduced motion: the same three, one under the other, nothing moving
+  if (still)
+    return (
+      <section className="wrap-wide grid gap-5 pb-28">
+        {levels.map((level) => (
+          <figure key={level.src} className="dive-stage relative overflow-hidden">
+            <img src={level.src} alt={level.alt} loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
+            <div className="dive-scrim" />
+            <figcaption className="dive-caption" style={{ opacity: 1 }}>
+              <h3>{level.title}</h3>
+              <p>{level.body}</p>
+            </figcaption>
+          </figure>
+        ))}
+      </section>
+    );
+
+  return (
+    <section ref={section} style={{ height: `${100 + dives * 130}dvh` }} className="relative">
+      <div className="sticky top-0 flex h-dvh items-center">
+        <div ref={stage} className="dive-stage wrap-wide relative overflow-hidden">
+          <Painting levels={levels} index={0} />
+          <div className="dive-scrim" />
+          {levels.map((level, i) => (
+            <div key={level.src} className="dive-caption" style={{ opacity: `var(--caption-${i}, ${i === 0 ? 1 : 0})` }}>
+              <h3>{level.title}</h3>
+              <p>{level.body}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
