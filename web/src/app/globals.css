@@ -93,10 +93,25 @@ p { text-wrap: pretty; }
   border-radius: var(--stage-radius); background: #14121c;
   height: min(78dvh, 720px);
 }
-.dive-wash {
-  position: absolute; inset: 0; border-radius: inherit;
-  background: rgba(196, 186, 255, 0.82);
-  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.9);
+/* The box, before diving in: a window cut into the paint. What's behind it
+   sits a little further back (bigger than the window, and shifting with
+   --look-x/-y), and the window's edge is in shadow along the top with a thin
+   line of light round it. --edge and --depth run from 1 to 0 over the dive. */
+.dive-box { container-type: size; box-shadow: 0 1px 0 rgb(255 255 255 / calc(0.22 * var(--edge, 1))); }
+.dive-behind {
+  position: absolute; inset: 0; will-change: transform;
+  transform:
+    translate3d(calc(var(--look-x, 0) * -4% * var(--depth, 1)), calc(var(--look-y, 0) * -4% * var(--depth, 1)), 0)
+    scale(calc(1 + 0.1 * var(--depth, 1)));
+}
+.dive-edge {
+  position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  opacity: var(--edge, 1);
+  /* Sized by the window (cqw), so a window inside a window is shaded as lightly */
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.5),
+    inset 0 2.4cqw 5.6cqw rgba(8, 6, 16, 0.6),
+    inset 0 0 9cqw rgba(8, 6, 16, 0.3);
 }
 .dive-scrim {
   position: absolute; inset: 0; pointer-events: none;
