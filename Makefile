@@ -2,6 +2,7 @@
 #
 #   make          build → install to /Applications → launch
 #   make build    build build/Compartmentalize.app only (signed & notarized)
+#   make dmg      build/Compartmentalize.dmg: the app and an Applications folder to drag it to
 #   make install  copy the app to /Applications and link the CLI launcher
 #   make update   quit the running app, remove the old one, rebuild, reinstall, relaunch
 
@@ -47,7 +48,7 @@ LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
               -framework Network -framework Security -framework SystemConfiguration \
               -framework AuthenticationServices -lz -lcompression
 
-.PHONY: all build app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios
+.PHONY: all build dmg app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios
 
 all:
 	@$(MAKE) --no-print-directory build
@@ -81,6 +82,25 @@ else
   endif
 endif
 	@echo "built $(APPDIR)"
+
+# The disk image people download: open it, drag the app onto Applications.
+# Laid out by dmgbuild (through uvx, so there's nothing to install), then
+# signed, notarized and stapled like the app inside it.
+DMG := $(BUILD)/$(APP).dmg
+dmg:
+	@test -d $(APPDIR) || $(MAKE) --no-print-directory build
+	@rm -f $(DMG)
+	@echo "  dmg  $(DMG)"
+	@uvx --quiet dmgbuild -s Resources/dmg.py -D app=$(APPDIR) -D icns=$(notdir $(firstword $(wildcard Resources/*.icns))) "$(APP)" $(DMG)
+ifneq ($(SIGN),adhoc)
+	@codesign --force --timestamp --sign "$(SIGN_ID)" $(DMG)
+  ifeq ($(NOTARIZE),1)
+	@echo "  notarize $(DMG)"
+	@xcrun notarytool submit $(DMG) --keychain-profile justin06lee --wait
+	@xcrun stapler staple $(DMG)
+  endif
+endif
+	@echo "built $(DMG)"
 
 $(OBJDIR)/%.o: Sources/%.m Sources/*.h Sources/Paintbrush_Prefix.pch Makefile | $(OBJDIR)
 	@echo "  cc   $<"
@@ -161,9 +181,11 @@ VERCEL ?= $(HOME)/.bun/bin/vercel --global-config $(HOME)/.config/vercel-persona
 web-download:
 	@test -d $(APPDIR) || $(MAKE) --no-print-directory build
 	@mkdir -p web/public/download
-	@rm -f web/public/download/$(APP).zip
+	@rm -f web/public/download/$(APP).zip web/public/download/$(APP).dmg
 	@ditto -c -k --keepParent $(APPDIR) web/public/download/$(APP).zip
-	@echo "web download: web/public/download/$(APP).zip"
+	@test $(DMG) -nt $(CONTENTS)/Info.plist || $(MAKE) --no-print-directory dmg
+	@cp $(DMG) web/public/download/$(APP).dmg
+	@echo "web download: web/public/download/$(APP).dmg (and the .zip older links point at)"
 
 deploy-web: web-download
 	@cd web && $(VERCEL) deploy --prod

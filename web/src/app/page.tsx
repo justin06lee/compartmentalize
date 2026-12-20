@@ -45,7 +45,7 @@ export default function Home() {
               An endless canvas for your Mac, where any shape you close becomes a whole new canvas of its own.
             </p>
             <div className="mt-10 flex justify-center gap-3">
-              <a href="/download/Compartmentalize.zip" className="btn btn-light">Download for Mac</a>
+              <a href="/download/Compartmentalize.dmg" className="btn btn-light">Download for Mac</a>
               <Link href="#sync" className="btn btn-veil">Sync</Link>
             </div>
             <p className="mt-4 text-[13px] text-white/70">macOS 13 or later · free</p>
@@ -95,7 +95,7 @@ export default function Home() {
               <h2 className="text-[40px] sm:text-[52px] leading-[1.05] font-semibold tracking-[-0.035em] max-w-[640px] mx-auto">
                 Draw a box. Step inside it.
               </h2>
-              <a href="/download/Compartmentalize.zip" className="btn btn-light mt-10">Download for Mac</a>
+              <a href="/download/Compartmentalize.dmg" className="btn btn-light mt-10">Download for Mac</a>
             </div>
           </div>
         </Reveal>

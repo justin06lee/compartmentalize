@@ -19,7 +19,7 @@ export default function Page({ params }: PageProps<"/join/[token]">) {
         <Suspense fallback={<span className="btn btn-ink opacity-50">Open in Compartmentalize</span>}>
           <OpenButton params={params} />
         </Suspense>
-        <a href="/download/Compartmentalize.zip" className="btn btn-soft">Download the app</a>
+        <a href="/download/Compartmentalize.dmg" className="btn btn-soft">Download the app</a>
       </div>
     </div>
   );
