@@ -53,6 +53,7 @@ export class Chrome {
 	private open = false;
 	pinned = localStorage.getItem('pinned') === '1';
 	private foldTimer: number | null = null;
+	private overNotch = false;
 	private toastTimer: number | null = null;
 	private shownToast = 0;
 	private renaming = false;
@@ -98,8 +99,14 @@ export class Chrome {
 				this.setOpen(true);
 			}
 		});
-		this.notch.addEventListener('pointerleave', () => this.scheduleFold());
-		this.notch.addEventListener('pointerenter', () => this.cancelFold());
+		this.notch.addEventListener('pointerleave', () => {
+			this.overNotch = false;
+			this.scheduleFold();
+		});
+		this.notch.addEventListener('pointerenter', () => {
+			this.overNotch = true;
+			this.cancelFold();
+		});
 	}
 
 	private scheduleFold() {
@@ -299,6 +306,8 @@ export class Chrome {
 		this.popoverKind = '';
 		el.classList.remove('show');
 		setTimeout(() => el.remove(), 160);
+		// The pointer went off to the popover and never came back to the toolbox
+		if (!this.overNotch) this.scheduleFold();
 	}
 
 	// Opens under (or over) the control that owns it; a second click closes it

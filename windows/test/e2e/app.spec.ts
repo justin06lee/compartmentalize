@@ -119,6 +119,38 @@ test('drawing, boxes, layers, selections, saving and opening', async () => {
 		expect((await state(page)).open).toBe(false);
 	});
 
+	await test.step('the menu, the stroke widths and the colours open under their buttons', async () => {
+		await page.locator('.menu-button').click();
+		await expect(page.locator('.popover.menu .item')).toHaveCount(8);
+		await shot(page, 'menu');
+		await page.keyboard.press('Escape');
+		await expect(page.locator('.popover')).toHaveCount(0);
+
+		await page.mouse.click(550, 5);
+		await page.waitForTimeout(450);
+		await page.locator('[data-control="stroke"]').click();
+		await expect(page.locator('.popover.strokes .item')).toHaveCount(10);
+		await shot(page, 'strokes');
+		await page.locator('.popover.strokes [data-width="2"]').click();
+		expect(await page.evaluate(() => (window as any).compartment.app.width)).toBe(2);
+
+		await page.locator('[data-control="ink"]').click();
+		await expect(page.locator('.popover.show .swatch')).toHaveCount(16);
+		await shot(page, 'colours');
+		await page.locator('.popover.show .swatch[data-colour="#ff3b30"]').click();
+		const ink = await page.evaluate(() => Array.from((window as any).compartment.app.ink) as number[]);
+		expect(ink[0]).toBeGreaterThan(200);
+		expect(ink[2]).toBeLessThan(90);
+		// Back to white ink and the usual width for the rest
+		await page.locator('[data-control="ink"]').click();
+		await page.locator('.popover.show .swatch[data-colour="#ffffff"]').click();
+		await page.keyboard.press('Alt+ArrowUp');
+		expect(await page.evaluate(() => (window as any).compartment.app.width)).toBe(4);
+		await page.mouse.move(550, 400);
+		await page.waitForTimeout(1000);
+		expect((await state(page)).open).toBe(false);
+	});
+
 	await test.step('the brush draws, and undo and redo take it away and bring it back', async () => {
 		await drag(page, [200, 200], [420, 260]);
 		expect(await seen(page, 200, 200)).toEqual(WHITE);
