@@ -283,8 +283,8 @@ test('drawing, boxes, layers, selections, saving and opening', async () => {
 		await expect(page.locator('.dialog')).toBeVisible();
 		await expect(page.locator('.dialog p')).toHaveText('Save changes to First board?');
 		await shot(page, 'save-changes');
-		await page.locator('.answer[data-answer="discard"]').click();
-		await closed;
+		// The app quits on this click, sometimes before the click is reported back
+		await Promise.all([closed, page.locator('.answer[data-answer="discard"]').click().catch(() => {})]);
 	});
 
 	await test.step('the saved board opens again from its file', async () => {

@@ -1,3 +1,4 @@
+import { DownloadButton, DownloadNote } from "./Download";
 import Link from "next/link";
 import Dive, { type DiveLevel } from "./Dive";
 import Reveal from "./Reveal";
@@ -42,13 +43,13 @@ export default function Home() {
               Draw a box. Step inside it.
             </h1>
             <p className="mt-6 text-[19px] sm:text-[21px] text-white/85 max-w-[560px] mx-auto">
-              An endless canvas for your Mac, where any shape you close becomes a whole new canvas of its own.
+              An endless canvas where any shape you close becomes a whole new canvas of its own.
             </p>
             <div className="mt-10 flex justify-center gap-3">
-              <a href="/download/Compartmentalize.dmg" className="btn btn-light">Download for Mac</a>
+              <DownloadButton className="btn btn-light" />
               <Link href="#sync" className="btn btn-veil">Sync</Link>
             </div>
-            <p className="mt-4 text-[13px] text-white/70">macOS 13 or later · free</p>
+            <DownloadNote className="mt-4 text-[13px] text-white/70" />
           </div>
         </div>
       </section>
@@ -95,7 +96,7 @@ export default function Home() {
               <h2 className="text-[40px] sm:text-[52px] leading-[1.05] font-semibold tracking-[-0.035em] max-w-[640px] mx-auto">
                 Draw a box. Step inside it.
               </h2>
-              <a href="/download/Compartmentalize.dmg" className="btn btn-light mt-10">Download for Mac</a>
+              <DownloadButton className="btn btn-light mt-10" />
             </div>
           </div>
         </Reveal>

@@ -1,5 +1,6 @@
 export const metadata = { title: "Join a board · Compartmentalize" };
 
+import { DownloadButton } from "../../Download";
 import { Suspense } from "react";
 
 async function OpenButton({ params }: { params: Promise<{ token: string }> }) {
@@ -19,7 +20,7 @@ export default function Page({ params }: PageProps<"/join/[token]">) {
         <Suspense fallback={<span className="btn btn-ink opacity-50">Open in Compartmentalize</span>}>
           <OpenButton params={params} />
         </Suspense>
-        <a href="/download/Compartmentalize.dmg" className="btn btn-soft">Download the app</a>
+        <DownloadButton className="btn btn-soft" label="Download the app" />
       </div>
     </div>
   );

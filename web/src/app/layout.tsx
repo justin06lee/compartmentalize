@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Compartmentalize",
-  description: "A Mac paint program where any box you draw can become a whole new canvas.",
+  description: "A paint program for Mac and Windows where any box you draw can become a whole new canvas.",
   icons: { icon: "/mark.svg" },
 };
 
