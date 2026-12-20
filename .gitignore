@@ -14,3 +14,9 @@ xcuserdata/
 ios/Compartmentalize.xcodeproj/
 ios/build/
 .gusteau/
+
+# Windows app: what bun installs, what it builds, what the tests leave
+windows/node_modules/
+windows/dist/
+windows/release/
+windows/test-results/
