@@ -13,3 +13,4 @@ xcuserdata/
 # iOS: XcodeGen makes the project; builds and test results
 ios/Compartmentalize.xcodeproj/
 ios/build/
+.gusteau/
