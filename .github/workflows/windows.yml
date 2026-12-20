@@ -1,0 +1,76 @@
+name: Windows app
+
+# Builds the Windows app on a real Windows machine, runs it there (drawing,
+# boxes, layers, saving, a Mac-made board), builds the installer, installs
+# it, and keeps the installer and the screenshots. A version tag also puts
+# the installer on that version's release, where the website's button points.
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*', 'windows-v*']
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install
+        run: |
+          bun install --frozen-lockfile
+          node node_modules/electron/install.js
+
+      - name: Test the board, its file format and the tools
+        run: bun test test/core
+
+      - name: Build
+        run: bun run build.ts
+
+      - name: Run the app and use it
+        run: bunx playwright test
+
+      - name: Build the installer
+        run: bunx electron-builder --win --x64 --publish never
+
+      - name: Install it, open a Mac-made board with it, photograph the screen
+        shell: pwsh
+        run: ./test/installed.ps1
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: windows/test-results/
+          if-no-files-found: ignore
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: windows/release/Compartmentalize-Setup.exe
+          compression-level: 0
+
+      - name: Put the installer on the release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create $tag --title "Compartmentalize $($tag -replace '^(windows-)?v','')" --notes "Compartmentalize for Windows: run Compartmentalize-Setup.exe." }
+          gh release upload $tag release/Compartmentalize-Setup.exe --clobber

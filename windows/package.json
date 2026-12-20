@@ -1,0 +1,75 @@
+{
+  "name": "compartmentalize",
+  "productName": "Compartmentalize",
+  "version": "0.13.0",
+  "description": "A paint program where any box you draw can become a whole new canvas.",
+  "author": "justin06lee",
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://compartmentalize.vercel.app",
+  "private": true,
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "bun run build.ts",
+    "start": "bun run build.ts && electron .",
+    "test": "bun test test/core",
+    "e2e": "bun run build.ts && playwright test",
+    "installer": "bun run build.ts && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/pako": "^2.0.3",
+    "bun-types": "^1.5.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "fast-png": "^6.2.0",
+    "pako": "^2.1.0",
+    "typescript": "^5.7.2"
+  },
+  "trustedDependencies": [
+    "electron"
+  ],
+  "build": {
+    "appId": "dev.justin06lee.compartmentalize",
+    "productName": "Compartmentalize",
+    "copyright": "Copyright © 2026 the Compartmentalize authors",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "dist/**",
+      "assets/icon.png",
+      "package.json"
+    ],
+    "electronLanguages": [
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Compartmentalize-Setup.exe",
+      "shortcutName": "Compartmentalize",
+      "runAfterFinish": true
+    },
+    "fileAssociations": [
+      {
+        "ext": "compartment",
+        "name": "Compartmentalize Board",
+        "description": "Compartmentalize board",
+        "role": "Editor"
+      }
+    ]
+  }
+}

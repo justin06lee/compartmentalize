@@ -4,7 +4,7 @@
 
 # compartmentalize
 
-**A Mac paint program where any box you draw can become a whole new canvas.**<br>
+**A paint program where any box you draw can become a whole new canvas.**<br>
 *Paintbrush, but infinite, with dreams inside dreams.*
 
 </div>
@@ -16,7 +16,13 @@ Compartmentalize is a fork of [Paintbrush](https://sourceforge.net/projects/pain
 - **The canvas is infinite.** There is no image size: pan forever and draw anywhere, and the canvas grows wherever you draw.
 - **Boxes are doors.** Draw a closed shape, give it "dream layering" with the Dream tool, and click it: the window dives into the box, and you're on a fresh infinite canvas that lives inside it. Boxes inside that canvas lead deeper still. From the outside, a box is just your drawing with a faint lavender tint: what's inside stays inside until you go in.
 
-It needs macOS 13 or later.
+It's a Mac app first, and what follows describes the Mac. The same boards open on [iPhone and iPad](#iphone-and-ipad) and on [Windows](#windows).
+
+## Install
+
+- **Mac** (macOS 13 or later): download [Compartmentalize.dmg](https://compartmentalize.vercel.app/download/Compartmentalize.dmg), open it, and drag the app onto Applications.
+- **Windows** (10 or later): download [Compartmentalize-Setup.exe](https://compartmentalize.vercel.app/download/Compartmentalize-Setup.exe) and run it. It installs for you alone, with no administrator prompt, and opens the app. Windows may say it doesn't recognise the app, because it isn't signed with a paid certificate yet: choose **More info**, then **Run anyway**.
+- **iPhone and iPad**: from TestFlight.
 
 ## The window
 
@@ -90,6 +96,16 @@ A cloud board doesn't ask to be saved when you close it; **Stop syncing** keeps 
 
 The same boards on a phone or tablet, from TestFlight. One finger or the Pencil draws; two fingers pan and pinch to zoom; a two-finger tap undoes, three redoes. Tap a box to dive in; the back button (top left) comes back out, and its menu jumps up any number of levels or renames the box you're in. Hold still while drawing for a freehand selection; it takes in the objects inside it. Tap an object to pick it: drag it, drag a corner to resize it, drag the round handle above it to rotate it, or use the bar above the tools (Uses, Copy, Delete, and ⋯ for Rename, Edit Drawing, Actual Size and Straighten). A selection has the same round handle. Boards live in the app's folder in Files (`.compartment`, the same files as the Mac's), and cloud boards open on both. A phone can't host a peer-to-peer board, but joins one, and syncs cloud boards like the Mac.
 
+### Windows
+
+The Windows app is a separate program (in `windows/`) that opens and saves the same `.compartment` files, pixel for pixel, and looks and works like the Mac's: the notch toolbox at the top, the path of boxes at the bottom left, layers and zoom at the bottom right. Double-click a board to open it.
+
+What's in it: the infinite canvas; the brush, eraser, airbrush, paint bucket (pour it into open canvas and it colours the whole canvas), eyedropper, line, rectangle, rounded rectangle and ellipse (outline, filled or both), zoom, and the Dream tool; diving into boxes and back out; layers (new, duplicate, hide, rename, reorder, merge down, delete); rectangle selections you can move, resize by a corner, rotate by the round handle, copy, cut, paste and delete; images dropped or pasted in; unlimited undo on every canvas; Export as PNG; dark and light boards.
+
+Where the Mac says **⌘**, Windows says **Ctrl**: **Ctrl-click** a box to dive in, **Ctrl+↑** to come back out, **Ctrl-drag** (or space-drag, or the middle button) to pan, **Ctrl+scroll** or a pinch to zoom. Right-drag erases, as on the Mac. The menu (top left) has New, Open, Save, Export, and Dark or Light for new boards. The top edge of the window moves it.
+
+Not in it yet: objects (boards that have them open and save with them intact, and their copies are drawn, but can't be picked or changed), drawing together and cloud boards, freehand and press-and-hold selections, and the curve, text and bomb tools.
+
 ### Keys
 
 Each tool has a one-key shortcut while the canvas has focus: **B** brush, **E** eraser, **S** selection, **A** airbrush, **G** paint bucket, **K** bomb, **L** line, **C** curve, **R** rectangle, **O** ellipse, **U** rounded rectangle, **T** text, **I** eyedropper, **Z** zoom, **D** dream. **⌥↑** and **⌥↓** adjust the stroke width. **X** swaps the ink and background colours. **⌥⌘L** toggles the layers panel. **Delete** deletes the selection, the picked object, or the box under the pointer. **⇧⌘O** makes an object from the selection; **⌘-click** an object to see everywhere it's used.
@@ -133,6 +149,8 @@ There's also an end-to-end self test: `make selftest` drives a hidden window thr
 
 The iPhone and iPad app is in `ios/`: `make` there (or `make ios` here) archives it, signs it for the App Store, uploads it and gives it to the internal TestFlight group; `make check` there runs its UI test on a simulator. It needs XcodeGen and the App Store Connect API key in `~/.appstoreconnect/private_keys`.
 
+The Windows app is in `windows/` and needs [Bun](https://bun.sh): `make` there (or `make windows` here) runs its tests, the file format and tools on their own and then the app itself, driven by the mouse and keyboard without showing a window. The installer is built by GitHub Actions on a real Windows machine (`.github/workflows/windows.yml`), which also runs the app there, installs it, opens a Mac-made board with the installed copy, and keeps the installer and screenshots; a version tag (`v…` or `windows-v…`) puts the installer on that version's GitHub release, which is where the website's Windows button points.
+
 ## How it works
 
 Paintbrush stored a document as one fixed-size bitmap inside a scroll view. Compartmentalize anchors that bitmap at a point in an unbounded "world" coordinate space and grows it in 512-pixel blocks whenever a tool is about to draw near or beyond its edge. The tools are unchanged: they still draw in bitmap coordinates, and the paint view (`Sources/SWPaintView.m`) converts between screen, world and bitmap coordinates. Growth is capped around the click, so clicking while zoomed far out doesn't allocate a huge empty bitmap.
@@ -152,6 +170,8 @@ Cloud boards reuse all of that. `Sources/SWCloudLink.m` stands in for the link t
 Objects (`Sources/SWObject.m`) are clear bitmaps trimmed to their ink, kept in a library on the top canvas. A copy is just a pointer to an object and a whole-pixel spot on one canvas; each canvas draws its copies over its layers, from the object's one bitmap, so a change to the object shows in every copy at once. Clicking finds a copy by its ink (with a few pixels' slack), not its rectangle. Editing (`Sources/SWDocument+Objects.m`) opens a throwaway canvas with the drawing on a layer; Done flattens what's visible, trims it again, and shifts every copy by however much the trim moved its corner, so nothing jumps. The uses grid (`Sources/SWObjectUses.m`) renders a square of each canvas around each copy and lays them out over the window. On shared and cloud boards, objects travel as `obj` ops (the whole drawing, sent when it's made or changed) and copies as `inst+`, `inst@` and `inst-` (with `s`, the size, when it isn't 1, and `r`, the turn, when it isn't 0), always ahead of anything that uses them; a renamed box goes as `box@`. A copy can be turned about its middle: its `rotation` is applied when it's drawn and undone when it's clicked, so its pixels are never resampled. A drawn selection is different: turning it resamples its pixels, so `Sources/SWSelectionTool.m` keeps them as they were before the first turn and always turns from those. Which copies are picked, and dragging, resizing, turning or carrying them along with a drawn selection, is `Sources/SWObjectSelection.m`, shared by the Mac and iOS canvases; a selection posts `SWSelectionWillSettleNotification` as it's put down so the copies it carried settle in the same undo step.
 
 The chrome is `Sources/SWCanvasChrome.m`, and the layers panel `Sources/SWLayersPanel.m`. The icons (`Sources/SWIcons.m`) are outline drawings from [Lucide](https://lucide.dev), plus a few drawn in the same style (the shape tools and shape styles), rendered by a small SVG path reader so they're crisp at any size and take the toolbar's colour. The notch is `Sources/SWNotchView.m`: a shape layer whose path is flat on top, curves in at the shoulders and rounds off at the bottom, filled with the opposite of the window's appearance; its contents use the opposite appearance too, and are clipped to the same path. Opening and closing is one ease-out curve, stepped on every screen refresh (macOS 14+; a 120 Hz timer before that), applied to the notch's width, depth, shoulders and corners together. Opening takes 0.3 s and closing 0.22 s; both glide to a stop exactly at their final size, with no overshoot. The tools ride the notch's bottom edge, so they come down with it, and fade in once there's room. Tool selection, stroke width and colours live in `SWToolboxController`, a lightweight state model with no hidden panel, which the toolbar mirrors.
+
+The Windows app (`windows/`) is written again from the file format up, in TypeScript on Electron, since the Mac's drawing code is AppKit. `windows/src/core/` is the board with no window attached: the property-list reader and writer (`bplist.ts`), the canvases, boxes and file layout (`board.ts`), the hard-edged tools, flood fills and selections (`raster.ts`), and undo that keeps the 64-pixel tiles a step touched (`undo.ts`). Pixels stay in the Mac's Generic RGB, as they are in the file, and are turned into the screen's sRGB only when drawn (`color.ts`); PNGs are written with a small colour profile of our own that says exactly what Apple's Generic RGB profile says, which the Mac reads without changing a value (checked against all 16.7 million colours). `windows/src/app/` is the window: `render.ts` keeps each layer as 256-pixel tiles and draws the dive, `view.ts` turns the mouse into strokes, `chrome.ts` is the notch and the corners.
 
 ## Credits and license
 

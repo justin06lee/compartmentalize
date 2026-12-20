@@ -48,7 +48,7 @@ LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
               -framework Network -framework Security -framework SystemConfiguration \
               -framework AuthenticationServices -lz -lcompression
 
-.PHONY: all build dmg app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios
+.PHONY: all build dmg app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios windows
 
 all:
 	@$(MAKE) --no-print-directory build
@@ -197,6 +197,10 @@ cloudtest:
 # The iPhone and iPad app, to TestFlight (see ios/Makefile)
 ios:
 	@$(MAKE) --no-print-directory -C ios
+
+# The Windows app: its tests here; its installer comes from GitHub Actions
+windows:
+	@$(MAKE) --no-print-directory -C windows
 
 clean:
 	@rm -rf $(BUILD)
