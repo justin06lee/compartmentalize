@@ -213,8 +213,9 @@ test('drawing, boxes, layers, selections, saving and opening', async () => {
 		expect(s.layers).toEqual(['Background', 'Layer 1']);
 		expect(s.active).toBe(1);
 		await shot(page, 'layers-panel');
-		await page.mouse.click(200, 620);		// away: closes the panel
+		await page.mouse.click(200, 620);		// away: closes the panel, and draws nothing
 		await expect(page.locator('.popover.layers')).toHaveCount(0);
+		expect(await seen(page, 200, 620)).toEqual(BLACK);
 		await page.keyboard.press('b');
 		await drag(page, [150, 560], [400, 600]);
 		expect(await seen(page, 150, 560)).toEqual(WHITE);

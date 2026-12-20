@@ -67,7 +67,14 @@ export class Chrome {
 		document.addEventListener('pointerdown', (e) => {
 			const target = e.target as Node;
 			const control = (target as Element).closest?.('[data-control]')?.getAttribute('data-control');
-			if (this.popover && !this.popover.contains(target) && control !== this.popoverControl) this.closePopover();
+			if (this.popover && !this.popover.contains(target) && control !== this.popoverControl) {
+				this.closePopover();
+				// A click on the canvas that puts a popover away doesn't also draw
+				if (target === document.getElementById('canvas')) {
+					e.stopPropagation();
+					e.preventDefault();
+				}
+			}
 			if (this.open && !this.pinned && !this.notch.contains(target) && !this.popover?.contains(target)) this.setOpen(false);
 		}, true);
 	}
