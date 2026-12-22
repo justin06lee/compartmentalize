@@ -8,14 +8,16 @@ all: test e2e
 
 deps:
 	@bun install
+	@cd ../lib && bun install
 	@test -d node_modules/electron/dist || node node_modules/electron/install.js
 
 build: deps
 	@bun run build.ts
 
-# The board, its file format and the tools, without a window
+# The board, its file format and the tools, without a window: they live in
+# ../lib, which this app is built on
 test: deps
-	@bun test test/core
+	@cd ../lib && bun test
 
 # The app itself, driven by the mouse and keyboard; nothing appears on screen
 e2e: build

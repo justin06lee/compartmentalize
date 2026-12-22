@@ -1,0 +1,44 @@
+{
+  "name": "compartmentalize",
+  "version": "0.1.0",
+  "description": "Compartmentalize boards as a library: read, draw on and save .compartment files, and show a whole board to a model.",
+  "author": "justin06lee",
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://compartmentalize.vercel.app",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./editor": {
+      "bun": "./src/editor/index.ts",
+      "types": "./dist/types/editor/index.d.ts",
+      "default": "./dist/editor.js"
+    }
+  },
+  "bin": {
+    "compartment": "./src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "check": "tsc --noEmit",
+    "build": "bun run build.ts"
+  },
+  "dependencies": {
+    "fast-png": "^6.2.0",
+    "pako": "^2.1.0"
+  },
+  "devDependencies": {
+    "@types/pako": "^2.0.3",
+    "bun-types": "^1.5.0",
+    "typescript": "^5.7.2"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ]
+}

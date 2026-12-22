@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["bun-types"]
   },
-  "include": ["src", "test", "build.ts", "playwright.config.ts"]
+  "include": ["src", "test", "build.ts", "playwright.config.ts", "../lib/src/editor/css.d.ts"]
 }

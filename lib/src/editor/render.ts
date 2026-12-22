@@ -24,7 +24,7 @@ const live: { tiles: Map<string, Tile>; key: string; tile: Tile }[] = [];
 let frameNumber = 0;
 let scratch: ImageData | null = null;
 
-damage.report = (sheet, rect) => {
+damage.listen((sheet, rect) => {
 	const tiles = caches.get(sheet);
 	if (!tiles) return;
 	const tx0 = Math.floor(rect.x / TILE), ty0 = Math.floor(rect.y / TILE);
@@ -47,7 +47,7 @@ damage.report = (sheet, rect) => {
 			if (!tile.canvas) tiles.delete(key);
 			else tile.dirty = union(tile.dirty, rect);
 		}
-};
+});
 
 function union(a: Rect | null, b: Rect): Rect {
 	if (!a) return { ...b };

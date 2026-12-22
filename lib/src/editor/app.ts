@@ -152,6 +152,11 @@ export class App {
 
 	// ---- The board ----
 
+	// Goes up with every change to the board, and back down with undo
+	get revision(): number {
+		return this.edits;
+	}
+
 	get dirty(): boolean {
 		return this.edits !== this.savedMarker;
 	}

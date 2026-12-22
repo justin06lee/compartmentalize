@@ -23,7 +23,7 @@ Write-Host ".compartment files open with: $assoc"
 Get-Process Compartmentalize -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 2
 
-$board = (Resolve-Path (Join-Path $PSScriptRoot 'fixtures\mac.compartment')).Path
+$board = (Resolve-Path (Join-Path $PSScriptRoot '..\..\lib\test\fixtures\mac.compartment')).Path
 Write-Host "opening $board"
 Start-Process -FilePath $exe.FullName -ArgumentList "`"$board`""
 

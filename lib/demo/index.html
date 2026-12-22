@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A board inside another app</title>
+<style>
+	/* A stand-in for an app that shows a board in one of its panels. Nothing
+	   here styles the board: its looks are its own. */
+	html, body { margin: 0; height: 100%; background: #101012; color: #e8e8ea; font: 14px/1.5 system-ui, sans-serif; }
+	body { display: grid; grid-template-columns: 280px 1fr; }
+	aside { padding: 20px; border-right: 1px solid #2a2a2e; display: flex; flex-direction: column; gap: 12px; }
+	h1 { font-size: 15px; margin: 0 0 4px; }
+	p { margin: 0; color: #9a9aa2; }
+	input, button { font: inherit; color: inherit; background: #1c1c20; border: 1px solid #2f2f35; border-radius: 8px; padding: 7px 10px; }
+	button { cursor: pointer; text-align: left; }
+	button:hover { background: #25252a; }
+	#status { font-variant-numeric: tabular-nums; white-space: pre-line; color: #c8c8ce; }
+	main { padding: 40px 48px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+	#panel { flex: 1; min-height: 320px; border-radius: 14px; overflow: hidden; border: 1px solid #2a2a2e; }
+</style>
+</head>
+<body>
+<aside>
+	<h1>A pretend app</h1>
+	<p>The board on the right is one element, <code>&lt;compartment-board embedded&gt;</code>. This side is the app around it.</p>
+	<input id="field" placeholder="Type here: the board ignores it" aria-label="A text field of the app's own">
+	<button id="load">Load the sample board</button>
+	<button id="save">Save (the app does the writing)</button>
+	<button id="toggle">Take the board out</button>
+	<div id="status">No changes yet</div>
+</aside>
+<main>
+	<p>Click the board to give it the keyboard. Ctrl+S asks this page to save.</p>
+	<div id="panel"><compartment-board embedded></compartment-board></div>
+</main>
+<script type="module">
+	import { defineCompartmentBoard } from '../dist/editor.js';
+	defineCompartmentBoard();
+	const board = document.querySelector('compartment-board');
+	const status = document.getElementById('status');
+	const panel = document.getElementById('panel');
+	let writes = 0;
+
+	// The app's own way of writing files stands in here: it just counts
+	board.host = {
+		write: async (path, bytes) => {
+			writes++;
+			window.lastWrite = { path, size: bytes.length };
+			return true;
+		},
+	};
+	board.addEventListener('change', (e) => {
+		const { name, dirty, revision } = e.detail;
+		status.textContent = `${name}\n${dirty ? 'unsaved changes' : 'saved'}\nrevision ${revision} · writes ${writes}`;
+	});
+	document.getElementById('load').onclick = async () => {
+		const bytes = new Uint8Array(await (await fetch('../test/fixtures/mac.compartment')).arrayBuffer());
+		board.load(bytes, 'mac.compartment', '/pretend/mac.compartment');
+	};
+	document.getElementById('save').onclick = () => board.save();
+	document.getElementById('toggle').onclick = (e) => {
+		if (board.isConnected) board.remove();
+		else panel.append(board);
+		e.currentTarget.textContent = board.isConnected ? 'Take the board out' : 'Put the board back';
+	};
+	window.board = board;
+</script>
+</body>
+</html>

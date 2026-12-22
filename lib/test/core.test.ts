@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseBplist, serializeBplist, PlistDict } from '../../src/core/bplist';
-import { genericToSrgb, srgbToGeneric, genericProfile, isGenericProfile } from '../../src/core/color';
-import { decodeBoardPng, decodePng, encodeBoardPng, newBitmap } from '../../src/core/png';
-import { Board, Canvas, Pixel } from '../../src/core/board';
-import { PixelEdit } from '../../src/core/undo';
-import { Painter, bucketFill, floatingBounds, lift, makePortal, stamp, visibleColorAt } from '../../src/core/raster';
+import { parseBplist, serializeBplist, PlistDict } from '../src/core/bplist';
+import { genericToSrgb, srgbToGeneric, genericProfile, isGenericProfile } from '../src/core/color';
+import { decodeBoardPng, decodePng, encodeBoardPng, newBitmap } from '../src/core/png';
+import { Board, Canvas, Pixel } from '../src/core/board';
+import { PixelEdit } from '../src/core/undo';
+import { Painter, bucketFill, floatingBounds, lift, makePortal, stamp, visibleColorAt } from '../src/core/raster';
 
-const fixtures = join(import.meta.dir, '..', 'fixtures');
+const fixtures = join(import.meta.dir, 'fixtures');
 const BLACK: Pixel = [0, 0, 0, 255];
 const WHITE: Pixel = [255, 255, 255, 255];
 const RED: Pixel = [200, 30, 40, 255];
@@ -233,7 +233,7 @@ describe('the paint bucket', () => {
 });
 
 function addLayer(c: Canvas) {
-	const { Sheet } = require('../../src/core/board');
+	const { Sheet } = require('../src/core/board');
 	const sheet = new Sheet('L1', c.nextLayerName(), newBitmap(c.frame.w, c.frame.h));
 	c.sheets.push(sheet);
 	c.active = c.sheets.length - 1;

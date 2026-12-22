@@ -69,7 +69,17 @@ const TILE_BYTES = TILE * TILE * 4;
 const PACK_OVER = 4;		// tiles; smaller steps aren't worth packing
 
 // Told whenever a layer's pixels change, so whoever draws it can catch up
-export const damage: { report: (sheet: Sheet, rect: Rect) => void } = { report: () => {} };
+const watching = new Set<(sheet: Sheet, rect: Rect) => void>();
+export const damage = {
+	report(sheet: Sheet, rect: Rect) {
+		for (const fn of watching) fn(sheet, rect);
+	},
+	// Returns a way to stop listening
+	listen(fn: (sheet: Sheet, rect: Rect) => void): () => void {
+		watching.add(fn);
+		return () => watching.delete(fn);
+	},
+};
 
 // Changing a layer's pixels so the change can be undone. Call touch() with
 // the world rectangle you're about to write in (it grows the canvas to

@@ -9,7 +9,7 @@ on:
   push:
     branches: ['**']
     tags: ['v*', 'windows-v*']
-    paths: ['windows/**', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'lib/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 
 permissions:
@@ -32,9 +32,12 @@ jobs:
         run: |
           bun install --frozen-lockfile
           node node_modules/electron/install.js
+          cd ../lib
+          bun install --frozen-lockfile
 
-      - name: Test the board, its file format and the tools
-        run: bun test test/core
+      - name: Test the library the app is built on (the board, its file format, the tools)
+        working-directory: lib
+        run: bun test
 
       - name: Build
         run: bun run build.ts
