@@ -2,11 +2,11 @@
 // turned into the screen's colours; a stroke repaints only the part of the
 // tiles it touched, and panning and zooming just lay the tiles out again.
 
-import { Canvas, Portal, Rect, Sheet, View } from '../core/board';
-import { genericToSrgb } from '../core/color';
-import { Bitmap } from '../core/png';
-import { Floating } from '../core/raster';
-import { damage } from '../core/undo';
+import { Canvas, Portal, Rect, Sheet, View } from '../../../lib/src/core/board';
+import { genericToSrgb } from '../../../lib/src/core/color';
+import { Bitmap } from '../../../lib/src/core/png';
+import { Floating } from '../../../lib/src/core/raster';
+import { damage } from '../../../lib/src/core/undo';
 import type { App, Transition } from './app';
 
 const TILE = 256;

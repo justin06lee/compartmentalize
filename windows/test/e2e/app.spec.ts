@@ -6,7 +6,7 @@ import { test, expect, _electron as electron, ElectronApplication, Page } from '
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Board } from '../../src/core/board';
+import { Board } from '../../../lib/src/core/board';
 
 const root = resolve(__dirname, '..', '..');
 const shots = join(root, 'test-results', 'shots');
@@ -334,7 +334,7 @@ test('drawing, boxes, layers, selections, saving and opening', async () => {
 });
 
 test('a board made on the Mac opens, dives and saves', async () => {
-	const { app, page } = await launch(join(root, 'test', 'fixtures', 'mac.compartment'));
+	const { app, page } = await launch(join(root, '..', 'lib', 'test', 'fixtures', 'mac.compartment'));
 	await expect.poll(async () => (await state(page)).name).toBe('mac');
 	let s = await state(page);
 	expect(s).toMatchObject({ portals: ['Box 1'], paper: WHITE, dirty: false, layers: ['Background'] });
@@ -369,7 +369,7 @@ test('a board made on the Mac opens, dives and saves', async () => {
 	}, out);
 	await page.keyboard.press('Control+Shift+s');
 	await expect.poll(() => existsSync(out)).toBe(true);
-	const before = Board.read(new Uint8Array(readFileSync(join(root, 'test', 'fixtures', 'mac.compartment'))));
+	const before = Board.read(new Uint8Array(readFileSync(join(root, '..', 'lib', 'test', 'fixtures', 'mac.compartment'))));
 	const after = Board.read(new Uint8Array(readFileSync(out)));
 	const same = (a: Uint8ClampedArray, b: Uint8ClampedArray) => a.length === b.length && a.every((v, i) => v === b[i]);
 	expect(same(before.root.sheets[0].bitmap.data, after.root.sheets[0].bitmap.data)).toBe(true);

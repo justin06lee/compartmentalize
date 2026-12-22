@@ -1,6 +1,6 @@
 // The page: one board in one window.
 
-import { decodePng, encodePng } from '../core/png';
+import { decodePng, encodePng } from '../../../lib/src/core/png';
 import { App, TOOL_GROUPS } from './app';
 import { Chrome } from './chrome';
 import { OpenedFile, host } from './host';

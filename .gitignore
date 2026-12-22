@@ -20,3 +20,7 @@ windows/node_modules/
 windows/dist/
 windows/release/
 windows/test-results/
+
+# The board library: what bun installs and builds
+lib/node_modules/
+lib/dist/

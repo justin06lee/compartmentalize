@@ -3,7 +3,7 @@
 // the path of boxes you're inside (bottom left), layers and zoom (bottom
 // right), and messages (bottom centre).
 
-import { genericToSrgb, hexFromRgb, rgbFromHex } from '../core/color';
+import { genericToSrgb, hexFromRgb, rgbFromHex } from '../../../lib/src/core/color';
 import { App, SWATCHES, TOOL_GROUPS, ToolId } from './app';
 import { host } from './host';
 import { icon } from './icons';

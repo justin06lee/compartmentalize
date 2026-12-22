@@ -48,7 +48,7 @@ LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
               -framework Network -framework Security -framework SystemConfiguration \
               -framework AuthenticationServices -lz -lcompression
 
-.PHONY: all build dmg app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios windows
+.PHONY: all build dmg app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios windows lib
 
 all:
 	@$(MAKE) --no-print-directory build
@@ -201,6 +201,10 @@ ios:
 # The Windows app: its tests here; its installer comes from GitHub Actions
 windows:
 	@$(MAKE) --no-print-directory -C windows
+
+# The board library (lib/): types and tests
+lib:
+	@$(MAKE) --no-print-directory -C lib
 
 clean:
 	@rm -rf $(BUILD)

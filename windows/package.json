@@ -11,7 +11,7 @@
   "scripts": {
     "build": "bun run build.ts",
     "start": "bun run build.ts && electron .",
-    "test": "bun test test/core",
+    "test": "cd ../lib && bun test",
     "e2e": "bun run build.ts && playwright test",
     "installer": "bun run build.ts && electron-builder --win --x64 --publish never"
   },
