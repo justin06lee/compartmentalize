@@ -2,11 +2,11 @@
 // turned into the screen's colours; a stroke repaints only the part of the
 // tiles it touched, and panning and zooming just lay the tiles out again.
 
-import { Canvas, Portal, Rect, Sheet, View } from '../../../lib/src/core/board';
-import { genericToSrgb } from '../../../lib/src/core/color';
-import { Bitmap } from '../../../lib/src/core/png';
-import { Floating } from '../../../lib/src/core/raster';
-import { damage } from '../../../lib/src/core/undo';
+import { Canvas, Portal, Rect, Sheet, View } from '../core/board';
+import { genericToSrgb } from '../core/color';
+import { Bitmap } from '../core/png';
+import { Floating } from '../core/raster';
+import { damage } from '../core/undo';
 import type { App, Transition } from './app';
 
 const TILE = 256;
@@ -24,7 +24,7 @@ const live: { tiles: Map<string, Tile>; key: string; tile: Tile }[] = [];
 let frameNumber = 0;
 let scratch: ImageData | null = null;
 
-damage.report = (sheet, rect) => {
+damage.listen((sheet, rect) => {
 	const tiles = caches.get(sheet);
 	if (!tiles) return;
 	const tx0 = Math.floor(rect.x / TILE), ty0 = Math.floor(rect.y / TILE);
@@ -47,7 +47,7 @@ damage.report = (sheet, rect) => {
 			if (!tile.canvas) tiles.delete(key);
 			else tile.dirty = union(tile.dirty, rect);
 		}
-};
+});
 
 function union(a: Rect | null, b: Rect): Rect {
 	if (!a) return { ...b };

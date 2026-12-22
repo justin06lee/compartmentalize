@@ -1,6 +1,7 @@
-// What the page needs from outside itself: files, the clipboard, the window.
-// In the app, Electron provides it (src/electron/preload.ts); opened as a
-// plain web page (how it's tried out while building), the browser stands in.
+// What the board needs from outside itself: files, the clipboard, the window.
+// Whoever shows the board provides it: Electron in the Windows app, another
+// app's own file functions when the board is a part of it. Whatever isn't
+// provided, the browser stands in for (a file picker, a download).
 
 export interface OpenedFile {
 	name: string;			// without the folder, with its extension
@@ -23,13 +24,7 @@ export interface Host {
 	ready(): void;
 }
 
-declare global {
-	interface Window {
-		compartmentHost?: Partial<Host>;
-	}
-}
-
-const webHost: Host = {
+export const webHost: Host = {
 	kind: 'web',
 
 	open() {
@@ -91,7 +86,3 @@ const webHost: Host = {
 	close() {},
 	ready() {},
 };
-
-// The app's own bridge covers files and the window; pictures go through the
-// page's clipboard either way
-export const host: Host = { ...webHost, ...(window.compartmentHost ?? {}) };

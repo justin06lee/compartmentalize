@@ -38,7 +38,7 @@ const TOOLS = [
 	{
 		name: 'board_see',
 		description:
-			"See a whole board at once: the outline in words, then a picture of every canvas, each as small as its writing still reads (usually a few thousand tokens for everything). Boxes are outlined in red and named on the pictures; what's inside a box is its own picture. Use board_look after it for anything too small to make out.",
+			"See a whole board at once: the outline in words, then a picture of every canvas, each as small as its writing still reads (usually a few thousand tokens for everything). Boxes are outlined in red and named on the pictures; what's inside a box is its own picture. The writing is meant to be read from these as they are; use board_look afterwards only for what you can't make out, such as where a long thin arrow ends.",
 		inputSchema: {
 			type: 'object',
 			properties: {

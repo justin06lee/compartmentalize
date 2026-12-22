@@ -79,7 +79,7 @@ if (command === 'draw') {
 	const from = words[2] || fail('Which steps? Give a JSON file, or - to read them from stdin.');
 	let steps: unknown;
 	try {
-		steps = JSON.parse(from === '-' ? await Bun.stdin.text() : readFileSync(from, 'utf8'));
+		steps = JSON.parse(readFileSync(from === '-' ? 0 : from, 'utf8'));
 	} catch (e) {
 		fail(`The steps aren't JSON: ${(e as Error).message}`);
 	}

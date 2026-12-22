@@ -8,7 +8,16 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./editor": {
+      "bun": "./src/editor/index.ts",
+      "types": "./dist/types/editor/index.d.ts",
+      "default": "./dist/editor.js"
+    }
   },
   "bin": {
     "compartment": "./src/cli.ts"
@@ -26,5 +35,10 @@
     "@types/pako": "^2.0.3",
     "bun-types": "^1.5.0",
     "typescript": "^5.7.2"
-  }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ]
 }

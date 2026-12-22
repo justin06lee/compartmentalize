@@ -3,9 +3,9 @@
 // the path of boxes you're inside (bottom left), layers and zoom (bottom
 // right), and messages (bottom centre).
 
-import { genericToSrgb, hexFromRgb, rgbFromHex } from '../../../lib/src/core/color';
+import { genericToSrgb, hexFromRgb, rgbFromHex } from '../core/color';
 import { App, SWATCHES, TOOL_GROUPS, ToolId } from './app';
-import { host } from './host';
+import type { Host } from './host';
 import { icon } from './icons';
 
 type Child = Node | string | null | undefined | false;
@@ -31,12 +31,25 @@ const TOOL_ICONS: Record<ToolId, string> = {
 };
 const SHAPE_TOOLS: ToolId[] = ['rectangle', 'rounded', 'ellipse'];
 
+// What the menu's file items do. One that's left out isn't on the menu (a
+// board shown inside another app has no New or Open of its own).
 export interface Commands {
-	newBoard(): void;
-	open(): void;
-	save(): void;
-	saveAs(): void;
-	exportPng(): void;
+	newBoard?(): void;
+	open?(): void;
+	save?(): void;
+	saveAs?(): void;
+	exportPng?(): void;
+}
+
+// Where the controls live: the element they belong to, the canvas they sit
+// on, and what's remembered between visits
+export interface Surroundings {
+	owner: HTMLElement;				// dressed dark or light, to suit the paper
+	canvas: HTMLElement;
+	host(): Host;
+	page: boolean;					// the board is the whole page
+	recall(key: string): string | null;
+	remember(key: string, value: string): void;
 }
 
 export class Chrome {
@@ -51,33 +64,39 @@ export class Chrome {
 	private signatures: Record<string, string> = {};
 	private popoverKind = '';
 	private open = false;
-	pinned = localStorage.getItem('pinned') === '1';
+	pinned: boolean;
 	private foldTimer: number | null = null;
 	private overNotch = false;
 	private toastTimer: number | null = null;
 	private shownToast = 0;
 	private renaming = false;
 
-	constructor(readonly app: App, root: HTMLElement, readonly commands: Commands) {
+	constructor(readonly app: App, root: HTMLElement, readonly commands: Commands, private around: Surroundings) {
 		this.root = root;
+		this.pinned = around.recall('pinned') === '1';
 		this.build();
 		app.onChange(() => this.update());
 		this.update();
 		if (this.pinned) this.setOpen(true, false);
+	}
 
+	// A press anywhere else puts away what's open. Listens on the page until
+	// the signal says stop.
+	attach(signal: AbortSignal) {
 		document.addEventListener('pointerdown', (e) => {
-			const target = e.target as Node;
+			// The thing actually pressed, even inside this element's own tree
+			const target = (e.composedPath()[0] ?? e.target) as Node;
 			const control = (target as Element).closest?.('[data-control]')?.getAttribute('data-control');
 			if (this.popover && !this.popover.contains(target) && control !== this.popoverControl) {
 				this.closePopover();
 				// A click on the canvas that puts a popover away doesn't also draw
-				if (target === document.getElementById('canvas')) {
+				if (target === this.around.canvas) {
 					e.stopPropagation();
 					e.preventDefault();
 				}
 			}
 			if (this.open && !this.pinned && !this.notch.contains(target) && !this.popover?.contains(target)) this.setOpen(false);
-		}, true);
+		}, { capture: true, signal });
 	}
 
 	// ---- Building ----
@@ -137,7 +156,7 @@ export class Chrome {
 
 	togglePinned() {
 		this.pinned = !this.pinned;
-		localStorage.setItem('pinned', this.pinned ? '1' : '0');
+		this.around.remember('pinned', this.pinned ? '1' : '0');
 		if (this.pinned) this.setOpen(true);
 		this.update();
 	}
@@ -162,9 +181,9 @@ export class Chrome {
 		// The controls dress for the paper they sit on, so they always show
 		const [r, g, b] = app.canvas.color;
 		const look = r * 0.3 + g * 0.59 + b * 0.11 > 140 ? 'light' : 'dark';
-		if (document.documentElement.dataset.appearance !== look) {
-			document.documentElement.dataset.appearance = look;
-			host.setLook(look === 'dark');
+		if (this.around.owner.dataset.appearance !== look) {
+			this.around.owner.dataset.appearance = look;
+			this.around.host().setLook(look === 'dark');
 		}
 		this.updateBar();
 		this.updateCrumbs();
@@ -320,11 +339,12 @@ export class Chrome {
 		const el = h('div', { class: 'popover ' + kind, role: 'menu' });
 		fill(el);
 		this.root.append(el);
-		const box = owner.getBoundingClientRect(), mine = el.getBoundingClientRect();
-		const left = Math.max(8, Math.min(window.innerWidth - mine.width - 8, box.left + box.width / 2 - mine.width / 2));
+		// Placed within the board, wherever on the page the board is
+		const box = owner.getBoundingClientRect(), mine = el.getBoundingClientRect(), all = this.root.getBoundingClientRect();
+		const left = Math.max(8, Math.min(all.width - mine.width - 8, box.left - all.left + box.width / 2 - mine.width / 2));
 		el.style.left = left + 'px';
-		if (place === 'below') el.style.top = box.bottom + 10 + 'px';
-		else el.style.bottom = window.innerHeight - box.top + 10 + 'px';
+		if (place === 'below') el.style.top = box.bottom - all.top + 10 + 'px';
+		else el.style.bottom = all.bottom - box.top + 10 + 'px';
 		el.dataset.place = place;
 		this.popover = el;
 		this.popoverControl = owner.getAttribute('data-control') ?? '';
@@ -340,20 +360,23 @@ export class Chrome {
 	private toggleMenu(owner: HTMLElement) {
 		const app = this.app, c = this.commands;
 		this.togglePopover('menu', owner, (el) => {
+			const files = [
+				c.newBoard && this.item('New', 'Ctrl+N', c.newBoard),
+				c.open && this.item('Open…', 'Ctrl+O', c.open),
+				c.save && this.item('Save', 'Ctrl+S', c.save),
+				c.saveAs && this.item('Save As…', 'Ctrl+Shift+S', c.saveAs),
+				c.exportPng && this.item('Export as PNG…', 'Ctrl+Shift+E', c.exportPng),
+			].filter(Boolean) as HTMLElement[];
 			el.append(
-				this.item('New', 'Ctrl+N', c.newBoard),
-				this.item('Open…', 'Ctrl+O', c.open),
-				this.item('Save', 'Ctrl+S', c.save),
-				this.item('Save As…', 'Ctrl+Shift+S', c.saveAs),
-				this.item('Export as PNG…', 'Ctrl+Shift+E', c.exportPng),
-				h('hr'),
+				...files,
+				files.length ? h('hr') : '',
 				this.item('Undo', 'Ctrl+Z', () => app.undo(), !app.canvas.undo.canUndo && !app.selection),
 				this.item('Redo', 'Ctrl+Y', () => app.redo(), !app.canvas.undo.canRedo),
 				h('hr'),
 				// New boards are dark or light; a blank one changes on the spot
 				this.item(app.appearance === 'dark' ? 'Light' : 'Dark', '', () => {
 					app.setAppearance(app.appearance === 'dark' ? 'light' : 'dark');
-					localStorage.setItem('appearance', app.appearance);
+					this.around.remember('appearance', app.appearance);
 					if (app.untouched) app.newBoard();
 					else app.say(`New boards will be ${app.appearance}`);
 				}),
@@ -478,6 +501,8 @@ export class Chrome {
 				resolve(value);
 			};
 			const onKey = (e: KeyboardEvent) => {
+				// Inside another app, only keys pressed in the board are ours
+				if (!this.around.page && !e.composedPath().includes(this.around.owner)) return;
 				e.stopPropagation();
 				if (e.key === 'Escape') done('cancel');
 				if (e.key === 'Enter') done(answers.find((a) => a.primary)?.value ?? 'cancel');
@@ -490,6 +515,7 @@ export class Chrome {
 			this.root.append(veil);
 			document.addEventListener('keydown', onKey, true);
 			requestAnimationFrame(() => veil.classList.add('show'));
+			if (!this.around.page) (veil.querySelector('.answer.primary') as HTMLElement | null)?.focus();
 		});
 	}
 }

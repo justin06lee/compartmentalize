@@ -1,13 +1,23 @@
-/* The window: a full-bleed canvas with a few quiet controls on it, laid out
-   and coloured as on the Mac. Sizes are the Mac's, point for pixel. */
+/* The board: a full-bleed canvas with a few quiet controls on it, laid out
+   and coloured as on the Mac. Sizes are the Mac's, point for pixel. These
+   rules live inside the <compartment-board> element and touch nothing
+   outside it. (--cmp-flare is registered in element.ts so it can animate.) */
 
-@property --flare {
-	syntax: '<length>';
-	inherits: true;
-	initial-value: 6px;
-}
-
-:root {
+:host {
+	display: block;
+	position: relative;
+	width: 100%;
+	height: 100%;
+	/* clip, not hidden: the toast waits below the bottom edge, and a hidden
+	   box can still be scrolled to it (a focus does it), shifting everything */
+	overflow: hidden;
+	overflow: clip;
+	container-type: size;
+	background: #000;
+	color: var(--ink);
+	cursor: default;
+	user-select: none;
+	-webkit-user-select: none;
 	color-scheme: dark;
 	--notch: #fff;
 	--notch-ink: #111;
@@ -22,10 +32,10 @@
 	--panel-on: rgba(255, 255, 255, 0.16);
 	--panel-rule: rgba(255, 255, 255, 0.12);
 	--ease: cubic-bezier(0.22, 0.8, 0.24, 1);
-	font: 13px/1.4 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+	font: 13px/1.4 var(--compartment-font, 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif);
 }
 
-:root[data-appearance='light'] {
+:host([data-appearance='light']) {
 	color-scheme: light;
 	--notch: #111;
 	--notch-ink: #fff;
@@ -43,26 +53,17 @@
 
 * { box-sizing: border-box; }
 
-html, body {
-	margin: 0;
-	height: 100%;
-	overflow: hidden;
-	background: #000;
-	color: var(--ink);
-	user-select: none;
-	-webkit-user-select: none;
-}
-
 #canvas {
-	position: fixed;
+	position: absolute;
 	inset: 0;
 	width: 100%;
 	height: 100%;
 	display: block;
 	touch-action: none;
+	outline: none;
 }
 
-#chrome { position: fixed; inset: 0; pointer-events: none; }
+#chrome { position: absolute; inset: 0; pointer-events: none; }
 #chrome > * { pointer-events: auto; }
 
 button {
@@ -89,7 +90,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #6e8bff; outline-
 .bare:hover:not(:disabled) { color: var(--ink); }
 
 /* In the app the top edge moves the window, as the notch does on the Mac */
-.in-app #chrome::before {
+:host(.in-app) #chrome::before {
 	content: '';
 	position: absolute;
 	top: 0;
@@ -106,7 +107,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #6e8bff; outline-
 /* ---- The toolbox ---- */
 
 .notch {
-	--flare: 6px;
+	--cmp-flare: 6px;
 	position: absolute;
 	top: 0;
 	left: 50%;
@@ -117,11 +118,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid #6e8bff; outline-
 	color: var(--notch-ink);
 	border-radius: 0 0 6px 6px;
 	cursor: pointer;
-	transition: width 220ms var(--ease), height 220ms var(--ease), border-radius 220ms var(--ease), --flare 220ms var(--ease);
+	transition: width 220ms var(--ease), height 220ms var(--ease), border-radius 220ms var(--ease), --cmp-flare 220ms var(--ease);
 	z-index: 3;
 }
 .notch.open {
-	--flare: 12px;
+	--cmp-flare: 12px;
 	width: var(--open-width, 520px);
 	height: 42px;
 	border-radius: 0 0 18px 18px;
@@ -130,9 +131,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid #6e8bff; outline-
 }
 .notch.instant, .notch.instant * { transition: none !important; }
 
-.flare { position: absolute; top: 0; width: var(--flare); height: var(--flare); pointer-events: none; }
-.flare.left { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--flare) - 0.5px), var(--notch) var(--flare)); }
-.flare.right { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--flare) - 0.5px), var(--notch) var(--flare)); }
+.flare { position: absolute; top: 0; width: var(--cmp-flare); height: var(--cmp-flare); pointer-events: none; }
+.flare.left { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--cmp-flare) - 0.5px), var(--notch) var(--cmp-flare)); }
+.flare.right { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--cmp-flare) - 0.5px), var(--notch) var(--cmp-flare)); }
 
 .clip { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; }
 
@@ -184,7 +185,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #6e8bff; outline-
 	align-items: center;
 	gap: 6px;
 	font-weight: 600;
-	max-width: 60vw;
+	max-width: 60cqw;
 }
 .crumb { color: var(--ink-dim); transition: color 140ms; white-space: nowrap; }
 .crumb:hover, .crumb.here { color: var(--ink); }
@@ -277,7 +278,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #6e8bff; outline-
 .layer .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layers .bare { color: var(--panel-dim); }
 .layers .bare:hover:not(:disabled) { color: var(--panel-ink); }
-.layer-list { display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow-y: auto; }
+.layer-list { display: flex; flex-direction: column; gap: 2px; max-height: 50cqh; overflow-y: auto; }
 .layer-tools { display: flex; align-items: center; gap: 14px; margin-top: 6px; padding: 9px 10px 4px; border-top: 1px solid var(--panel-rule); }
 .layer-tools .spacer { flex: 1; }
 .layers .rename { flex: 1; min-width: 0; color: var(--panel-ink); }

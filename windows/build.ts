@@ -30,5 +30,4 @@ for (const result of [page, shell]) {
 	}
 }
 cpSync('src/app/index.html', 'dist/index.html');
-cpSync('src/app/style.css', 'dist/style.css');
 console.log(`built dist/ in ${Date.now() - started} ms`);

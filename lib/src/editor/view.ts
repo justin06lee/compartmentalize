@@ -1,9 +1,9 @@
 // The canvas in the window: draws the board, and turns the mouse, the
 // touchpad and the pen into panning, zooming and the tools' strokes.
 
-import { Pixel, Rect } from '../../../lib/src/core/board';
-import { Floating, Painter } from '../../../lib/src/core/raster';
-import { PixelEdit } from '../../../lib/src/core/undo';
+import { Pixel, Rect } from '../core/board';
+import { Floating, Painter } from '../core/raster';
+import { PixelEdit } from '../core/undo';
 import type { App } from './app';
 import { HANDLE, TURN_STALK, drawCanvas, drawMarquee, drawSelection, drawTransition, lensFor, nextFrame } from './render';
 

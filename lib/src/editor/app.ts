@@ -1,11 +1,11 @@
 // The open board and everything you can do to it. The window (view.ts) and
 // the controls (chrome.ts) both talk to this and repaint when it changes.
 
-import { Board, Canvas, MAX_SCALE, MIN_SCALE, Pixel, Portal, Rect, Sheet, View, newId } from '../../../lib/src/core/board';
-import { srgbToGeneric } from '../../../lib/src/core/color';
-import { newBitmap } from '../../../lib/src/core/png';
-import { Floating, ShapeStyle, bucketFill, floatingBounds, lift, makePortal, stamp, visibleColorAt } from '../../../lib/src/core/raster';
-import { PixelEdit, UndoStep, damage, joinSteps } from '../../../lib/src/core/undo';
+import { Board, Canvas, MAX_SCALE, MIN_SCALE, Pixel, Portal, Rect, Sheet, View, newId } from '../core/board';
+import { srgbToGeneric } from '../core/color';
+import { newBitmap } from '../core/png';
+import { Floating, ShapeStyle, bucketFill, floatingBounds, lift, makePortal, stamp, visibleColorAt } from '../core/raster';
+import { PixelEdit, UndoStep, damage, joinSteps } from '../core/undo';
 
 export type ToolId =
 	| 'select' | 'brush' | 'eraser' | 'airbrush' | 'fill' | 'eyedropper'
@@ -151,6 +151,11 @@ export class App {
 	}
 
 	// ---- The board ----
+
+	// Goes up with every change to the board, and back down with undo
+	get revision(): number {
+		return this.edits;
+	}
 
 	get dirty(): boolean {
 		return this.edits !== this.savedMarker;

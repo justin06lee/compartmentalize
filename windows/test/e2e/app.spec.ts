@@ -378,3 +378,108 @@ test('a board made on the Mac opens, dives and saves', async () => {
 	expect(after.root.portals[0].bounds).toEqual(before.root.portals[0].bounds);
 	await app.close();
 });
+
+// The editor is the library's <compartment-board> element. Here it's put in
+// a panel of a page that has things of its own, the way another app shows it.
+test('the same board as a part of another app: a panel, its own keys, its own menu', async () => {
+	const { app, page } = await launch();
+	await page.evaluate(() => {
+		// The app's own board steps aside; the page becomes a pretend app
+		document.querySelector('compartment-board')!.remove();
+		const field = document.createElement('input');
+		field.id = 'field';
+		field.style.cssText = 'position:fixed;left:20px;top:20px;width:160px';
+		const panel = document.createElement('div');
+		panel.id = 'panel';
+		panel.style.cssText = 'position:fixed;left:240px;top:90px;width:700px;height:500px';
+		const board = document.createElement('compartment-board') as any;
+		board.setAttribute('embedded', '');
+		board.style.cssText = 'position:relative;inset:auto';		// (this page pins its own board to the window)
+		panel.append(board);
+		document.body.append(field, panel);
+		(window as any).writes = [];
+		(window as any).changes = [];
+		board.host = { write: async (path: string, bytes: Uint8Array) => { (window as any).writes.push([path, bytes.length]); return true; } };
+		board.addEventListener('change', (e: CustomEvent) => (window as any).changes.push(e.detail));
+		(window as any).embedded = board;
+	});
+	await page.waitForTimeout(300);
+	const info = () => page.evaluate(() => {
+		const b = (window as any).embedded;
+		return { tool: b.app.tool, dirty: b.dirty, name: b.name, undo: b.app.canvas.undo.depth, ink: b.app.canvas.inkBounds(), writes: (window as any).writes, changes: (window as any).changes.length, field: (document.getElementById('field') as HTMLInputElement).value };
+	});
+
+	// It fills its panel, and a stroke lands where the pointer is
+	const canvas = await page.locator('#panel #canvas').boundingBox();
+	expect(canvas).toEqual({ x: 240, y: 90, width: 700, height: 500 });
+	const notch = await page.locator('.notch').boundingBox();
+	expect(Math.abs(notch!.x + notch!.width / 2 - 590)).toBeLessThan(1);
+	expect(notch!.y).toBe(90);
+	await drag(page, [400, 300], [600, 380]);
+	let s = await info();
+	const start = await page.evaluate(() => (window as any).embedded.app.toWorld(400 - 240, 300 - 90));
+	expect(s.undo).toBe(1);
+	expect(Math.abs(s.ink.x - Math.floor(start.x))).toBeLessThanOrEqual(3);
+	expect(Math.abs(s.ink.y - Math.floor(start.y))).toBeLessThanOrEqual(3);
+	expect(s.dirty).toBe(true);
+	expect(s.changes).toBeGreaterThan(0);
+
+	// Its menu has no New, Open or Save As, and opens inside the panel
+	await page.locator('.menu-button').click();
+	await expect(page.locator('.popover.menu .item')).toHaveCount(5);
+	await expect(page.locator('.popover.menu .item').first()).toHaveText(/^Save/);
+	const menu = await page.locator('.popover.menu').boundingBox();
+	expect(menu!.x).toBeGreaterThanOrEqual(240);
+	expect(menu!.y).toBeGreaterThan(90);
+	await shot(page, 'embedded-menu');
+	await page.keyboard.press('Escape');
+	await expect(page.locator('.popover')).toHaveCount(0);
+
+	// Typing in the app's own field is the app's business
+	await page.locator('#field').click();
+	await page.keyboard.type('e z d');
+	s = await info();
+	expect(s.field).toBe('e z d');
+	expect(s.tool).toBe('brush');
+	await page.keyboard.press('Control+z');
+	expect((await info()).undo).toBe(1);
+
+	// A press on the board gives it the keyboard
+	await page.mouse.click(700, 500);
+	await page.keyboard.press('e');
+	expect((await info()).tool).toBe('eraser');
+	await page.keyboard.press('b');
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	expect((await info()).undo).toBe(0);
+	await page.keyboard.press('Control+y');
+
+	// Loaded from the app's bytes, saved through the app's own writing
+	const bytes = readFileSync(join(root, '..', 'lib', 'test', 'fixtures', 'mac.compartment')).toString('base64');
+	await page.evaluate((b64) => {
+		const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+		(window as any).embedded.load(raw, 'mac.compartment', '/somewhere/mac.compartment');
+	}, bytes);
+	s = await info();
+	expect(s).toMatchObject({ name: 'mac', dirty: false });
+	await drag(page, [400, 450], [500, 480]);
+	expect((await info()).dirty).toBe(true);
+	await page.keyboard.press('Control+s');
+	await expect.poll(async () => (await info()).writes.length).toBe(1);
+	s = await info();
+	expect(s.writes[0][0]).toBe('/somewhere/mac.compartment');
+	expect(s.writes[0][1]).toBeGreaterThan(100_000);
+	expect(s.dirty).toBe(false);
+	await shot(page, 'embedded');
+
+	// Taken out of the page it lets go of the keyboard; put back, it carries on
+	await page.evaluate(() => (window as any).embedded.remove());
+	await page.keyboard.press('e');
+	expect((await info()).tool).toBe('brush');
+	await page.evaluate(() => document.getElementById('panel')!.append((window as any).embedded));
+	await page.waitForTimeout(200);
+	await drag(page, [300, 200], [360, 220]);
+	expect((await info()).dirty).toBe(true);
+	await page.evaluate(() => (window as any).embedded.saved());
+	await app.close();
+});

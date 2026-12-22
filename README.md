@@ -16,7 +16,7 @@ Compartmentalize is a fork of [Paintbrush](https://sourceforge.net/projects/pain
 - **The canvas is infinite.** There is no image size: pan forever and draw anywhere, and the canvas grows wherever you draw.
 - **Boxes are doors.** Draw a closed shape, give it "dream layering" with the Dream tool, and click it: the window dives into the box, and you're on a fresh infinite canvas that lives inside it. Boxes inside that canvas lead deeper still. From the outside, a box is just your drawing with a faint lavender tint: what's inside stays inside until you go in.
 
-It's a Mac app first, and what follows describes the Mac. The same boards open on [iPhone and iPad](#iphone-and-ipad) and on [Windows](#windows).
+It's a Mac app first, and what follows describes the Mac. The same boards open on [iPhone and iPad](#iphone-and-ipad) and on [Windows](#windows). It's also [a library](#the-library): a model can read a whole board and draw on one, and another app can show the editor as one element.
 
 ## Install
 
@@ -114,6 +114,91 @@ The brush keeps the normal pointer; its tip is where the ink goes.
 
 When the window isn't the focused one, the first click only brings it forward; it doesn't draw. (You can still drag the window by the notch straight away.)
 
+## The library
+
+`lib/` is Compartmentalize as a library, in TypeScript with nothing native in it: the board itself, a way for a model to see a board and draw on one, and the editor as one element another app can show. The Windows app is built on it. It needs [Bun](https://bun.sh) to build and test; what it builds runs in any browser or webview, and under Node.
+
+### For agents: seeing a board
+
+A board is hard on a model in three ways. Its canvases are mostly blank paper. What's inside a box can't be seen from outside it. And a big drawing handed over whole is shrunk until the writing can't be read. So a board is given as words first and pictures second:
+
+```sh
+cd lib && bun install
+bun src/cli.ts outline Architecture.compartment       # what's on it, in words
+bun src/cli.ts pack Architecture.compartment -o out   # board.md + a picture of every canvas
+bun src/cli.ts look Architecture.compartment --in "Box 3" --at 240,1960,600,200 -o part.png
+```
+
+- **The outline** lists every canvas, its boxes (and whether each has a canvas inside), the objects placed on it by name, the separate things drawn on it, and what its pictures cost in tokens. Object, box and layer names are exact text, read from the file.
+- **Pictures** are made without a window: the visible layers and the placed objects, cropped to the drawing, converted to screen colours. Each is as small as its writing still reads. The pen's width is measured from the drawing, and a picture is shrunk until its lines are about a pixel and a half wide, no further. A canvas too big for one picture at that size is cut into overlapping pieces.
+- **Boxes are outlined and named** on the pictures (in red, beside the box, where the tag hides the least drawing), so a model can tell which drawn shape leads to which canvas.
+- **`look`** shows any rectangle of any canvas at full size, for what's too small to make out.
+
+Tried on a real hand-drawn architecture board (6 canvases, 24 objects, labels in English and Korean), with a fresh Claude Opus 5.5 in Claude Code answering the same eight questions each time, one run each:
+
+| What the model was given | Canvases it saw | Questions right | Pictures |
+| --- | --- | --- | --- |
+| The top canvas exported as one picture | 1 of 6 | 2 of 8 | 4,761 tokens |
+| The outline and the small pictures (`board_see`) | 6 of 6 | 8 of 8 | 3,086 tokens |
+| The same, free to look closer (`board_look`) | 6 of 6 | 8 of 8 | 3,086, then nine closer looks |
+
+Full size for the same board would be 24,436 tokens. The writing was read without a mistake at the small size; what the model couldn't make out there was where some long, thin curved arrows end. This is one board and one run each, so take it as a first reading, not a benchmark.
+
+### For agents: drawing on one
+
+```sh
+echo '[{"do":"box","at":[80,140,260,110],"label":"API"},
+       {"do":"arrow","from":[344,195],"to":[472,195]},
+       {"do":"enter","box":"API"},
+       {"do":"text","at":[-200,-100],"text":"what happens on POST /pay"}]' | bun src/cli.ts draw new.compartment -
+```
+
+Steps are plain JSON: `line`, `arrow`, `path`, `rect`, `ellipse`, `text` (block letters from a built-in 5×7 alphabet), `fill`, `erase`, `box` (a rectangle with a label that becomes a dream box, or the closed shape round a point), `rename`, `enter`, `leave`, `goto`, `layer`, `undo`, `redo`. Places are canvas pixels, the same numbers the outline and the pictures give. It stops at the first step that can't be done and says why; everything drawn can be undone. The file is one the Mac, iPhone and Windows apps open.
+
+### In a harness
+
+`bun src/cli.ts mcp` serves four tools over the Model Context Protocol on stdin and stdout: `board_outline`, `board_see` (the whole board at once), `board_look` and `board_draw`. For Claude Code:
+
+```json
+{ "mcpServers": { "compartmentalize": { "command": "bun", "args": ["/path/to/compartmentalize/lib/src/cli.ts", "mcp"] } } }
+```
+
+From code, the same things are a `Session`:
+
+```ts
+import { Session } from 'compartmentalize';
+
+const session = Session.open(bytes);          // or Session.blank('dark')
+console.log(session.outlineText('Architecture'));
+const { text, pictures } = session.pack();    // words, and a PNG of every canvas
+session.act([{ do: 'enter', box: 'Box 3' }, { do: 'text', at: [0, 0], text: 'reviewed' }]);
+const png = session.look({ at: { x: 0, y: 0, w: 400, h: 200 } })!.png;
+const saved = session.save();                 // a .compartment file's bytes
+```
+
+### In another app: the editor
+
+The editor is one element, `<compartment-board>`. Its styles and listeners stay inside it (a shadow root), it draws on a plain 2D canvas, and it lets go of everything when it's taken out of the page.
+
+```ts
+import { defineCompartmentBoard } from 'compartmentalize/editor';
+
+defineCompartmentBoard();
+const board = document.createElement('compartment-board');
+board.setAttribute('embedded', '');           // no New, Open or Save As of its own
+panel.append(board);                          // it fills whatever it's put in
+board.load(bytes, 'Architecture.compartment', path);
+board.host = { write: (path, bytes) => myAppWritesTheFile(path, bytes) };   // Ctrl+S ends up here
+board.addEventListener('change', (e) => console.log(e.detail));            // { name, dirty, revision }
+```
+
+- Keys go to the board only while it has focus (a press on it gives it focus), and it calls `preventDefault()` on the ones it handles. Typing in the app's own fields never reaches it.
+- `board.bytes()` is the board as a file at any moment; `board.saved()` tells it the app saved it some other way.
+- `--compartment-font` sets its font; the rest of its look follows the paper of the canvas it's showing, as in the apps.
+- With the `page` attribute instead, it's the whole page and owns the page's keyboard and title: that's the Windows app.
+
+To take it into another project, build it once (`make build` in `lib/` makes `dist/index.js`, `dist/editor.js` and their types, with nothing left to install) and depend on the folder: `"compartmentalize": "file:../compartmentalize/lib"`. `lib/demo/index.html` is a small pretend app with a board in a panel, to try it in a browser (`make demo` in `lib/`).
+
 ## Files
 
 Opening a file while an untitled window with nothing on it is open (nothing drawn, or everything erased again) puts the file in that window's place instead of opening another one.
@@ -149,7 +234,9 @@ There's also an end-to-end self test: `make selftest` drives a hidden window thr
 
 The iPhone and iPad app is in `ios/`: `make` there (or `make ios` here) archives it, signs it for the App Store, uploads it and gives it to the internal TestFlight group; `make check` there runs its UI test on a simulator. It needs XcodeGen and the App Store Connect API key in `~/.appstoreconnect/private_keys`.
 
-The Windows app is in `windows/` and needs [Bun](https://bun.sh): `make` there (or `make windows` here) runs its tests, the file format and tools on their own and then the app itself, driven by the mouse and keyboard without showing a window. The installer is built by GitHub Actions on a real Windows machine (`.github/workflows/windows.yml`), which also runs the app there, installs it, opens a Mac-made board with the installed copy, and keeps the installer and screenshots; a version tag (`v…` or `windows-v…`) puts the installer on that version's GitHub release, which is where the website's Windows button points.
+The library is in `lib/` and needs [Bun](https://bun.sh): `make` there (or `make lib` here) checks its types and runs its tests (the file format, the tools, the outline and pictures, an agent drawing, the harness tools); `make build` there makes `dist/`.
+
+The Windows app is in `windows/` and needs Bun too: `make` there (or `make windows` here) runs the library's tests and then the app itself, driven by the mouse and keyboard without showing a window, including once as a panel inside another page. The installer is built by GitHub Actions on a real Windows machine (`.github/workflows/windows.yml`), which also runs the app there, installs it, opens a Mac-made board with the installed copy, and keeps the installer and screenshots; a version tag (`v…` or `windows-v…`) puts the installer on that version's GitHub release, which is where the website's Windows button points.
 
 ## How it works
 
@@ -171,7 +258,9 @@ Objects (`Sources/SWObject.m`) are clear bitmaps trimmed to their ink, kept in a
 
 The chrome is `Sources/SWCanvasChrome.m`, and the layers panel `Sources/SWLayersPanel.m`. The icons (`Sources/SWIcons.m`) are outline drawings from [Lucide](https://lucide.dev), plus a few drawn in the same style (the shape tools and shape styles), rendered by a small SVG path reader so they're crisp at any size and take the toolbar's colour. The notch is `Sources/SWNotchView.m`: a shape layer whose path is flat on top, curves in at the shoulders and rounds off at the bottom, filled with the opposite of the window's appearance; its contents use the opposite appearance too, and are clipped to the same path. Opening and closing is one ease-out curve, stepped on every screen refresh (macOS 14+; a 120 Hz timer before that), applied to the notch's width, depth, shoulders and corners together. Opening takes 0.3 s and closing 0.22 s; both glide to a stop exactly at their final size, with no overshoot. The tools ride the notch's bottom edge, so they come down with it, and fade in once there's room. Tool selection, stroke width and colours live in `SWToolboxController`, a lightweight state model with no hidden panel, which the toolbar mirrors.
 
-The Windows app (`windows/`) is written again from the file format up, in TypeScript on Electron, since the Mac's drawing code is AppKit. `windows/src/core/` is the board with no window attached: the property-list reader and writer (`bplist.ts`), the canvases, boxes and file layout (`board.ts`), the hard-edged tools, flood fills and selections (`raster.ts`), and undo that keeps the 64-pixel tiles a step touched (`undo.ts`). Pixels stay in the Mac's Generic RGB, as they are in the file, and are turned into the screen's sRGB only when drawn (`color.ts`); PNGs are written with a small colour profile of our own that says exactly what Apple's Generic RGB profile says, which the Mac reads without changing a value (checked against all 16.7 million colours). `windows/src/app/` is the window: `render.ts` keeps each layer as 256-pixel tiles and draws the dive, `view.ts` turns the mouse into strokes, `chrome.ts` is the notch and the corners.
+The library (`lib/`) is the board written again from the file format up, in TypeScript, since the Mac's drawing code is AppKit. `lib/src/core/` is the board with no window attached: the property-list reader and writer (`bplist.ts`), the canvases, boxes and file layout (`board.ts`), the hard-edged tools, flood fills and selections (`raster.ts`), and undo that keeps the 64-pixel tiles a step touched (`undo.ts`). Pixels stay in the Mac's Generic RGB, as they are in the file, and are turned into the screen's sRGB only when drawn (`color.ts`); PNGs are written with a small colour profile of our own that says exactly what Apple's Generic RGB profile says, which the Mac reads without changing a value (checked against all 16.7 million colours). `lib/src/see/` is a board put in front of a model: `picture.ts` composites a canvas with its placed objects and shrinks it by averaging, `outline.ts` measures the pen and finds the separate things drawn (drawn cells of 8 pixels, joined when they're within 32), `pack.ts` puts the words and pictures together, and `font.ts` is the 5×7 alphabet the tags and an agent's writing use. `lib/src/act/session.ts` is an agent's hands, and `lib/src/mcp.ts` the same as tools. `lib/src/editor/` is the editor: `element.ts` is `<compartment-board>` (the keyboard, files, and what the app around it provides), `render.ts` keeps each layer as 256-pixel tiles and draws the dive, `view.ts` turns the mouse into strokes, `chrome.ts` is the notch and the corners.
+
+The Windows app (`windows/`) is that element as a whole page, in Electron: `windows/src/app/main.ts` joins it to the window, and `windows/src/electron/` is the window, its file dialogs and the installer's file association.
 
 ## Credits and license
 
