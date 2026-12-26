@@ -158,6 +158,17 @@ static NSUInteger SWUndoMemoryBudget(void);
 
 
 #if !TARGET_OS_IPHONE
+// A board opened for a linked phone has no window (SWLinkHost). Opening it
+// on the Mac afterwards finds it already open and only asks it to show its
+// windows: this is where it gets one
+- (void)showWindows
+{
+	if (![[self windowControllers] count])
+		[self makeWindowControllers];
+	[super showWindows];
+}
+
+
 - (NSString *)windowNibName
 {
     return @"MyDocument";
@@ -1408,6 +1419,21 @@ static NSUInteger SWUndoMemoryBudget(void)
 												 name:SWShareSessionDidChangeNotification object:shareSession];
 	[shareSession start];
 	[chrome showSharePanel];
+}
+
+
+- (SWShareSession *)shareOnThisNetwork
+{
+	if (shareSession && [shareSession state] != SWShareEnded)
+		return [shareSession isHost] ? shareSession : nil;
+	[shareSession release];
+	shareSession = [[SWShareSession alloc] initHostingDocument:self];
+	[shareSession setStaysOnThisNetwork:YES];
+	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(shareSessionChanged:)
+												 name:SWShareSessionDidChangeNotification object:shareSession];
+	[shareSession start];
+	[chrome shareChanged];
+	return shareSession;
 }
 
 

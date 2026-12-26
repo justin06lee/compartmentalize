@@ -27,4 +27,5 @@
 - (void)openFileURL:(NSURL *)url;		// a board or a picture from elsewhere: copied in, then opened
 - (void)joinInvite:(NSString *)invite;	// compartment://join/…, compartment://board/…, https://…/join/…
 - (void)openCloudBoard:(NSDictionary *)board;
+- (BOOL)connectMac:(NSString *)link;		// compartment://mac/…, the code a Mac shows: its boards join the list
 @end

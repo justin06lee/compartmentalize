@@ -35,7 +35,17 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>Based on Paintbrush © 2007-2019 Michael Schreiber. GPLv3.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Compartmentalize connects to boards your friends share with you, and lets them join the boards you share.</string>
+	<string>Compartmentalize connects to boards your friends share with you, lets them join the boards you share, and shows this Mac's boards on your iPhone.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_compartment._tcp</string>
+	</array>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Compartmentalize shows the boards in your Documents on your iPhone.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Compartmentalize shows the boards on your Desktop on your iPhone.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Compartmentalize shows the boards in your Downloads on your iPhone.</string>
 	<key>SWSyncServer</key>
 	<string>__SYNC_SERVER__</string>
 	<key>CFBundleURLTypes</key>

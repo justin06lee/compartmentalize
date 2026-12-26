@@ -34,6 +34,7 @@ extern NSString * const kSWUndoKey;
 }
 - (IBAction)showPreferencePanel:(id)sender;
 - (IBAction)newFromClipboard:(id)sender;
+- (IBAction)connectPhone:(id)sender;
 
 @end
 #endif

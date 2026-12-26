@@ -36,6 +36,7 @@ NSString * const SWShareSessionDidChangeNotification = @"SWShareSessionDidChange
 
 static uint16_t sPreferredPort = kSWDefaultPort;
 static BOOL sSkipsPortMapping = NO;
+static BOOL sInvitesStayHere = NO;
 
 
 @interface SWShareSession (Private)
@@ -62,9 +63,12 @@ static BOOL sSkipsPortMapping = NO;
 @synthesize hostName;
 @synthesize document;
 @synthesize isCloud;
+@synthesize staysOnThisNetwork;
+@synthesize changesFromOthers;
 
 + (void)setPreferredPort:(uint16_t)aPort		{ sPreferredPort = aPort; }
 + (void)setSkipsPortMapping:(BOOL)skip		{ sSkipsPortMapping = skip; }
++ (void)setInvitesStayHere:(BOOL)flag		{ sInvitesStayHere = flag; }
 
 + (NSString *)myName
 {
@@ -525,7 +529,7 @@ static NSData *SWFromBase64URL(NSString *s)
 			port = nw_listener_get_port(l);
 			state = SWShareLive;
 			[self changed];
-			if (!sSkipsPortMapping && !mapper)
+			if (!sSkipsPortMapping && !staysOnThisNetwork && !mapper)
 			{
 				mapping = YES;
 				mapper = [[SWPortMapper alloc] initWithPort:port];
@@ -565,7 +569,7 @@ static NSData *SWFromBase64URL(NSString *s)
 		return nil;
 	NSMutableArray *pairs = [NSMutableArray array];
 	NSNumber *p = [NSNumber numberWithUnsignedShort:port];
-	NSArray *local = [SWPortMapper localAddresses];
+	NSArray *local = sInvitesStayHere ? [NSArray array] : [SWPortMapper localAddresses];
 	// Same network first (fast, and works when the router won't loop back)
 	for (NSString *a in local)
 		if ([a rangeOfString:@":"].location == NSNotFound && [pairs count] < 3)
@@ -793,6 +797,12 @@ static NSData *SWFromBase64URL(NSString *s)
 			// Ours first: they happened before theirs got here
 			[self flushLocal];
 			[sync applyOps:ops];
+			// The board changed without anyone here touching it: it has
+			// something to save all the same
+			changesFromOthers++;
+#if !TARGET_OS_IPHONE
+			[document updateChangeCount:NSChangeDone];
+#endif
 			NSString *who = [[c userInfo] objectForKey:@"id"];
 			[self broadcast:[NSDictionary dictionaryWithObjectsAndKeys:@"ops", @"t", ops, @"ops", (who ? who : @""), @"from", nil] except:c];
 			[c sendMessage:[NSDictionary dictionaryWithObjectsAndKeys:@"ack", @"t", n, @"n", nil]];

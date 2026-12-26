@@ -149,7 +149,11 @@
 			done(self);
 		[self release];
 	};
-	if (cloud)
+	// So does a board joined from someone else (a friend's, or one on a linked
+	// Mac): it was read from what they sent and never opened from a file, and
+	// a document that was never opened never says it has closed
+	BOOL neverOpened = ([doc documentState] & UIDocumentStateClosed) != 0;
+	if (cloud || neverOpened)
 	{
 		[doc closeWithCompletionHandler:nil];
 		finish(YES);

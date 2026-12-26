@@ -26,6 +26,8 @@
 #import "SWCanvasChrome.h"
 #import "SWAccount.h"
 #import "SWShareSession.h"
+#import "SWMacLink.h"
+#import "SWLinkPanel.h"
 #import "SWCloudLink.h"
 
 NSString * const kSWUndoKey = @"UndoLevels";
@@ -219,6 +221,14 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 	[fileMenu insertItem:[NSMenuItem separatorItem] atIndex:exportIndex + 4];
 	[fileMenu insertItem:cloudSave atIndex:exportIndex + 5];
 	[fileMenu insertItem:cloudOpen atIndex:exportIndex + 6];
+
+	// File ▸ Connect iPhone…: this Mac's boards, on your phone
+	NSMenuItem *linkItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Connect iPhone…", nil)
+													   action:@selector(connectPhone:) keyEquivalent:@""] autorelease];
+	[linkItem setTarget:self];
+	[fileMenu insertItem:linkItem atIndex:exportIndex + 7];
+	// Once a phone has the code, the Mac is there for it whenever the app is open
+	[[SWLinkHost shared] startIfOn];
 
 	// Edit ▸ Make Object, Show Where It's Used
 	NSMenu *editMenu = [[mainMenu itemWithTitle:@"Edit"] submenu];
@@ -471,6 +481,12 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 
 
 // Back from the browser (where Sync is bought): the plan may have changed
+- (IBAction)connectPhone:(id)sender
+{
+	[[SWLinkPanel shared] show];
+}
+
+
 - (void)applicationDidBecomeActive:(NSNotification *)note
 {
 	if ([[SWAccount shared] isSignedIn])
@@ -484,6 +500,8 @@ static BOOL SWColorsMatch(NSColor *a, NSColor *b)
 	for (NSDocument *doc in [[NSDocumentController sharedDocumentController] documents])
 		if ([doc isKindOfClass:[SWDocument class]] && [[(SWDocument *)doc shareSession] isCloud])
 			[[(SWDocument *)doc shareSession] stop];
+	// Boards open only for a phone: saved, and put away without a question
+	[[SWLinkHost shared] finish];
 	if (![SWCloudLink isFinishing])
 		return NSTerminateNow;
 	CFAbsoluteTime giveUp = CFAbsoluteTimeGetCurrent() + 6;

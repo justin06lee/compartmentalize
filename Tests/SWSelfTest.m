@@ -38,6 +38,9 @@
 #import "SWBoardSync.h"
 #import "SWAccount.h"
 #import "SWCloudLink.h"
+#import "SWMacLink.h"
+#import <CoreImage/CoreImage.h>
+#import "SWLinkPanel.h"
 #import "SWObject.h"
 #import "SWObjectSelection.h"
 #import "SWSelectionTool.h"
@@ -102,8 +105,73 @@ static BOOL SWTestAcceptsFirstMouse(id self, SEL _cmd, NSEvent *e)
 
 + (void)load
 {
+	// make linkcheck (ios/): this copy only stands in for the Mac a simulated
+	// phone is linked to. The boards in a folder, a given code, loopback only,
+	// and the port it listens on written beside them
+	NSDictionary *env = [[NSProcessInfo processInfo] environment];
+	NSString *serve = [env objectForKey:@"LINKTEST_SERVE"];
+	if ([serve length])
+	{
+		[SWMacLink setKeepsNothing:YES];
+		[SWLinkHost setStaysQuiet:YES];
+		[SWShareSession setSkipsPortMapping:YES];
+		[SWShareSession setPreferredPort:0];
+		[SWShareSession setInvitesStayHere:YES];
+		[SWLinkHost setLingerTime:3];
+		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillFinishLaunchingNotification object:nil queue:nil
+													  usingBlock:^(NSNotification *n) {
+			[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+			NSData *secret = nil;
+			[SWMacLink parseLink:[env objectForKey:@"LINKTEST_LINK"] secret:&secret name:NULL];
+			[SWMacLink storeData:secret for:@"mac"];
+		}];
+		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:nil
+													  usingBlock:^(NSNotification *n) {
+			NSMutableArray *urls = [NSMutableArray array];
+			NSString *dir = [serve stringByAppendingPathComponent:@"boards"];
+			for (NSString *name in [[[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingSelector:@selector(compare:)])
+				if ([[name pathExtension] isEqualToString:@"compartment"])
+					[urls addObject:[NSURL fileURLWithPath:[dir stringByAppendingPathComponent:name]]];
+			SWLinkHost *host = [SWLinkHost shared];
+			[host setTestBoards:urls];
+			[host turnOn];
+			__block id token = [[NSNotificationCenter defaultCenter] addObserverForName:SWLinkHostDidChangeNotification object:host queue:nil
+																			 usingBlock:^(NSNotification *note) {
+				if (![host port])
+					return;
+				[[NSString stringWithFormat:@"%u", (unsigned)[host port]] writeToFile:[serve stringByAppendingPathComponent:@"port"]
+																			atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+				printf("serving %lu board(s) to a linked phone on port %u\n", (unsigned long)[urls count], (unsigned)[host port]);
+				fflush(stdout);
+				[[NSNotificationCenter defaultCenter] removeObserver:token];
+			}];
+			// What the Mac sees, as it changes, for whoever reads mac.log after a failure
+			__block NSString *last = nil;
+			[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
+				NSMutableString *now = [NSMutableString stringWithFormat:@"phones %lu", (unsigned long)[[host phoneNames] count]];
+				for (SWDocument *doc in [[NSDocumentController sharedDocumentController] documents])
+				{
+					SWShareSession *s = [doc shareSession];
+					[now appendFormat:@" · %@: %@, %lu on it, %lu changes from the phone%@", [doc displayName],
+						(!s ? @"not shared" : [s state] == SWShareEnded ? @"sharing ended" : [s inviteLink] ? @"shared" : @"starting to share"),
+						(unsigned long)[[s people] count], (unsigned long)[s changesFromOthers], [doc isDocumentEdited] ? @", unsaved" : @""];
+				}
+				if (![now isEqualToString:last])
+				{
+					printf("%s\n", [now UTF8String]);
+					fflush(stdout);
+					[last release];
+					last = [now copy];
+				}
+			}];
+		}];
+		return;
+	}
 	if (![[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_OUT"])
 		return;
+	// Never the real app's keychain: the phone link keeps its secrets in memory here
+	[SWMacLink setKeepsNothing:YES];
+	[SWLinkHost setStaysQuiet:YES];
 	// Stay out of the user's way: no Dock icon, no stolen focus
 	[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillFinishLaunchingNotification
 													  object:nil
@@ -802,6 +870,230 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 		[guestDoc updateChangeCount:NSChangeCleared];
 		[guestDoc close];
 		[SWShareSession setPreferredPort:47817];
+	}];
+}
+
+#pragma mark Your phone, linked to this Mac
+
+// The Mac's side and the phone's side in this one process, over loopback:
+// the code, the list of boards, their pictures, and a board opened for the
+// phone with no window, drawn on, saved and put away
+- (void)testMacLink
+{
+	__block SWSelfTest *t = self;
+	__block SWLinkedMac *mac = nil, *stranger = nil;
+	__block NSData *picture = nil;
+	__block BOOL pictureDone = NO;
+	__block NSString *invite = nil, *openProblem = nil;
+	__block SWDocument *guestDoc = nil, *macDoc = nil;
+	__block NSString *joinProblem = nil;
+	__block BOOL joinDone = NO;
+	__block NSDate *savedBefore = nil;
+	NSDocumentController *dc = [NSDocumentController sharedDocumentController];
+	SWLinkHost *host = [SWLinkHost shared];
+	NSString *dir = [outDir stringByAppendingPathComponent:@"link"];
+	NSURL *plans = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"Plans.compartment"]];
+	NSURL *older = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"Older.compartment"]];
+
+	// Joins the board an invite is for, over loopback (no Local Network question in a test)
+	void (^joinLocally)(NSString *) = ^(NSString *link) {
+		NSData *secret = nil;
+		NSArray *ends = nil;
+		[SWShareSession parseInvite:link secret:&secret endpoints:&ends];
+		NSNumber *port = [[ends firstObject] objectAtIndex:1];
+		joinDone = NO;
+		[SWSharePanel joinInvite:[SWShareSession inviteForSecret:secret endpoints:@[@[@"127.0.0.1", port]]] completion:^(NSString *problem) {
+			joinProblem = [problem copy];
+			joinDone = YES;
+		}];
+	};
+
+	[self then:0.1 do:^{
+		// The code survives a scan, and isn't mistaken for an invite (or an invite for it)
+		NSData *secret = [[SWShareConnection newSecret] autorelease];
+		NSString *link = [SWMacLink linkForSecret:secret name:@"Justin's MacBook Pro"];
+		NSData *s2 = nil;
+		NSString *n2 = nil;
+		BOOL parsed = [SWMacLink parseLink:[NSString stringWithFormat:@"scan: %@\n", link] secret:&s2 name:&n2];
+		[t check:parsed && [s2 isEqualToData:secret] && [n2 isEqualToString:@"Justin's MacBook Pro"]
+			what:@"link: the code carries the secret and the Mac's name"];
+		[t check:![SWMacLink parseLink:@"compartment://mac/hello" secret:NULL name:NULL]
+					&& ![SWMacLink parseLink:[SWShareSession inviteForSecret:secret endpoints:@[@[@"10.0.0.2", @47817]]] secret:NULL name:NULL]
+					&& ![SWShareSession parseInvite:link secret:NULL endpoints:NULL]
+			what:@"link: an invite isn't a code, and a code isn't an invite"];
+		[t check:![[SWMacLink serviceNameForSecret:secret] isEqualToString:[SWMacLink serviceNameForSecret:[[SWShareConnection newSecret] autorelease]]]
+					&& [[SWMacLink serviceNameForSecret:secret] length] == 16
+			what:@"link: each code has its own name on the network"];
+
+		// Two boards on this Mac, one changed more lately than the other
+		[[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+		NSData *board = [[t doc] dataOfType:kSWCanvasDocumentType error:NULL];
+		[board writeToURL:plans atomically:YES];
+		[board writeToURL:older atomically:YES];
+		[[NSFileManager defaultManager] setAttributes:@{NSFileModificationDate: [NSDate dateWithTimeIntervalSinceNow:-86400]}
+										 ofItemAtPath:[older path] error:NULL];
+		[SWShareSession setSkipsPortMapping:YES];
+		[SWShareSession setPreferredPort:0];
+		[SWLinkHost setLingerTime:1.5];
+		[host setTestBoards:@[plans, older]];
+		[t check:![host isOn] what:@"link: nothing listens before the code is shown"];
+		[[SWLinkPanel shared] show];
+	}];
+	[self waitUntil:^BOOL{ return [host port] != 0; } timeout:5];
+	[self then:0.1 do:^{
+		[t check:[host isOn] && [host port] != 0 && [host link] what:@"link: showing the code turns the link on"];
+		mac = [[[SWLinkedMacs shared] addLink:[host link]] retain];
+		[t check:mac != nil && [[[SWLinkedMacs shared] macs] count] == 1 && [[SWLinkedMacs shared] addLink:[host link]] == mac
+			what:@"link: the phone keeps the Mac it scanned, once"];
+		[mac connectToHost:@"127.0.0.1" port:[host port]];
+		// Someone with another code gets nowhere
+		stranger = [[[SWLinkedMacs shared] addLink:[SWMacLink linkForSecret:[[SWShareConnection newSecret] autorelease] name:@"Not mine"]] retain];
+		[stranger connectToHost:@"127.0.0.1" port:[host port]];
+	}];
+	[self waitUntil:^BOOL{ return [mac isConnected] && [[mac boards] count] == 2; } timeout:8];
+	[self then:1.5 do:^{
+		NSArray *boards = [mac boards];
+		[t check:[mac isConnected] && [boards count] == 2 what:@"link: the phone reaches the Mac and gets its boards"];
+		[t check:[boards count] == 2 && [[[boards objectAtIndex:0] objectForKey:@"name"] isEqualToString:@"Plans"]
+					&& [[[boards objectAtIndex:1] objectForKey:@"name"] isEqualToString:@"Older"]
+					&& [[[boards objectAtIndex:0] objectForKey:@"where"] isEqualToString:@"link"]
+			what:@"link: boards come newest first, with their names and folders"];
+		[t check:[[host phoneNames] count] == 1 what:@"link: the Mac knows which phone is connected"];
+	}];
+	[self then:0.3 do:^{
+		[t check:![stranger isConnected] && [[stranger boards] count] == 0 && [[host phoneNames] count] == 1
+			what:@"link: a phone with the wrong code is turned away"];
+		[[SWLinkedMacs shared] forget:stranger];
+		[t snapView:[[[[SWLinkPanel shared] window] contentView] superview] name:@"link-panel"];
+		// What a camera reads off the window is the link itself
+		NSView *content = [[[SWLinkPanel shared] window] contentView];
+		NSBitmapImageRep *seen = [content bitmapImageRepForCachingDisplayInRect:[content bounds]];
+		[content cacheDisplayInRect:[content bounds] toBitmapImageRep:seen];
+		CIDetector *reader = [CIDetector detectorOfType:CIDetectorTypeQRCode context:nil options:@{CIDetectorAccuracy: CIDetectorAccuracyHigh}];
+		NSArray *found = [reader featuresInImage:[[[CIImage alloc] initWithBitmapImageRep:seen] autorelease]];
+		NSString *read = [found count] ? [(CIQRCodeFeature *)[found firstObject] messageString] : nil;
+		[t check:[read isEqualToString:[host link]] what:[NSString stringWithFormat:@"link: the code in the window scans as the link (%@)", read ? @"read" : @"nothing read"]];
+		[mac pictureOfBoard:[[mac boards] objectAtIndex:0] handler:^(NSData *png) {
+			picture = [png retain];
+			pictureDone = YES;
+		}];
+	}];
+	[self waitUntil:^BOOL{ return pictureDone; } timeout:8];
+	[self then:0.1 do:^{
+		NSBitmapImageRep *rep = picture ? [NSBitmapImageRep imageRepWithData:picture] : nil;
+		[t check:rep && [rep pixelsWide] <= 480 && [rep pixelsWide] > 100 && labs([rep pixelsWide] * 3 - [rep pixelsHigh] * 4) <= 4
+			what:[NSString stringWithFormat:@"link: a board's picture arrives, 4:3 (%ldx%ld)", (long)[rep pixelsWide], (long)[rep pixelsHigh]]];
+		[picture writeToFile:[outDir stringByAppendingPathComponent:@"link-picture.png"] atomically:YES];
+		__block BOOL again = NO;
+		[mac pictureOfBoard:[[mac boards] objectAtIndex:0] handler:^(NSData *png) { again = [png isEqualToData:picture]; }];
+		[t check:again what:@"link: the phone keeps the picture, and doesn't ask twice"];
+
+		// Opening one: the Mac opens it with no window, on this network only
+		[t check:[dc documentForURL:plans] == nil what:@"(the board isn't open on the Mac)"];
+		[mac openBoard:[[mac boards] objectAtIndex:0] handler:^(NSString *link, NSString *problem) {
+			invite = [link copy];
+			openProblem = [problem copy];
+		}];
+	}];
+	[self waitUntil:^BOOL{ return invite || openProblem; } timeout:8];
+	[self then:0.1 do:^{
+		macDoc = [(SWDocument *)[dc documentForURL:plans] retain];
+		[t check:invite != nil what:[NSString stringWithFormat:@"link: asking for a board gets an invite to it%@",
+									  openProblem ? [@": " stringByAppendingString:openProblem] : @""]];
+		[t check:[macDoc isKindOfClass:[SWDocument class]] && [[macDoc windowControllers] count] == 0
+			what:@"link: the Mac opens the board without a window"];
+		[t check:[[macDoc shareSession] isHost] && [[macDoc shareSession] staysOnThisNetwork]
+			what:@"link: it's shared on this network only"];
+		savedBefore = [[[[NSFileManager defaultManager] attributesOfItemAtPath:[plans path] error:NULL] fileModificationDate] retain];
+		if (invite)
+			joinLocally(invite);
+	}];
+	[self waitUntil:^BOOL{ return joinDone; } timeout:15];
+	[self then:0.4 do:^{
+		for (SWDocument *d in [dc documents])
+			if (d != macDoc && [d shareSession] && ![[d shareSession] isHost])
+				guestDoc = d;
+		[t check:joinDone && joinProblem == nil && guestDoc != nil what:@"link: the phone joins the board"];
+		NSString *diff = [t differenceBetween:[macDoc rootLayer] and:[guestDoc rootLayer]];
+		[t check:diff == nil what:[NSString stringWithFormat:@"link: the phone gets the whole board%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		// The phone draws
+		[t paintRect:NSMakeRect(-140, -90, 70, 50) color:[NSColor systemPurpleColor] inDocument:guestDoc];
+		[t finishEventCycle];
+	}];
+	[self waitUntil:^BOOL{ return [t differenceBetween:[macDoc rootLayer] and:[guestDoc rootLayer]] == nil
+		&& [[macDoc shareSession] changesFromOthers] > 0; } timeout:8];
+	[self waitUntil:^BOOL{
+		NSDate *now = [[[NSFileManager defaultManager] attributesOfItemAtPath:[plans path] error:NULL] fileModificationDate];
+		return now && ![now isEqualToDate:savedBefore];
+	} timeout:8];
+	[self then:0.2 do:^{
+		NSString *diff = [t differenceBetween:[macDoc rootLayer] and:[guestDoc rootLayer]];
+		[t check:diff == nil && [[macDoc shareSession] changesFromOthers] > 0
+			what:[NSString stringWithFormat:@"link: what the phone draws lands on the Mac's board%@", diff ? [@": " stringByAppendingString:diff] : @""]];
+		// …and in its file, with nobody at the Mac saving
+		SWDocument *onDisk = [[[SWDocument alloc] init] autorelease];
+		BOOL read = [onDisk readFromData:[NSData dataWithContentsOfURL:plans] ofType:kSWCanvasDocumentType error:NULL];
+		NSString *fileDiff = read ? [t differenceBetween:[onDisk rootLayer] and:[guestDoc rootLayer]] : @"unreadable";
+		[t check:fileDiff == nil what:[NSString stringWithFormat:@"link: the Mac saves it to the board's file by itself%@",
+										fileDiff ? [@": " stringByAppendingString:fileDiff] : @""]];
+		[onDisk close];
+
+		// Opened on the Mac meanwhile: the same board gets its window
+		[dc openDocumentWithContentsOfURL:plans display:YES completionHandler:^(NSDocument *d, BOOL was, NSError *e) {}];
+	}];
+	[self waitUntil:^BOOL{ return [[macDoc windowControllers] count] > 0; } timeout:5];
+	[self then:0.3 do:^{
+		[t check:[dc documentForURL:plans] == macDoc && [[macDoc windowControllers] count] == 1
+			what:@"link: opening that board on the Mac shows the one the phone is on"];
+		[t snap:@"link-open-on-both" of:[[macDoc paintView] window]];
+		[guestDoc stopSharing:nil];
+		[guestDoc updateChangeCount:NSChangeCleared];
+		[guestDoc close];
+		guestDoc = nil;
+	}];
+	// The phone has left: sharing stops by itself; the window stays, it's the person's
+	[self waitUntil:^BOOL{ return [macDoc shareSession] == nil; } timeout:8];
+	[self then:0.2 do:^{
+		[t check:[macDoc shareSession] == nil && [dc documentForURL:plans] == macDoc
+			what:@"link: when the phone leaves, sharing stops and the Mac's window stays"];
+		[macDoc updateChangeCount:NSChangeCleared];
+		[macDoc close];
+		[macDoc release];
+		macDoc = nil;
+		[invite release];
+		invite = nil;
+		// Again, with no window this time: the Mac puts it away afterwards
+		[mac openBoard:[[mac boards] objectAtIndex:0] handler:^(NSString *link, NSString *problem) {
+			invite = [link copy];
+		}];
+	}];
+	[self waitUntil:^BOOL{ return invite != nil; } timeout:8];
+	[self then:0.1 do:^{
+		[t check:[dc documentForURL:plans] != nil && [[[dc documentForURL:plans] windowControllers] count] == 0
+			what:@"(open for the phone again, no window)"];
+	}];
+	[self waitUntil:^BOOL{ return [dc documentForURL:plans] == nil; } timeout:8];
+	[self then:0.1 do:^{
+		[t check:[dc documentForURL:plans] == nil what:@"link: a board nobody is on any more is put away"];
+
+		// A new code: the phone that scanned the old one is out
+		NSString *before = [[[host link] copy] autorelease];
+		[host forgetPhones];
+		[t check:![[host link] isEqualToString:before] what:@"link: forgetting phones makes a new code"];
+	}];
+	[self waitUntil:^BOOL{ return [host port] != 0 && ![mac isConnected]; } timeout:5];
+	[self then:2.0 do:^{
+		[mac connectToHost:@"127.0.0.1" port:[host port]];
+	}];
+	[self then:0.1 do:^{
+		[t check:![mac isConnected] && [[host phoneNames] count] == 0 what:@"link: a forgotten phone can't get back in"];
+		[[SWLinkedMacs shared] forget:mac];
+		[t check:[[[SWLinkedMacs shared] macs] count] == 0 what:@"link: the phone can forget a Mac"];
+		[[[SWLinkPanel shared] window] close];
+		[SWLinkHost setLingerTime:20];
+		[SWShareSession setPreferredPort:47817];
+		[mac release];
+		[stranger release];
 	}];
 }
 
@@ -1837,6 +2129,13 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 	if ([[[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_ONLY"] isEqualToString:@"cloud"])
 	{
 		[self testCloud];
+		[self runNext];
+		return;
+	}
+	if ([[[[NSProcessInfo processInfo] environment] objectForKey:@"SELFTEST_ONLY"] isEqualToString:@"link"])
+	{
+		[self then:0.5 do:^{ [gSelfTest paintRect:NSMakeRect(40, 40, 120, 80) color:[NSColor systemOrangeColor] inDocument:[gSelfTest doc]]; }];
+		[self testMacLink];
 		[self runNext];
 		return;
 	}
@@ -2930,6 +3229,9 @@ static NSUInteger SWInkPixels(SWImageDataSource *ds, NSRect world)
 	// Objects: made, placed anywhere, used, edited, synced
 	[self testObjects];
 	[self testObjectEditing];
+
+	// Your phone, linked to this Mac
+	[self testMacLink];
 
 	// Cloud boards, when a test server is given
 	[self testCloud];
