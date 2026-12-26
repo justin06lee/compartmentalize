@@ -14,7 +14,7 @@ options:
 settings:
   base:
     DEVELOPMENT_TEAM: 65UN46K6FA
-    MARKETING_VERSION: "0.13.0"
+    MARKETING_VERSION: "0.14.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   Compartmentalize:
@@ -45,6 +45,7 @@ targets:
           - "SWImageTools.m"
           - "SWLayer.m"
           - "SWLineTool.m"
+          - "SWMacLink.m"
           - "SWObject.m"
           - "SWObjectSelection.m"
           - "SWRectangleTool.m"
@@ -98,11 +99,20 @@ targets:
     platform: iOS
     sources:
       - path: UITests
+      # The stand-in Mac in SWMacLinkUITests speaks the app's own link
+      - path: ../Sources
+        group: Shared
+        includes:
+          - "SWShareConnection.m"
     dependencies:
       - target: Compartmentalize
+      - sdk: Network.framework
+      - sdk: Security.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.justin06lee.compartmentalize.uitests
+        USER_HEADER_SEARCH_PATHS: "$(SRCROOT)/Compartmentalize/** $(SRCROOT)/../Sources"
+        OTHER_LDFLAGS: "-lz"
         CLANG_ENABLE_OBJC_ARC: NO
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Compartmentalize

@@ -91,6 +91,8 @@ extern NSString * const SWCanvasGestureDidEndNotification;
 	BOOL pixelsDirty;
 	CFTimeInterval lastPixelCheck;
 	CFTimeInterval lastSend;
+	BOOL staysOnThisNetwork;
+	NSUInteger changesFromOthers;
 }
 
 // Hosting the board in a document window
@@ -110,6 +112,12 @@ extern NSString * const SWCanvasGestureDidEndNotification;
 
 - (void)start;
 - (void)stop;		// stop sharing / leave; the drawing stays
+
+// A host that never asks the router to let people in from outside: for a
+// board opened to your own phone (SWLinkHost). Set before -start
+@property (assign) BOOL staysOnThisNetwork;
+// Host: how many times someone else's changes were put on the board
+@property (readonly) NSUInteger changesFromOthers;
 
 @property (readonly) BOOL isHost;
 @property (readonly) SWShareState state;
@@ -137,5 +145,7 @@ extern NSString * const SWCanvasGestureDidEndNotification;
 // For tests: override the port to listen on (0 = any)
 + (void)setPreferredPort:(uint16_t)port;
 + (void)setSkipsPortMapping:(BOOL)skip;
+// Tests: invites that only name this machine itself (no address on the local network)
++ (void)setInvitesStayHere:(BOOL)flag;
 
 @end

@@ -3,6 +3,7 @@
 #
 #   make             archive, upload, and hand the build to testers
 #   make check       the UI test, on a simulator (screenshots in build/shots)
+#   make linkcheck   a simulated phone linked to this Mac: lists, opens and draws on its board
 #   make sim         build for the simulator
 #   make project     regenerate Compartmentalize.xcodeproj (XcodeGen)
 
@@ -25,7 +26,7 @@ AUTH         := -authenticationKeyPath $(KEY) -authenticationKeyID $(KEY_ID) -au
 SIMULATOR    ?= iPhone 17 Pro
 PROFILE_NAME := Compartmentalize App Store
 
-.PHONY: all testflight archive check sim project clean
+.PHONY: all testflight archive check linkcheck sim project clean
 
 all: testflight
 
@@ -44,6 +45,31 @@ check: project
 	@set -o pipefail; TEST_RUNNER_SW_SHOTS="$(abspath $(BUILD)/shots)" xcodebuild test -project Compartmentalize.xcodeproj -scheme Compartmentalize \
 		-destination 'platform=iOS Simulator,name=$(SIMULATOR)' -derivedDataPath $(BUILD) -resultBundlePath $(BUILD)/uitest.xcresult 2>&1 \
 		| grep -E --line-buffered "error:|Test Case|\*\* TEST"
+
+# A simulated phone linked to this Mac, end to end: the Mac app's test copy
+# serves one board over loopback (no window comes forward, nothing is
+# advertised on the network), the phone lists it, opens it and draws, and the
+# Mac's file has to have changed
+LINK      := $(abspath $(BUILD)/link)
+LINK_MAC  := ../build/selftest/Compartmentalize.app/Contents/MacOS/Compartmentalize
+LINK_CODE := compartment://mac/BxVjA_oSQAVNggkpyBACbw?name=Test%20Mac
+linkcheck: project
+	@echo "== the Mac app's test copy"
+	@$(MAKE) --no-print-directory -C .. selftest-app
+	@rm -rf $(LINK) $(BUILD)/linktest.xcresult && mkdir -p $(LINK)/boards $(BUILD)/shots
+	@cp ../lib/test/fixtures/mac.compartment $(LINK)/boards/Plans.compartment
+	@shasum $(LINK)/boards/Plans.compartment | cut -d' ' -f1 > $(LINK)/before
+	@LINKTEST_SERVE="$(LINK)" LINKTEST_LINK="$(LINK_CODE)" $(LINK_MAC) -ApplePersistenceIgnoreState YES > $(LINK)/mac.log 2>&1 & echo $$! > $(LINK)/pid
+	@for i in $$(seq 1 50); do test -s $(LINK)/port && break; sleep 0.2; done; test -s $(LINK)/port || (echo "the Mac never started listening"; kill $$(cat $(LINK)/pid); exit 1)
+	@echo "== a simulated phone on $(SIMULATOR), linked to it on port $$(cat $(LINK)/port)"
+	@set -o pipefail; status=0; TEST_RUNNER_SW_SHOTS="$(abspath $(BUILD)/shots)" TEST_RUNNER_SW_MAC_LINK="$(LINK_CODE)" TEST_RUNNER_SW_MAC_AT="127.0.0.1:$$(cat $(LINK)/port)" \
+		xcodebuild test -project Compartmentalize.xcodeproj -scheme Compartmentalize -only-testing:CompartmentalizeUITests/SWMacLinkUITests \
+		-destination 'platform=iOS Simulator,name=$(SIMULATOR)' -derivedDataPath $(BUILD) -resultBundlePath $(BUILD)/linktest.xcresult 2>&1 \
+		| grep -E --line-buffered "error:|Test Case|\*\* TEST" || status=1; \
+		sleep 5; kill $$(cat $(LINK)/pid) 2>/dev/null; \
+		test "$$(shasum $(LINK)/boards/Plans.compartment | cut -d' ' -f1)" != "$$(cat $(LINK)/before)" \
+			&& echo "== the stroke drawn on the phone is in the Mac's file" || { echo "== the Mac's file never changed"; status=1; }; \
+		exit $$status
 
 # Signed with the Apple Distribution certificate and an App Store profile made
 # through the API (the API key can't use Xcode's cloud signing)

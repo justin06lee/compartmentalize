@@ -158,6 +158,9 @@ extern NSString * const kSWCanvasDocumentType;
 - (IBAction)stopSharing:(id)sender;
 - (IBAction)saveToCloud:(id)sender;		// a new cloud board, kept in step (needs Sync)
 - (void)adoptShareSession:(SWShareSession *)session;	// a board just joined
+// Opens the board to this network only, showing nothing: a linked phone
+// asked for it (SWLinkHost). Nil if it's someone else's board or a cloud one
+- (SWShareSession *)shareOnThisNetwork;
 - (void)shareSessionChanged:(NSNotification *)note;
 
 // What the sync needs from the document

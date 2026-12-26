@@ -29,7 +29,11 @@
 	<key>SWSyncServer</key>
 	<string>https://compartmentalize.vercel.app</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Compartmentalize connects to boards your friends share with you.</string>
+	<string>Compartmentalize connects to boards your friends share with you, and finds your Mac to show its boards.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_compartment._tcp</string>
+	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Compartmentalize saves the canvas you export to your photos.</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

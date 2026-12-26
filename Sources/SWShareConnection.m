@@ -191,6 +191,24 @@ static NSData *SWInflateCapped(const unsigned char *bytes, NSUInteger length, un
 }
 
 
+- (id)initToEndpoint:(nw_endpoint_t)endpoint secret:(NSData *)aSecret
+{
+	self = [self initCommonWithSecret:aSecret];
+	if (self)
+	{
+		nw_parameters_t params = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL,
+																 NW_PARAMETERS_DEFAULT_CONFIGURATION);
+		connection = nw_connection_create(endpoint, params);
+		nw_release(params);
+		const char *name = nw_endpoint_get_type(endpoint) == nw_endpoint_type_bonjour_service
+			? nw_endpoint_get_bonjour_service_name(endpoint) : nw_endpoint_get_hostname(endpoint);
+		endpointDescription = [[NSString alloc] initWithUTF8String:(name ? name : "nearby")];
+		isHost = NO;
+	}
+	return self;
+}
+
+
 - (id)initWithAcceptedConnection:(nw_connection_t)accepted secret:(NSData *)aSecret
 {
 	self = [self initCommonWithSecret:aSecret];

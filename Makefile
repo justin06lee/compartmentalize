@@ -8,7 +8,7 @@
 
 APP        := Compartmentalize
 BUNDLE_ID  := dev.justin06lee.compartmentalize
-VERSION    := 0.13.0
+VERSION    := 0.14.0
 MIN_MACOS  := 13.0
 # The website the app signs in to and keeps cloud boards on
 SYNC_SERVER ?= https://compartmentalize.vercel.app
@@ -46,9 +46,9 @@ CFLAGS     := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) -fno-objc-arc -O2 \
 LDFLAGS    := $(ARCHS) -mmacosx-version-min=$(MIN_MACOS) \
               -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
               -framework Network -framework Security -framework SystemConfiguration \
-              -framework AuthenticationServices -lz -lcompression
+              -framework AuthenticationServices -framework CoreImage -lz -lcompression
 
-.PHONY: all build dmg app-unsigned resources install _install update launch quit clean selftest cloudtest web-download deploy-web ios windows lib
+.PHONY: all build dmg app-unsigned resources install _install update launch quit clean selftest selftest-app cloudtest web-download deploy-web ios windows lib
 
 all:
 	@$(MAKE) --no-print-directory build
@@ -164,7 +164,13 @@ update:
 # Internal: drive a hidden window through drawing, dreaming, diving, panning,
 # undo and save/reopen; screenshots land in build/selftest/out
 SELFTEST_APP := $(BUILD)/selftest/$(APP).app
-selftest: app-unsigned
+selftest: selftest-app
+	@SELFTEST_OUT="$(abspath $(BUILD)/selftest/out)" $(SELFTEST_APP)/Contents/MacOS/$(APP) \
+		-Appearance 1 -KeepToolsVisible NO -SelectionLasso NO -ApplePersistenceIgnoreState YES
+
+# The test copy of the app, built and not run (ios/'s make linkcheck runs it as
+# the Mac a simulated phone is linked to)
+selftest-app: app-unsigned
 	@rm -rf $(BUILD)/selftest && mkdir -p $(BUILD)/selftest
 	@cp -R $(APPDIR) $(SELFTEST_APP)
 	@sed -i '' 's|<string>$(BUNDLE_ID)</string>|<string>$(BUNDLE_ID).selftest</string>|' \
@@ -172,8 +178,6 @@ selftest: app-unsigned
 	@$(CC) $(CFLAGS) -c Tests/SWSelfTest.m -o $(OBJDIR)/SWSelfTest.o
 	@$(CC) $(LDFLAGS) $(OBJECTS) $(OBJDIR)/SWSelfTest.o -o $(SELFTEST_APP)/Contents/MacOS/$(APP)
 	@codesign --force --sign - $(SELFTEST_APP)
-	@SELFTEST_OUT="$(abspath $(BUILD)/selftest/out)" $(SELFTEST_APP)/Contents/MacOS/$(APP) \
-		-Appearance 1 -KeepToolsVisible NO -SelectionLasso NO -ApplePersistenceIgnoreState YES
 
 # The website: the signed, notarized app as its download (not kept in git),
 # then a production deploy to the personal Vercel account (never a team one)

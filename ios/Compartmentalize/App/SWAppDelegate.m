@@ -20,7 +20,9 @@
 #import "SWAppDelegate.h"
 #import "SWBoardsViewController.h"
 #import "SWAccount.h"
+#import "SWMacLink.h"
 #import "SWAppearance.h"
+#import "SWToolboxController.h"
 
 @implementation SWAppDelegate
 
@@ -54,11 +56,34 @@
 	[window makeKeyAndVisible];
 	SWApplyAppearance();
 
+	// The UI test's Mac: its code as if scanned, kept nowhere; reached straight at an address if one is given
+	if (getenv("SW_TEST_MAC_LINK"))
+	{
+		[SWMacLink setKeepsNothing:YES];
+		SWLinkedMac *mac = [[SWLinkedMacs shared] addLink:[NSString stringWithUTF8String:getenv("SW_TEST_MAC_LINK")]];
+		NSArray *at = getenv("SW_TEST_MAC_AT") ? [[NSString stringWithUTF8String:getenv("SW_TEST_MAC_AT")] componentsSeparatedByString:@":"] : nil;
+		if ([at count] == 2)
+			[mac connectToHost:[at objectAtIndex:0] port:(uint16_t)[[at objectAtIndex:1] intValue]];
+		// An ink that shows on any paper: the Mac's board may be light where this device's ink is white
+		[[SWToolboxController sharedToolboxPanelController] setForegroundColor:[UIColor colorWithRed:0.85 green:0.1 blue:0.2 alpha:1]];
+	}
+
 	// Launched by a link or a file
 	if ([[options URLContexts] count])
 		[self scene:scene openURLContexts:[options URLContexts]];
 	else if (getenv("SW_NEW_BOARD"))	// the simulator check in the Makefile
 		dispatch_async(dispatch_get_main_queue(), ^{ [boards newBoard]; });
+}
+
+// The Macs this device is linked to are looked for only while the app is in front
+- (void)sceneDidBecomeActive:(UIScene *)scene
+{
+	[[SWLinkedMacs shared] resume];
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene
+{
+	[[SWLinkedMacs shared] pause];
 }
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts
@@ -75,6 +100,9 @@
 			continue;
 		// compartment://auth?… : the website handing a sign-in back
 		if ([[SWAccount shared] handleCallbackURL:url])
+			continue;
+		// compartment://mac/… : the code on a Mac's screen, scanned with the camera
+		if ([[SWBoardsViewController shared] connectMac:[url absoluteString]])
 			continue;
 		[[SWBoardsViewController shared] joinInvite:[url absoluteString]];
 	}

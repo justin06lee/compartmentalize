@@ -23,6 +23,7 @@
 #import "SWDocument+iOS.h"
 #import "SWShareSession.h"
 #import "SWAccount.h"
+#import "SWMacLink.h"
 #import "SWAppearance.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -33,10 +34,11 @@ static SWBoardsViewController *sShared;
 @property (retain) UIImageView *picture;
 @property (retain) UILabel *title;
 @property (retain) UILabel *detail;
+@property (copy) NSString *showing;		// a Mac's board: which one, while its picture is on the way
 @end
 
 @implementation SWBoardCell
-@synthesize picture, title, detail;
+@synthesize picture, title, detail, showing;
 - (id)initWithFrame:(CGRect)frame
 {
 	if ((self = [super initWithFrame:frame]))
@@ -74,6 +76,48 @@ static SWBoardsViewController *sShared;
 	[picture release];
 	[title release];
 	[detail release];
+	[showing release];
+	[super dealloc];
+}
+@end
+
+
+// A section's name, and under it a line when there's something to say about it
+@interface SWBoardsHeader : UICollectionReusableView
+@property (retain) UILabel *title;
+@property (retain) UILabel *note;
+@end
+
+@implementation SWBoardsHeader
+@synthesize title, note;
+- (id)initWithFrame:(CGRect)frame
+{
+	if ((self = [super initWithFrame:frame]))
+	{
+		title = [[UILabel alloc] init];
+		[title setFont:[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]];
+		[title setTextColor:[UIColor secondaryLabelColor]];
+		note = [[UILabel alloc] init];
+		[note setFont:[UIFont systemFontOfSize:13]];
+		[note setTextColor:[UIColor tertiaryLabelColor]];
+		[note setNumberOfLines:2];
+		[self addSubview:title];
+		[self addSubview:note];
+	}
+	return self;
+}
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	CGFloat w = CGRectGetWidth([self bounds]) - 44;
+	[title setFrame:CGRectMake(22, 0, w, 34)];
+	[note setFrame:CGRectMake(22, 30, w, MAX(0, CGRectGetHeight([self bounds]) - 34))];
+	[note setHidden:CGRectGetHeight([self bounds]) < 50];
+}
+- (void)dealloc
+{
+	[title release];
+	[note release];
 	[super dealloc];
 }
 @end
@@ -85,7 +129,7 @@ static SWBoardsViewController *sShared;
 @implementation SWBoardsViewController
 {
 	NSArray *files;			// NSURLs, newest first
-	NSMutableSet *opening;	// cloud board ids on their way
+	NSMutableSet *opening;	// cloud board ids, and Mac boards, on their way
 	UILabel *empty;
 }
 
@@ -130,6 +174,7 @@ static SWBoardsViewController *sShared;
 		[self setTitle:NSLocalizedString(@"Boards", nil)];
 		[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(accountChanged:) name:SWAccountDidChangeNotification object:nil];
 		[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wentToBackground:) name:UISceneDidEnterBackgroundNotification object:nil];
+		[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(macsChanged:) name:SWLinkedMacsDidChangeNotification object:nil];
 	}
 	return self;
 }
@@ -149,12 +194,13 @@ static SWBoardsViewController *sShared;
 	[[self navigationItem] setLargeTitleDisplayMode:UINavigationItemLargeTitleDisplayModeAlways];
 	[[self collectionView] setBackgroundColor:[UIColor systemBackgroundColor]];
 	[[self collectionView] registerClass:[SWBoardCell class] forCellWithReuseIdentifier:@"board"];
-	[[self collectionView] registerClass:[UICollectionReusableView class] forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"header"];
+	[[self collectionView] registerClass:[SWBoardsHeader class] forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"header"];
 	[[self collectionView] setAlwaysBounceVertical:YES];
 	UIBarButtonItem *add = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"] style:UIBarButtonItemStylePlain
 															 target:self action:@selector(newBoardTapped:)] autorelease];
 	[add setAccessibilityLabel:NSLocalizedString(@"New Board", nil)];
 	UIBarButtonItem *more = [[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"] menu:nil] autorelease];
+	[more setAccessibilityLabel:NSLocalizedString(@"More", nil)];
 	[[self navigationItem] setRightBarButtonItems:@[add, more]];
 	[self refreshMenu];
 	empty = [[UILabel alloc] init];
@@ -189,12 +235,20 @@ static SWBoardsViewController *sShared;
 - (void)pulled:(UIRefreshControl *)r
 {
 	[self reload];
+	[[SWLinkedMacs shared] pause];		// look for the Macs afresh
+	[[SWLinkedMacs shared] resume];
 	if ([[SWAccount shared] isSignedIn])
 		[[SWAccount shared] refresh];
 	[r endRefreshing];
 }
 
 - (void)accountChanged:(NSNotification *)n
+{
+	[self refreshMenu];
+	[[self collectionView] reloadData];
+}
+
+- (void)macsChanged:(NSNotification *)n
 {
 	[self refreshMenu];
 	[[self collectionView] reloadData];
@@ -225,6 +279,29 @@ static SWBoardsViewController *sShared;
 	return [[SWAccount shared] isSignedIn] ? [[SWAccount shared] boards] : @[];
 }
 
+// The grid, top to bottom: the cloud, each Mac this device is linked to, this device
+- (SWLinkedMac *)macForSection:(NSInteger)section
+{
+	NSArray *macs = [[SWLinkedMacs shared] macs];
+	return section >= 1 && section <= (NSInteger)[macs count] ? [macs objectAtIndex:(NSUInteger)section - 1] : nil;
+}
+
+- (BOOL)isFilesSection:(NSInteger)section
+{
+	return section == (NSInteger)[[[SWLinkedMacs shared] macs] count] + 1;
+}
+
+// What to say under a Mac's name: only when its boards aren't simply there
+- (NSString *)noteForMac:(SWLinkedMac *)mac
+{
+	if ([[SWLinkedMacs shared] isNotAllowed])
+		return NSLocalizedString(@"Allow Local Network for Compartmentalize in Settings to see its boards.", nil);
+	if (![mac isConnected])
+		return [[mac boards] count] ? NSLocalizedString(@"Out of reach. Open Compartmentalize on it, on this Wi‑Fi.", nil)
+									: NSLocalizedString(@"Open Compartmentalize on it, on this Wi‑Fi.", nil);
+	return [[mac boards] count] ? nil : NSLocalizedString(@"No boards on it yet.", nil);
+}
+
 - (void)refreshMenu
 {
 	__block SWBoardsViewController *me = self;
@@ -234,6 +311,26 @@ static SWBoardsViewController *sShared;
 									identifier:nil handler:^(UIAction *a) { [me pickFile]; }]];
 	[items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Join with an Invite Link", nil) image:[UIImage systemImageNamed:@"person.badge.plus"]
 									identifier:nil handler:^(UIAction *a) { [me askForInvite]; }]];
+	NSArray *macs = [[SWLinkedMacs shared] macs];
+	if (![macs count])
+		[items addObject:[UIAction actionWithTitle:NSLocalizedString(@"Connect to a Mac", nil) image:[UIImage systemImageNamed:@"laptopcomputer.and.iphone"]
+										identifier:nil handler:^(UIAction *a) { [me explainMacLink]; }]];
+	else
+	{
+		NSMutableArray *each = [NSMutableArray array];
+		for (SWLinkedMac *mac in macs)
+		{
+			UIAction *forget = [UIAction actionWithTitle:[NSString stringWithFormat:NSLocalizedString(@"Forget %@", nil), [mac name]]
+												   image:[UIImage systemImageNamed:@"minus.circle"] identifier:nil
+												 handler:^(UIAction *a) { [me askToForgetMac:mac]; }];
+			[forget setAttributes:UIMenuElementAttributesDestructive];
+			[each addObject:forget];
+		}
+		[each addObject:[UIAction actionWithTitle:NSLocalizedString(@"Connect to Another Mac", nil) image:[UIImage systemImageNamed:@"plus"]
+									   identifier:nil handler:^(UIAction *a) { [me explainMacLink]; }]];
+		[items addObject:[UIMenu menuWithTitle:NSLocalizedString(@"Macs", nil) image:[UIImage systemImageNamed:@"laptopcomputer.and.iphone"]
+									identifier:nil options:0 children:each]];
+	}
 	NSMutableArray *looks = [NSMutableArray array];
 	for (NSArray *m in @[ @[@(SWAppearanceSystem), NSLocalizedString(@"System", nil)], @[@(SWAppearanceLight), NSLocalizedString(@"Light", nil)],
 						  @[@(SWAppearanceDark), NSLocalizedString(@"Dark", nil)] ])
@@ -266,41 +363,87 @@ static SWBoardsViewController *sShared;
 
 - (NSInteger)numberOfSectionsInCollectionView:(UICollectionView *)collectionView
 {
-	return 2;
+	return 2 + (NSInteger)[[[SWLinkedMacs shared] macs] count];
 }
 
 - (NSInteger)collectionView:(UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section
 {
-	NSInteger n = section == 0 ? (NSInteger)[[self cloudBoards] count] : (NSInteger)[files count];
-	[empty setHidden:[files count] + [[self cloudBoards] count] > 0];
-	return n;
+	NSUInteger macs = [[[SWLinkedMacs shared] macs] count];
+	[empty setHidden:[files count] + [[self cloudBoards] count] + macs > 0];
+	SWLinkedMac *mac = [self macForSection:section];
+	if (mac)
+		return (NSInteger)[[mac boards] count];
+	return section == 0 ? (NSInteger)[[self cloudBoards] count] : (NSInteger)[files count];
 }
 
 - (CGSize)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)layout referenceSizeForHeaderInSection:(NSInteger)section
 {
-	BOOL shown = section == 0 ? [[self cloudBoards] count] > 0 : ([files count] > 0 && [[self cloudBoards] count] > 0);
+	SWLinkedMac *mac = [self macForSection:section];
+	if (mac)	// always named, boards or not: it says where they are
+		return CGSizeMake(CGRectGetWidth([cv bounds]), [self noteForMac:mac] ? 68 : 34);
+	BOOL others = [[self cloudBoards] count] > 0 || [[[SWLinkedMacs shared] macs] count] > 0;
+	BOOL shown = section == 0 ? [[self cloudBoards] count] > 0 : ([files count] > 0 && others);
 	return shown ? CGSizeMake(CGRectGetWidth([cv bounds]), 34) : CGSizeZero;
 }
 
 - (UICollectionReusableView *)collectionView:(UICollectionView *)cv viewForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)indexPath
 {
-	UICollectionReusableView *v = [cv dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"header" forIndexPath:indexPath];
-	UILabel *label = [[v subviews] firstObject];
-	if (![label isKindOfClass:[UILabel class]])
+	SWBoardsHeader *v = [cv dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"header" forIndexPath:indexPath];
+	SWLinkedMac *mac = [self macForSection:[indexPath section]];
+	if (mac)
 	{
-		label = [[[UILabel alloc] initWithFrame:CGRectInset([v bounds], 22, 0)] autorelease];
-		[label setAutoresizingMask:UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight];
-		[label setFont:[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]];
-		[label setTextColor:[UIColor secondaryLabelColor]];
-		[v addSubview:label];
+		[[v title] setText:[NSString stringWithFormat:NSLocalizedString(@"On %@", nil), [mac name]]];
+		[[v note] setText:[self noteForMac:mac]];
 	}
-	[label setText:[indexPath section] == 0 ? NSLocalizedString(@"In the cloud", nil) : NSLocalizedString(@"On this device", nil)];
+	else
+	{
+		[[v title] setText:[indexPath section] == 0 ? NSLocalizedString(@"In the cloud", nil) : NSLocalizedString(@"On this device", nil)];
+		[[v note] setText:nil];
+	}
+	[v setNeedsLayout];
 	return v;
 }
 
 - (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath
 {
 	SWBoardCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"board" forIndexPath:indexPath];
+	[cell setShowing:nil];
+	[[cell picture] setAlpha:1];
+	[[cell picture] setAccessibilityIdentifier:nil];
+	SWLinkedMac *mac = [self macForSection:[indexPath section]];
+	if (mac)
+	{
+		NSDictionary *board = [[mac boards] objectAtIndex:(NSUInteger)[indexPath item]];
+		NSString *boardID = [board objectForKey:@"id"];
+		[[cell title] setText:[board objectForKey:@"name"]];
+		NSDate *date = [board objectForKey:@"modified"];
+		[[cell detail] setText:[date isKindOfClass:[NSDate class]] ? [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle
+																									   timeStyle:NSDateFormatterShortStyle] : @""];
+		[[cell picture] setContentMode:UIViewContentModeCenter];
+		[[cell picture] setImage:[UIImage systemImageNamed:@"square.on.square.dashed" withConfiguration:
+								  [UIImageSymbolConfiguration configurationWithPointSize:30]]];
+		// Dimmed while it's on its way open, and while the Mac can't be reached (a tap says so)
+		[[cell picture] setAlpha:([opening containsObject:[[mac serviceName] stringByAppendingString:boardID]] || ![mac isConnected]) ? 0.45 : 1];
+		// Its picture: kept from last time, or on its way from the Mac (the cell may show something else by then).
+		// Till it comes, the picture of how the board was
+		NSData *before = [mac lastPictureOfBoard:board];
+		UIImage *was = before ? [UIImage imageWithData:before] : nil;
+		if (was)
+		{
+			[[cell picture] setContentMode:UIViewContentModeScaleAspectFit];
+			[[cell picture] setImage:was];
+		}
+		[cell setShowing:boardID];
+		[mac pictureOfBoard:board handler:^(NSData *png) {
+			UIImage *image = png ? [UIImage imageWithData:png] : nil;
+			if (!image || ![[cell showing] isEqualToString:boardID])
+				return;
+			[[cell picture] setContentMode:UIViewContentModeScaleAspectFit];
+			[[cell picture] setImage:image];
+			[[cell picture] setAccessibilityIdentifier:[@"picture:" stringByAppendingString:[board objectForKey:@"name"]]];	// the UI test looks for it
+		}];
+		return cell;
+	}
 	if ([indexPath section] == 0)
 	{
 		NSDictionary *board = [[self cloudBoards] objectAtIndex:(NSUInteger)[indexPath item]];
@@ -325,7 +468,10 @@ static SWBoardsViewController *sShared;
 
 - (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath
 {
-	if ([indexPath section] == 0)
+	SWLinkedMac *mac = [self macForSection:[indexPath section]];
+	if (mac)
+		[self openBoard:[[mac boards] objectAtIndex:(NSUInteger)[indexPath item]] onMac:mac];
+	else if ([indexPath section] == 0)
 		[self openCloudBoard:[[self cloudBoards] objectAtIndex:(NSUInteger)[indexPath item]]];
 	else
 		[self openBoardAtURL:[files objectAtIndex:(NSUInteger)[indexPath item]]];
@@ -334,7 +480,7 @@ static SWBoardsViewController *sShared;
 - (UIContextMenuConfiguration *)collectionView:(UICollectionView *)cv contextMenuConfigurationForItemsAtIndexPaths:(NSArray *)paths point:(CGPoint)point
 {
 	NSIndexPath *ip = [paths firstObject];
-	if ([paths count] != 1 || [ip section] != 1)
+	if ([paths count] != 1 || ![self isFilesSection:[ip section]])
 		return nil;
 	NSURL *url = [files objectAtIndex:(NSUInteger)[ip item]];
 	__block SWBoardsViewController *me = self;
@@ -581,6 +727,13 @@ static SWBoardsViewController *sShared;
 
 - (void)follow:(SWShareSession *)session
 {
+	[self follow:session opening:[session cloudBoardID]];
+}
+
+// "key" is what the board is listed under in -opening while it's on its way
+- (void)follow:(SWShareSession *)session opening:(NSString *)key
+{
+	key = [[key copy] autorelease];
 	[session retain];
 	__block id token = nil;
 	__block SWBoardsViewController *me = self;
@@ -588,8 +741,11 @@ static SWBoardsViewController *sShared;
 														   usingBlock:^(NSNotification *n) {
 		if ([session state] == SWShareEnded && ![session document])
 		{
-			if ([session cloudBoardID])
-				[me->opening removeObject:[session cloudBoardID]];
+			if (key)
+			{
+				[me->opening removeObject:key];
+				[[me collectionView] reloadData];
+			}
 			[me showProblem:[session problem] ? [session problem] : NSLocalizedString(@"Couldn't reach the board", nil)];
 			[[NSNotificationCenter defaultCenter] removeObserver:token];
 			[token release];
@@ -661,6 +817,77 @@ static SWBoardsViewController *sShared;
 		return;
 	}
 	[self follow:session];
+}
+
+
+#pragma mark Boards on a Mac
+
+// A Mac's board isn't copied here: the Mac opens it and this device joins it,
+// so what's drawn lands in the Mac's file
+- (void)openBoard:(NSDictionary *)board onMac:(SWLinkedMac *)mac
+{
+	NSString *boardID = [board objectForKey:@"id"];
+	NSString *name = [[[board objectForKey:@"name"] copy] autorelease];
+	NSString *key = [[mac serviceName] stringByAppendingString:boardID ? boardID : @""];
+	if (!boardID || [opening containsObject:key])
+		return;
+	[opening addObject:key];
+	[[self collectionView] reloadData];
+	__block SWBoardsViewController *me = self;
+	[mac openBoard:board handler:^(NSString *invite, NSString *problem) {
+		SWShareSession *session = invite ? [[[SWShareSession alloc] initJoiningInvite:invite whenJoined:^(SWShareSession *s, NSData *data) {
+			[me->opening removeObject:key];
+			[[me collectionView] reloadData];
+			[me openJoinedBoard:data named:name session:s];
+		}] autorelease] : nil;
+		if (!session)
+		{
+			[me->opening removeObject:key];
+			[[me collectionView] reloadData];
+			[me showProblem:problem ? problem : NSLocalizedString(@"The Mac couldn't open that board", nil)];
+			return;
+		}
+		[me follow:session opening:key];
+	}];
+}
+
+// A scanned code (compartment://mac/…), or one pasted; NO if it isn't one
+- (BOOL)connectMac:(NSString *)link
+{
+	SWLinkedMac *mac = [[SWLinkedMacs shared] addLink:link];
+	if (!mac)
+		return NO;
+	[[SWLinkedMacs shared] resume];
+	[self refreshMenu];
+	[[self collectionView] reloadData];
+	return YES;
+}
+
+- (void)explainMacLink
+{
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedString(@"Connect to a Mac", nil)
+		message:NSLocalizedString(@"On the Mac, open Compartmentalize and choose File ▸ Connect iPhone…, then point this device's camera at the code.", nil)
+																 preferredStyle:UIAlertControllerStyleAlert];
+	__block SWBoardsViewController *me = self;
+	// The Mac's Copy Link, carried over by the shared clipboard
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Paste Link", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+		if (![me connectMac:[[UIPasteboard generalPasteboard] string]])
+			[me showProblem:NSLocalizedString(@"That isn't a Mac's link", nil)];
+	}]];
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"OK", nil) style:UIAlertActionStyleCancel handler:nil]];
+	[self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)askToForgetMac:(SWLinkedMac *)mac
+{
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(@"Forget %@?", nil), [mac name]]
+		message:NSLocalizedString(@"Its boards stop showing here. Scan its code again to bring them back.", nil)
+																 preferredStyle:UIAlertControllerStyleAlert];
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Forget", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+		[[SWLinkedMacs shared] forget:mac];
+	}]];
+	[self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)openCloudBoard:(NSDictionary *)board

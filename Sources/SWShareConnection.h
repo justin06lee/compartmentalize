@@ -63,6 +63,8 @@
 
 // Outgoing: to a host at an address ("192.168.1.4", "2001:db8::1", a name)
 - (id)initToHost:(NSString *)host port:(uint16_t)port secret:(NSData *)secret;
+// Outgoing: to something found on the network (a Bonjour service)
+- (id)initToEndpoint:(nw_endpoint_t)endpoint secret:(NSData *)secret;
 // Incoming: a connection a listener accepted
 - (id)initWithAcceptedConnection:(nw_connection_t)accepted secret:(NSData *)secret;
 
