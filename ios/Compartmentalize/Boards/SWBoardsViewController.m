@@ -294,11 +294,14 @@ static SWBoardsViewController *sShared;
 // What to say under a Mac's name: only when its boards aren't simply there
 - (NSString *)noteForMac:(SWLinkedMac *)mac
 {
-	if ([[SWLinkedMacs shared] isNotAllowed])
-		return NSLocalizedString(@"Allow Local Network for Compartmentalize in Settings to see its boards.", nil);
 	if (![mac isConnected])
-		return [[mac boards] count] ? NSLocalizedString(@"Out of reach. Open Compartmentalize on it, on this Wi‑Fi.", nil)
-									: NSLocalizedString(@"Open Compartmentalize on it, on this Wi‑Fi.", nil);
+	{
+		// Without Local Network it can still be reached at the addresses it gave, through a VPN; nearby, it can't
+		if ([[SWLinkedMacs shared] isNotAllowed])
+			return NSLocalizedString(@"Allow Local Network for Compartmentalize in Settings to see its boards.", nil);
+		return [[mac boards] count] ? NSLocalizedString(@"Out of reach. Open Compartmentalize on it, on this Wi‑Fi or your VPN.", nil)
+									: NSLocalizedString(@"Open Compartmentalize on it, on this Wi‑Fi or your VPN.", nil);
+	}
 	return [[mac boards] count] ? nil : NSLocalizedString(@"No boards on it yet.", nil);
 }
 

@@ -921,6 +921,22 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 					&& ![SWMacLink parseLink:[SWShareSession inviteForSecret:secret endpoints:@[@[@"10.0.0.2", @47817]]] secret:NULL name:NULL]
 					&& ![SWShareSession parseInvite:link secret:NULL endpoints:NULL]
 			what:@"link: an invite isn't a code, and a code isn't an invite"];
+		// A code can say where the Mac is, for a phone that can't find it by looking
+		NSArray *h2 = nil;
+		uint16_t p2 = 0;
+		NSString *far = [SWMacLink linkForSecret:secret name:@"Justin's MacBook Pro" hosts:@[@"192.168.0.34", @"100.71.90.33", @"2001:db8::1"] port:51234];
+		[t check:[SWMacLink parseLink:far secret:&s2 name:&n2 hosts:&h2 port:&p2] && [s2 isEqualToData:secret]
+					&& [n2 isEqualToString:@"Justin's MacBook Pro"] && p2 == 51234
+					&& [h2 isEqualToArray:@[@"192.168.0.34", @"100.71.90.33", @"2001:db8::1"]]
+			what:@"link: a code carries the Mac's addresses and port"];
+		[t check:[SWMacLink parseLink:link secret:NULL name:NULL hosts:&h2 port:&p2] && [h2 count] == 0 && p2 == 0
+					&& [SWMacLink parseLink:[link stringByAppendingString:@"&port=51234&at=example.com,10.0.0.5"] secret:NULL name:NULL hosts:&h2 port:&p2]
+					&& [h2 isEqualToArray:@[@"10.0.0.5"]] && p2 == 51234
+					&& [SWMacLink parseLink:[link stringByAppendingString:@"&port=99999&at=10.0.0.5"] secret:NULL name:NULL hosts:&h2 port:&p2]
+					&& [h2 count] == 0 && p2 == 0
+			what:@"link: a code without addresses has none, and only addresses count as addresses"];
+		[t check:[SWMacLink portForSecret:secret] == [SWMacLink portForSecret:secret] && [SWMacLink portForSecret:secret] >= 49152
+			what:@"link: a code always stands for the same port"];
 		[t check:![[SWMacLink serviceNameForSecret:secret] isEqualToString:[SWMacLink serviceNameForSecret:[[SWShareConnection newSecret] autorelease]]]
 					&& [[SWMacLink serviceNameForSecret:secret] length] == 16
 			what:@"link: each code has its own name on the network"];
@@ -945,7 +961,13 @@ static uint32_t SWBoardPixel(SWImageDataSource *ds, SWPaintLayer *l, NSInteger w
 		mac = [[[SWLinkedMacs shared] addLink:[host link]] retain];
 		[t check:mac != nil && [[[SWLinkedMacs shared] macs] count] == 1 && [[SWLinkedMacs shared] addLink:[host link]] == mac
 			what:@"link: the phone keeps the Mac it scanned, once"];
-		[mac connectToHost:@"127.0.0.1" port:[host port]];
+		// The code said where the Mac is: that's how this phone gets there (nothing is looked for on the network here)
+		NSData *hostSecret = nil;
+		[SWMacLink parseLink:[host link] secret:&hostSecret name:NULL];
+		[t check:[[mac hosts] isEqualToArray:@[@"127.0.0.1"]] && [mac port] == [host port]
+			what:[NSString stringWithFormat:@"link: the phone knows where the Mac is from its code (%@)",
+				  [host port] == [SWMacLink portForSecret:hostSecret] ? @"on the code's own port" : @"on another port: its own was taken"]];
+		[mac connectToHost:[[mac hosts] firstObject] port:[mac port]];
 		// Someone with another code gets nowhere
 		stranger = [[[SWLinkedMacs shared] addLink:[SWMacLink linkForSecret:[[SWShareConnection newSecret] autorelease] name:@"Not mine"]] retain];
 		[stranger connectToHost:@"127.0.0.1" port:[host port]];

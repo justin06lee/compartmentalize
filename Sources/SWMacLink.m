@@ -23,6 +23,9 @@
 #import "SWLayer.h"
 #import "SWObject.h"
 #import "SWImageDataSource.h"
+#if !TARGET_OS_IPHONE
+#import "SWPortMapper.h"
+#endif
 #import <CommonCrypto/CommonCrypto.h>
 #import <Security/Security.h>
 
@@ -31,6 +34,7 @@
 #define kSWLinkSecretLength		16
 #define kSWLinkMaxBoards		400
 #define kSWLinkMaxPhones		8
+#define kSWLinkMaxHosts			8
 #define kSWLinkPictureSide		480.0
 #define kSWLinkMaxName			60
 
@@ -100,12 +104,50 @@ static NSString *SWLinkDeviceName(void)
 
 + (NSString *)linkForSecret:(NSData *)secret name:(NSString *)name
 {
+	return [self linkForSecret:secret name:name hosts:nil port:0];
+}
+
+
+// An address the link may carry: digits, dots, hex and colons, nothing else
+static BOOL SWLinkIsAddress(NSString *host)
+{
+	static NSCharacterSet *bad = nil;
+	if (!bad)
+		bad = [[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF.:"] invertedSet] retain];
+	return [host isKindOfClass:[NSString class]] && [host length] >= 2 && [host length] <= 45
+		&& [host rangeOfCharacterFromSet:bad].location == NSNotFound;
+}
+
+
+static NSArray *SWLinkCleanHosts(id hosts)
+{
+	NSMutableArray *good = [NSMutableArray array];
+	if ([hosts isKindOfClass:[NSArray class]])
+		for (NSString *h in hosts)
+			if (SWLinkIsAddress(h) && ![good containsObject:h] && [good count] < kSWLinkMaxHosts)
+				[good addObject:h];
+	return good;
+}
+
+
++ (NSString *)linkForSecret:(NSData *)secret name:(NSString *)name hosts:(NSArray *)hosts port:(uint16_t)port
+{
 	NSString *n = [SWLinkCleanName(name, @"Mac") stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet alphanumericCharacterSet]];
-	return [NSString stringWithFormat:@"compartment://mac/%@?name=%@", SWLinkBase64URL(secret), n];
+	NSMutableString *link = [NSMutableString stringWithFormat:@"compartment://mac/%@?name=%@", SWLinkBase64URL(secret), n];
+	hosts = SWLinkCleanHosts(hosts);
+	if (port && [hosts count])
+		[link appendFormat:@"&port=%u&at=%@", (unsigned)port, [hosts componentsJoinedByString:@","]];
+	return link;
 }
 
 
 + (BOOL)parseLink:(NSString *)text secret:(NSData **)secretOut name:(NSString **)nameOut
+{
+	return [self parseLink:text secret:secretOut name:nameOut hosts:NULL port:NULL];
+}
+
+
++ (BOOL)parseLink:(NSString *)text secret:(NSData **)secretOut name:(NSString **)nameOut hosts:(NSArray **)hostsOut port:(uint16_t *)portOut
 {
 	if (![text isKindOfClass:[NSString class]])
 		return NO;
@@ -122,21 +164,55 @@ static NSString *SWLinkDeviceName(void)
 	if ([secret length] != kSWLinkSecretLength)
 		return NO;
 	NSString *name = nil;
+	NSArray *hosts = [NSArray array];
+	int port = 0;
 	rest = [rest substringFromIndex:end];
-	if ([rest hasPrefix:@"?name="])
+	if ([rest hasPrefix:@"?"])
 	{
-		rest = [rest substringFromIndex:6];
-		NSCharacterSet *stop = [NSCharacterSet characterSetWithCharactersInString:@"&# \n\t\r"];
-		NSRange e = [rest rangeOfCharacterFromSet:stop];
+		// name=…&port=…&at=…, up to whatever follows the link in the text
+		rest = [rest substringFromIndex:1];
+		NSRange e = [rest rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"# \n\t\r"]];
 		if (e.location != NSNotFound)
 			rest = [rest substringToIndex:e.location];
-		name = [rest stringByRemovingPercentEncoding];
+		for (NSString *part in [rest componentsSeparatedByString:@"&"])
+		{
+			NSRange eq = [part rangeOfString:@"="];
+			if (eq.location == NSNotFound)
+				continue;
+			NSString *key = [part substringToIndex:eq.location], *value = [part substringFromIndex:NSMaxRange(eq)];
+			if ([key isEqualToString:@"name"])
+				name = [value stringByRemovingPercentEncoding];
+			else if ([key isEqualToString:@"port"])
+				port = [value intValue];
+			else if ([key isEqualToString:@"at"])
+				hosts = SWLinkCleanHosts([value componentsSeparatedByString:@","]);
+		}
+	}
+	if (port < 1 || port > 65535 || ![hosts count])
+	{
+		port = 0;
+		hosts = [NSArray array];
 	}
 	if (secretOut)
 		*secretOut = secret;
 	if (nameOut)
 		*nameOut = SWLinkCleanName(name, @"Mac");
+	if (hostsOut)
+		*hostsOut = hosts;
+	if (portOut)
+		*portOut = (uint16_t)port;
 	return YES;
+}
+
+
+// Where the Mac listens: the same port every launch (so an address in a link
+// keeps working), and a different one for each code
++ (uint16_t)portForSecret:(NSData *)secret
+{
+	NSMutableData *d = [NSMutableData dataWithData:[@"compartmentalize mac port" dataUsingEncoding:NSUTF8StringEncoding]];
+	[d appendData:secret];
+	const unsigned char *b = [SWLinkSHA256(d) bytes];
+	return (uint16_t)(49152 + (((unsigned)b[0] << 8 | b[1]) % 16000));
 }
 
 
@@ -343,7 +419,14 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 
 - (NSString *)link
 {
-	return secret ? [SWMacLink linkForSecret:secret name:SWLinkDeviceName()] : nil;
+	// With where this Mac is, so a phone on another network that still reaches it (a VPN) finds it too
+	return secret ? [SWMacLink linkForSecret:secret name:SWLinkDeviceName() hosts:[self addresses] port:port] : nil;
+}
+
+
+- (NSArray *)addresses
+{
+	return sStaysQuiet ? [NSArray arrayWithObject:@"127.0.0.1"] : SWLinkCleanHosts([SWPortMapper localAddresses]);
 }
 
 
@@ -388,6 +471,7 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 	[secret release];
 	secret = [SWShareConnection newSecret];
 	[SWMacLink storeData:secret for:@"mac"];
+	anyPort = NO;
 	[self listen];
 	[self changed];
 }
@@ -399,7 +483,10 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 {
 	nw_parameters_t params = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL,
 															 NW_PARAMETERS_DEFAULT_CONFIGURATION);
-	nw_listener_t l = nw_listener_create(params);
+	// The port the code stands for, unless something else has it
+	char wanted[8];
+	snprintf(wanted, sizeof(wanted), "%u", (unsigned)[SWMacLink portForSecret:secret]);
+	nw_listener_t l = anyPort ? nw_listener_create(params) : nw_listener_create_with_port(wanted, params);
 	nw_release(params);
 	if (!l)
 		return;
@@ -441,8 +528,15 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 		}
 		else if (s == nw_listener_state_failed)
 		{
-			// The network went away under it: try again in a while
 			[self stopListening];
+			if (!anyPort && error && nw_error_get_error_domain(error) == nw_error_domain_posix && nw_error_get_error_code(error) == EADDRINUSE)
+			{
+				// Its own port is taken: any port, and the code says which
+				anyPort = YES;
+				[self startIfOn];
+				return;
+			}
+			// The network went away under it: try again in a while
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
 				[self startIfOn];
 			});
@@ -600,7 +694,9 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 	if ([t isEqualToString:@"hello"])
 	{
 		[c setUserInfo:SWLinkCleanName([message objectForKey:@"name"], @"iPhone")];
-		[self send:[NSDictionary dictionaryWithObjectsAndKeys:@"hello", @"t", SWLinkDeviceName(), @"name", nil] to:c];
+		// With where it is now: the phone keeps that for when it can't find the Mac by looking
+		[self send:[NSDictionary dictionaryWithObjectsAndKeys:@"hello", @"t", SWLinkDeviceName(), @"name",
+					[self addresses], @"hosts", [NSNumber numberWithUnsignedInt:port], @"port", nil] to:c];
 		[self changed];
 		return;
 	}
@@ -877,6 +973,8 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 - (id)initWithName:(NSString *)aName secret:(NSData *)aSecret;
 - (NSData *)secret;
 - (void)setEndpoint:(nw_endpoint_t)found;
+- (BOOL)setHosts:(NSArray *)theirs port:(uint16_t)aPort;
+- (void)dropAttempts;
 - (void)setPaused:(BOOL)flag;
 - (void)connect;
 - (void)drop;
@@ -899,6 +997,8 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 		pictureWaiters = [[NSMutableDictionary alloc] init];
 		openWaiters = [[NSMutableDictionary alloc] init];
 		boards = [[NSArray alloc] init];
+		attempts = [[NSMutableArray alloc] init];
+		hosts = [[NSArray alloc] init];
 	}
 	return self;
 }
@@ -912,7 +1012,8 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 	[name release];
 	[secret release];
 	[serviceName release];
-	[directHost release];
+	[hosts release];
+	[attempts release];
 	[boards release];
 	[pictureWaiters release];
 	[openWaiters release];
@@ -947,18 +1048,46 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 	endpoint = found;
 	if (endpoint && !connection)
 	{
+		// Found nearby: that way too, alongside whatever is being tried
 		backoff = 0;
+		[self dropAttempts];
 		[self connect];
 	}
 }
 
 
+- (NSArray *)hosts
+{
+	return hosts;
+}
+
+
+- (uint16_t)port
+{
+	return directPort;
+}
+
+
+// Where the Mac said it is (in its code, or the last time it was reached): NO if that's what was known
+- (BOOL)setHosts:(NSArray *)theirs port:(uint16_t)aPort
+{
+	theirs = SWLinkCleanHosts(theirs);
+	if (!aPort || ![theirs count] || (aPort == directPort && [theirs isEqualToArray:hosts]))
+		return NO;
+	[hosts release];
+	hosts = [theirs copy];
+	directPort = aPort;
+	return YES;
+}
+
+
 - (void)connectToHost:(NSString *)host port:(uint16_t)aPort
 {
-	[directHost release];
-	directHost = [host copy];
+	[hosts release];
+	hosts = [[NSArray alloc] initWithObjects:host, nil];
 	directPort = aPort;
 	paused = NO;
+	[self dropAttempts];
 	[self connect];
 }
 
@@ -977,13 +1106,32 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 {
 	[retry invalidate];
 	retry = nil;
-	if (paused || connection || (!endpoint && !directHost))
+	if (paused || connection || [attempts count])
 		return;
-	connection = directHost ? [[SWShareConnection alloc] initToHost:directHost port:directPort secret:secret]
-							: [[SWShareConnection alloc] initToEndpoint:endpoint secret:secret];
-	[connection setDelegate:self];
+	// Every way there is at once: where it was found nearby, and each address
+	// it gave. The first to answer with the secret is the Mac
+	if (endpoint)
+		[attempts addObject:[[[SWShareConnection alloc] initToEndpoint:endpoint secret:secret] autorelease]];
+	if (directPort)
+		for (NSString *host in hosts)
+			[attempts addObject:[[[SWShareConnection alloc] initToHost:host port:directPort secret:secret] autorelease]];
 	greeted = NO;
-	[connection start];
+	for (SWShareConnection *c in [[attempts copy] autorelease])
+	{
+		[c setDelegate:self];
+		[c start];
+	}
+}
+
+
+- (void)dropAttempts
+{
+	for (SWShareConnection *c in [[attempts copy] autorelease])
+	{
+		[c setDelegate:nil];
+		[c close];
+	}
+	[attempts removeAllObjects];
 }
 
 
@@ -994,6 +1142,7 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 	retry = nil;
 	[pulse invalidate];
 	pulse = nil;
+	[self dropAttempts];
 	if (connection)
 	{
 		[connection setDelegate:nil];
@@ -1027,7 +1176,7 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 
 - (void)retryLater
 {
-	if (paused || retry || (!endpoint && !directHost))
+	if (paused || retry || (!endpoint && !(directPort && [hosts count])))
 		return;
 	backoff = backoff ? MIN(backoff * 2, 12) : 1.5;
 	retry = [NSTimer timerWithTimeInterval:backoff target:self selector:@selector(retryFired:) userInfo:nil repeats:NO];
@@ -1066,24 +1215,37 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 
 - (void)shareConnection:(SWShareConnection *)c didReceiveMessage:(NSDictionary *)message
 {
-	if (c != connection)
-		return;
-	lastHeard = CFAbsoluteTimeGetCurrent();
 	NSString *t = [message objectForKey:@"t"];
 	if (![t isKindOfClass:[NSString class]])
 		return;
+	if (!connection && [attempts containsObject:c] && [t isEqualToString:@"hello"])
+	{
+		// The first way through: this is the link, and the other tries stop
+		connection = [c retain];
+		[attempts removeObject:c];
+		[self dropAttempts];
+	}
+	if (c != connection)
+		return;
+	lastHeard = CFAbsoluteTimeGetCurrent();
 	if ([t isEqualToString:@"hello"])
 	{
 		greeted = YES;
 		backoff = 0;
 		NSString *theirs = SWLinkCleanName([message objectForKey:@"name"], nil);
-		if (theirs && ![theirs isEqualToString:name])
+		BOOL renamed = theirs && ![theirs isEqualToString:name];
+		if (renamed)
 		{
 			// It was renamed since the code was scanned
 			[name release];
 			name = [theirs copy];
-			[[SWLinkedMacs shared] keep];
 		}
+		// Where it is now, for the next time it can't be found by looking
+		id port = [message objectForKey:@"port"];
+		BOOL moved = [port isKindOfClass:[NSNumber class]] && [port intValue] > 0 && [port intValue] < 65536
+			&& [self setHosts:[message objectForKey:@"hosts"] port:(uint16_t)[port intValue]];
+		if (renamed || moved)
+			[[SWLinkedMacs shared] keep];
 		[c sendMessage:[NSDictionary dictionaryWithObject:@"list" forKey:@"t"]];
 		if (!pulse)
 		{
@@ -1153,10 +1315,19 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 
 - (void)shareConnection:(SWShareConnection *)c didCloseWithReason:(NSString *)reason
 {
-	if (c != connection)
+	if (c == connection)
+	{
+		[self drop];
+		[self retryLater];
 		return;
-	[self drop];
-	[self retryLater];
+	}
+	if (![attempts containsObject:c])
+		return;
+	[[c retain] autorelease];
+	[c setDelegate:nil];
+	[attempts removeObject:c];
+	if (!connection && ![attempts count])
+		[self retryLater];		// no way through this time
 }
 
 
@@ -1279,6 +1450,9 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 				if (![secret isKindOfClass:[NSData class]] || [secret length] != kSWLinkSecretLength)
 					continue;
 				SWLinkedMac *mac = [[[SWLinkedMac alloc] initWithName:SWLinkCleanName([d objectForKey:@"name"], @"Mac") secret:secret] autorelease];
+				id port = [d objectForKey:@"port"];
+				if ([port isKindOfClass:[NSNumber class]] && [port intValue] > 0 && [port intValue] < 65536)
+					[mac setHosts:[d objectForKey:@"hosts"] port:(uint16_t)[port intValue]];
 				[mac setPaused:YES];
 				[macs addObject:mac];
 			}
@@ -1303,7 +1477,8 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 {
 	NSMutableArray *list = [NSMutableArray array];
 	for (SWLinkedMac *mac in macs)
-		[list addObject:[NSDictionary dictionaryWithObjectsAndKeys:[mac name], @"name", [mac secret], @"secret", nil]];
+		[list addObject:[NSDictionary dictionaryWithObjectsAndKeys:[mac name], @"name", [mac secret], @"secret",
+						 [mac hosts], @"hosts", [NSNumber numberWithUnsignedInt:[mac port]], @"port", nil]];
 	[SWMacLink storeData:([list count] ? [NSPropertyListSerialization dataWithPropertyList:list format:NSPropertyListBinaryFormat_v1_0
 																					  options:0 error:NULL] : nil)
 					 for:@"macs"];
@@ -1314,12 +1489,27 @@ static BOOL SWLinkIsOutOfSight(NSString *path)
 {
 	NSData *secret = nil;
 	NSString *name = nil;
-	if (![SWMacLink parseLink:text secret:&secret name:&name])
+	NSArray *hosts = nil;
+	uint16_t port = 0;
+	if (![SWMacLink parseLink:text secret:&secret name:&name hosts:&hosts port:&port])
 		return nil;
 	for (SWLinkedMac *mac in macs)
 		if ([[mac secret] isEqualToData:secret])
+		{
+			// Linked already: the code may say where the Mac is now
+			if ([mac setHosts:hosts port:port])
+			{
+				[self keep];
+				if (![mac isConnected])
+				{
+					[mac drop];
+					[mac connect];
+				}
+			}
 			return mac;
+		}
 	SWLinkedMac *mac = [[[SWLinkedMac alloc] initWithName:name secret:secret] autorelease];
+	[mac setHosts:hosts port:port];
 	[mac setPaused:paused];
 	[macs addObject:mac];
 	[self keep];

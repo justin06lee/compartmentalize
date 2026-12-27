@@ -272,7 +272,11 @@ static NSString *SWTestLink(NSData *secret, NSString *name)
 	NSString *link = [env objectForKey:@"SW_MAC_LINK"], *at = [env objectForKey:@"SW_MAC_AT"];
 	if (![link length] || ![at length])
 		XCTSkip(@"needs the Mac app's test copy: make linkcheck");
-	[app setLaunchEnvironment:@{ @"SW_TEST_MAC_LINK": link, @"SW_TEST_MAC_AT": at }];
+	// The code says where the Mac is (as a real one does), and that's how the
+	// app gets to it: this Mac says nothing on the network
+	NSArray *where = [at componentsSeparatedByString:@":"];
+	link = [link stringByAppendingFormat:@"&port=%@&at=%@", [where lastObject], [where firstObject]];
+	[app setLaunchEnvironment:@{ @"SW_TEST_MAC_LINK": link }];
 	[app launch];
 
 	XCUIElement *board = [[app staticTexts] objectForKeyedSubscript:@"Plans"];
