@@ -156,7 +156,7 @@
 
 	y = [self place:[self label:NSLocalizedString(@"Scan with your iPhone", nil) size:15 weight:NSFontWeightSemibold
 						  color:[NSColor labelColor]] atY:y];
-	y = [self place:[self label:NSLocalizedString(@"Point its camera here. This Mac's boards show up on it whenever both are on the same Wi‑Fi.", nil)
+	y = [self place:[self label:NSLocalizedString(@"Point its camera here. This Mac's boards show up on it whenever both are on the same Wi‑Fi, or a VPN that reaches this Mac.", nil)
 						   size:12 weight:NSFontWeightRegular color:[NSColor secondaryLabelColor]] atY:y + 6];
 
 	// Who's on it right now

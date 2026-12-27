@@ -24,6 +24,9 @@
 #import "SWCloudLink.h"
 #import "SWAccount.h"
 #import <arpa/inet.h>
+#if !TARGET_OS_IPHONE
+#import "SWFrontDoor.h"
+#endif
 
 NSString * const SWShareSessionDidChangeNotification = @"SWShareSessionDidChange";
 
@@ -323,6 +326,10 @@ static NSData *SWFromBase64URL(NSString *s)
 	for (SWShareConnection *c in attempts)
 		[c setDelegate:nil];
 	[link setDelegate:nil];
+#if !TARGET_OS_IPHONE
+	[door close];
+	[door release];
+#endif
 	if (listener)
 		nw_release(listener);
 	[sync release];
@@ -476,6 +483,9 @@ static NSData *SWFromBase64URL(NSString *s)
 	{
 		nw_listener_cancel(listener);
 	}
+#if !TARGET_OS_IPHONE
+	[door close];
+#endif
 	[mapper stop];
 	[inbox removeAllObjects];
 	[self changed];
@@ -486,6 +496,12 @@ static NSData *SWFromBase64URL(NSString *s)
 
 - (void)startListeningOnPort:(uint16_t)aPort
 {
+#if !TARGET_OS_IPHONE
+	// What others connect to is a plain socket on that port (SWFrontDoor says
+	// why); the listener itself takes whatever port, and only the door reaches it
+	uint16_t doorPort = aPort;
+	aPort = 0;
+#endif
 	char portString[8];
 	snprintf(portString, sizeof(portString), "%u", (unsigned)aPort);
 	nw_parameters_t params = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL,
@@ -527,6 +543,13 @@ static NSData *SWFromBase64URL(NSString *s)
 		if (s == nw_listener_state_ready)
 		{
 			port = nw_listener_get_port(l);
+#if !TARGET_OS_IPHONE
+			[door close];
+			[door release];
+			door = [[SWFrontDoor alloc] initOnPort:doorPort relayingToPort:port];
+			if (door)
+				port = [door port];
+#endif
 			state = SWShareLive;
 			[self changed];
 			if (!sSkipsPortMapping && !staysOnThisNetwork && !mapper)

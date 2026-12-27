@@ -22,6 +22,7 @@
 #import "SWShareConnection.h"
 
 @class SWDocument;
+@class SWFrontDoor;
 @class SWShareSession;
 
 // Your own phone, linked to your own Mac: the boards on the Mac show up in
@@ -48,10 +49,17 @@
 @interface SWMacLink : NSObject
 
 + (NSString *)linkForSecret:(NSData *)secret name:(NSString *)name;
+// With where the Mac is (&port=…&at=address,address): a phone that can't find
+// it by looking, because it's on another network, tries those. Through a VPN
+// such as Tailscale that's the Mac from anywhere
++ (NSString *)linkForSecret:(NSData *)secret name:(NSString *)name hosts:(NSArray *)hosts port:(uint16_t)port;
 // Finds a link anywhere in the text (a scanned code, something pasted)
 + (BOOL)parseLink:(NSString *)text secret:(NSData **)secret name:(NSString **)name;
++ (BOOL)parseLink:(NSString *)text secret:(NSData **)secret name:(NSString **)name hosts:(NSArray **)hosts port:(uint16_t *)port;
 // What the Mac is called on the network
 + (NSString *)serviceNameForSecret:(NSData *)secret;
+// The port it listens on: the same every launch, so an address in a code keeps working
++ (uint16_t)portForSecret:(NSData *)secret;
 
 // Tests keep their secrets in memory, never in the keychain
 + (void)setKeepsNothing:(BOOL)flag;
@@ -72,6 +80,7 @@ extern NSString * const SWLinkHostDidChangeNotification;
 	NSData *secret;
 	nw_listener_t listener;
 	uint16_t port;
+	SWFrontDoor *door;				// the port the code's addresses lead to
 	NSMutableArray *phones;			// SWShareConnection; userInfo is the phone's name once it says hello
 	NSMetadataQuery *query;
 	NSArray *testBoards;			// NSURLs standing in for what Spotlight finds
@@ -91,6 +100,7 @@ extern NSString * const SWLinkHostDidChangeNotification;
 - (void)startIfOn;			// at launch
 - (void)forgetPhones;		// a new secret: every phone has to scan again
 - (NSString *)link;			// what the QR code holds
+- (NSArray *)addresses;		// this Mac's, as the code and its hello give them
 - (NSArray *)phoneNames;	// connected right now
 - (uint16_t)port;
 
@@ -119,9 +129,10 @@ extern NSString * const SWLinkedMacsDidChangeNotification;
 	NSData *secret;
 	NSString *serviceName;
 	nw_endpoint_t endpoint;		// where it is on the network right now, if it is
-	NSString *directHost;		// tests: an address instead of looking for it
+	NSArray *hosts;				// addresses the Mac gave, tried alongside looking for it
 	uint16_t directPort;
-	SWShareConnection *connection;
+	NSMutableArray *attempts;	// SWShareConnection: every way being tried
+	SWShareConnection *connection;	// the one that answered
 	BOOL greeted;				// it answered: the secret is its
 	NSArray *boards;
 	NSMutableDictionary *pictureWaiters;	// id → blocks
@@ -146,6 +157,12 @@ extern NSString * const SWLinkedMacsDidChangeNotification;
 // Asks the Mac to open a board; the handler gets an invite to join it with
 // (SWShareSession initJoiningInvite:), or what went wrong
 - (void)openBoard:(NSDictionary *)board handler:(void (^)(NSString *invite, NSString *problem))handler;
+
+// Where the Mac said it is, in its code or when it was last reached: tried
+// alongside looking for it nearby, so a phone on another network that can
+// still reach those (through a VPN) gets to it
+- (NSArray *)hosts;
+- (uint16_t)port;
 
 // Tests: straight to an address
 - (void)connectToHost:(NSString *)host port:(uint16_t)port;

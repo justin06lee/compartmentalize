@@ -24,6 +24,7 @@
 @class SWDocument;
 @class SWBoardSync;
 @class SWPortMapper;
+@class SWFrontDoor;
 
 typedef enum {
 	SWShareStarting,	// host: opening the board; guest: reaching it
@@ -63,6 +64,9 @@ extern NSString * const SWCanvasGestureDidEndNotification;
 
 	// Host
 	nw_listener_t listener;
+#if !TARGET_OS_IPHONE
+	SWFrontDoor *door;				// the port others connect to, passed on to the listener
+#endif
 	uint16_t port;
 	NSData *secret;
 	SWPortMapper *mapper;
