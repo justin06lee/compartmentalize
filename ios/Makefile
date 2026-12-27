@@ -53,6 +53,9 @@ check: project
 LINK      := $(abspath $(BUILD)/link)
 LINK_MAC  := ../build/selftest/Compartmentalize.app/Contents/MacOS/Compartmentalize
 LINK_CODE := compartment://mac/BxVjA_oSQAVNggkpyBACbw?name=Test%20Mac
+# The address the phone is told the Mac is at: loopback, or one of this Mac's
+# own (make linkcheck LINK_HOST=100.x.y.z goes by its VPN address)
+LINK_HOST ?= 127.0.0.1
 linkcheck: project
 	@echo "== the Mac app's test copy"
 	@$(MAKE) --no-print-directory -C .. selftest-app
@@ -61,8 +64,8 @@ linkcheck: project
 	@shasum $(LINK)/boards/Plans.compartment | cut -d' ' -f1 > $(LINK)/before
 	@LINKTEST_SERVE="$(LINK)" LINKTEST_LINK="$(LINK_CODE)" $(LINK_MAC) -ApplePersistenceIgnoreState YES > $(LINK)/mac.log 2>&1 & echo $$! > $(LINK)/pid
 	@for i in $$(seq 1 50); do test -s $(LINK)/port && break; sleep 0.2; done; test -s $(LINK)/port || (echo "the Mac never started listening"; kill $$(cat $(LINK)/pid); exit 1)
-	@echo "== a simulated phone on $(SIMULATOR), linked to it on port $$(cat $(LINK)/port)"
-	@set -o pipefail; status=0; TEST_RUNNER_SW_SHOTS="$(abspath $(BUILD)/shots)" TEST_RUNNER_SW_MAC_LINK="$(LINK_CODE)" TEST_RUNNER_SW_MAC_AT="127.0.0.1:$$(cat $(LINK)/port)" \
+	@echo "== a simulated phone on $(SIMULATOR), linked to it at $(LINK_HOST), port $$(cat $(LINK)/port)"
+	@set -o pipefail; status=0; TEST_RUNNER_SW_SHOTS="$(abspath $(BUILD)/shots)" TEST_RUNNER_SW_MAC_LINK="$(LINK_CODE)" TEST_RUNNER_SW_MAC_AT="$(LINK_HOST):$$(cat $(LINK)/port)" \
 		xcodebuild test -project Compartmentalize.xcodeproj -scheme Compartmentalize -only-testing:CompartmentalizeUITests/SWMacLinkUITests \
 		-destination 'platform=iOS Simulator,name=$(SIMULATOR)' -derivedDataPath $(BUILD) -resultBundlePath $(BUILD)/linktest.xcresult 2>&1 \
 		| grep -E --line-buffered "error:|Test Case|\*\* TEST" || status=1; \

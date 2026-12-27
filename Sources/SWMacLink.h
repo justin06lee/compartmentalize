@@ -22,6 +22,7 @@
 #import "SWShareConnection.h"
 
 @class SWDocument;
+@class SWFrontDoor;
 @class SWShareSession;
 
 // Your own phone, linked to your own Mac: the boards on the Mac show up in
@@ -79,7 +80,7 @@ extern NSString * const SWLinkHostDidChangeNotification;
 	NSData *secret;
 	nw_listener_t listener;
 	uint16_t port;
-	BOOL anyPort;					// the code's own port was taken
+	SWFrontDoor *door;				// the port the code's addresses lead to
 	NSMutableArray *phones;			// SWShareConnection; userInfo is the phone's name once it says hello
 	NSMetadataQuery *query;
 	NSArray *testBoards;			// NSURLs standing in for what Spotlight finds

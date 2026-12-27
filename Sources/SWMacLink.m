@@ -25,6 +25,7 @@
 #import "SWImageDataSource.h"
 #if !TARGET_OS_IPHONE
 #import "SWPortMapper.h"
+#import "SWFrontDoor.h"
 #endif
 #import <CommonCrypto/CommonCrypto.h>
 #import <Security/Security.h>
@@ -471,7 +472,6 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 	[secret release];
 	secret = [SWShareConnection newSecret];
 	[SWMacLink storeData:secret for:@"mac"];
-	anyPort = NO;
 	[self listen];
 	[self changed];
 }
@@ -483,10 +483,7 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 {
 	nw_parameters_t params = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL,
 															 NW_PARAMETERS_DEFAULT_CONFIGURATION);
-	// The port the code stands for, unless something else has it
-	char wanted[8];
-	snprintf(wanted, sizeof(wanted), "%u", (unsigned)[SWMacLink portForSecret:secret]);
-	nw_listener_t l = anyPort ? nw_listener_create(params) : nw_listener_create_with_port(wanted, params);
+	nw_listener_t l = nw_listener_create(params);
 	nw_release(params);
 	if (!l)
 		return;
@@ -523,19 +520,20 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 			return;
 		if (s == nw_listener_state_ready)
 		{
+			// Nearby phones find this listener by name. The addresses in the
+			// code lead to a plain socket (SWFrontDoor says why) on the port
+			// the code stands for, or another if something else has that one
 			port = nw_listener_get_port(l);
+			[door close];
+			[door release];
+			door = [[SWFrontDoor alloc] initOnPort:[SWMacLink portForSecret:mine] relayingToPort:port];
+			if (door)
+				port = [door port];
 			[self changed];
 		}
 		else if (s == nw_listener_state_failed)
 		{
 			[self stopListening];
-			if (!anyPort && error && nw_error_get_error_domain(error) == nw_error_domain_posix && nw_error_get_error_code(error) == EADDRINUSE)
-			{
-				// Its own port is taken: any port, and the code says which
-				anyPort = YES;
-				[self startIfOn];
-				return;
-			}
 			// The network went away under it: try again in a while
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
 				[self startIfOn];
@@ -567,6 +565,9 @@ static NSData *SWLinkPictureOfCanvas(SWLayer *canvas)
 		port = 0;
 		nw_listener_cancel(l);	// released when it says it's cancelled
 	}
+	[door close];
+	[door release];
+	door = nil;
 }
 
 
