@@ -12,7 +12,7 @@
 
 A Next.js app (App Router, Tailwind) with a Postgres database, made to run on Vercel.
 
-- **Pages:** `/` (landing and download), `/signin` (Sign in with Apple, or a 6-digit code by email), `/account` (plan, subscribe, manage billing, sign out), `/join/<token>` (a friend's invite to a cloud board: opens it in the app).
+- **Pages:** `/` (landing and download), `/signin` (Sign in with Apple, or a 6-digit code by email), `/account` (plan, subscribe, manage billing, sign out), `/join/<token>` (a friend's invite to a cloud board: opens it in the app), `/mac#<code>` (a Mac's pairing code as a link you can tap on iPhone/iPad; what follows `#` never reaches the server).
 - **API for the app:** sign-in handoff (`/api/auth/app/handoff` sends the app back a one-time code on `compartment://auth`; `/api/auth/app/token` trades it for a token the app keeps), `/api/me`, and cloud boards: `/api/boards` (list, create), `/api/boards/<id>` (read, rename, delete or leave), `/snapshot` (the whole board as of some change, uploaded and read in parts), `/ops` (changes: POST adds a batch to the board's numbered line; GET long-polls for everything after a number), `/invite`, `/api/boards/join`.
 - **Billing:** Stripe Checkout and the customer portal; `/api/stripe/webhook` keeps each user's plan and status in step.
 
